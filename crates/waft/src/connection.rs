@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use waft_protocol::CAP_DERIVED_ENTITY_TYPE;
 
@@ -52,7 +52,8 @@ pub struct Connection {
     pub id: Uuid,
     pub kind: ClientKind,
     pub protocol: ProtocolState,
-    tx: mpsc::Sender<Vec<u8>>,
+    // A snapshot is one ordered batch, not one queue slot per entity.
+    tx: mpsc::Sender<VecDeque<Vec<u8>>>,
     control_tx: mpsc::Sender<Vec<u8>>,
 }
 
@@ -85,32 +86,61 @@ impl Connection {
 
     /// Queue a serialized message to send to this client.
     pub async fn send<T: Serialize>(&self, msg: &T) -> Result<(), ConnectionError> {
-        self.send_frame(&self.tx, msg)
+        self.send_batch(std::iter::once(msg))
+    }
+
+    /// Queue an atomic snapshot followed by its completion marker. The socket
+    /// writer streams the batch without blocking the daemon or letting later
+    /// live updates overtake older snapshot values.
+    pub(crate) fn send_batch<T: Serialize>(
+        &self,
+        messages: impl IntoIterator<Item = T>,
+    ) -> Result<(), ConnectionError> {
+        let frames = messages
+            .into_iter()
+            .map(encode_frame)
+            .collect::<Result<VecDeque<_>, _>>()?;
+        if frames.is_empty() {
+            return Ok(());
+        }
+        self.tx
+            .try_send(frames)
+            .map_err(|error| queue_error(&error))
     }
 
     /// Send a control-plane command through the priority queue. Cancellation
     /// and shutdown commands must not wait behind bulk entity updates.
     pub async fn send_control<T: Serialize>(&self, msg: &T) -> Result<(), ConnectionError> {
-        self.send_frame(&self.control_tx, msg)
+        self.control_tx
+            .try_send(encode_frame(msg)?)
+            .map_err(|error| queue_error(&error))
     }
+}
 
-    fn send_frame<T: Serialize>(
-        &self,
-        tx: &mpsc::Sender<Vec<u8>>,
-        msg: &T,
-    ) -> Result<(), ConnectionError> {
-        let payload = serde_json::to_vec(msg)?;
-        let len = payload.len() as u32;
-        let mut frame = Vec::with_capacity(4 + payload.len());
-        frame.extend_from_slice(&len.to_be_bytes());
-        frame.extend_from_slice(&payload);
+fn encode_frame(msg: impl Serialize) -> Result<Vec<u8>, ConnectionError> {
+    let payload = serde_json::to_vec(&msg)?;
+    let len = payload.len() as u32;
+    let mut frame = Vec::with_capacity(4 + payload.len());
+    frame.extend_from_slice(&len.to_be_bytes());
+    frame.extend_from_slice(&payload);
+    Ok(frame)
+}
 
-        tx.try_send(frame).map_err(|error| match error {
-            mpsc::error::TrySendError::Full(_) => ConnectionError::Backpressure,
-            mpsc::error::TrySendError::Closed(_) => ConnectionError::Closed,
-        })?;
-        Ok(())
+fn queue_error<T>(error: &mpsc::error::TrySendError<T>) -> ConnectionError {
+    match error {
+        mpsc::error::TrySendError::Full(_) => ConnectionError::Backpressure,
+        mpsc::error::TrySendError::Closed(_) => ConnectionError::Closed,
     }
+}
+
+async fn next_frame(
+    pending: &mut VecDeque<Vec<u8>>,
+    rx: &mut mpsc::Receiver<VecDeque<Vec<u8>>>,
+) -> Option<Vec<u8>> {
+    if pending.is_empty() {
+        *pending = rx.recv().await?;
+    }
+    pending.pop_front()
 }
 
 /// The read half of a connection, used to receive messages.
@@ -147,8 +177,9 @@ async fn write_loop(
     conn_id: Uuid,
     mut writer: OwnedWriteHalf,
     mut control_rx: mpsc::Receiver<Vec<u8>>,
-    mut rx: mpsc::Receiver<Vec<u8>>,
+    mut rx: mpsc::Receiver<VecDeque<Vec<u8>>>,
 ) {
+    let mut pending = VecDeque::new();
     let mut control_open = true;
     loop {
         let mut control_closed = false;
@@ -163,10 +194,10 @@ async fn write_loop(
                         None
                     }
                 },
-                frame = rx.recv() => frame,
+                frame = next_frame(&mut pending, &mut rx) => frame,
             }
         } else {
-            rx.recv().await
+            next_frame(&mut pending, &mut rx).await
         };
         if control_closed {
             continue;

@@ -112,61 +112,17 @@ impl NightLightSection {
         let current_urn: Rc<RefCell<Option<Urn>>> = Rc::new(RefCell::new(None));
         let current_presets: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
 
-        // Wire toggle
-        {
-            let cb = action_callback.clone();
-            let urn_ref = current_urn.clone();
-            let guard = updating.clone();
-            toggle_row.connect_active_notify(move |_row| {
-                if guard.get() {
-                    return;
-                }
-                if let Some(ref urn) = *urn_ref.borrow() {
-                    cb(urn.clone(), "toggle".to_string(), serde_json::Value::Null);
-                }
-            });
-        }
-
-        // Wire preset selection
-        {
-            let cb = action_callback.clone();
-            let urn_ref = current_urn.clone();
-            let guard = updating.clone();
-            let presets_ref = current_presets.clone();
-            preset_row.connect_selected_notify(move |row| {
-                if guard.get() {
-                    return;
-                }
-                let idx = row.selected() as usize;
-                let presets = presets_ref.borrow();
-                let preset_value = if idx == 0 {
-                    "default".to_string()
-                } else if let Some(name) = presets.get(idx - 1) {
-                    name.clone()
-                } else {
-                    return;
-                };
-                if let Some(ref urn) = *urn_ref.borrow() {
-                    cb(
-                        urn.clone(),
-                        "select_preset".to_string(),
-                        serde_json::Value::String(preset_value),
-                    );
-                }
-            });
-        }
-
         // Subscribe to night-light entities
-        {
+        let reconcile = {
             let store = entity_store.clone();
             let group_ref = group.clone();
             let toggle_ref = toggle_row.clone();
             let preset_row_ref = preset_row.clone();
             let preset_model_ref = preset_model.clone();
             let status_row_ref = status_row.clone();
-            let urn_ref = current_urn;
-            let presets_ref = current_presets;
-            let guard = updating;
+            let urn_ref = current_urn.clone();
+            let presets_ref = current_presets.clone();
+            let guard = updating.clone();
 
             let reconcile: Rc<dyn Fn()> = Rc::new({
                 let store = store.clone();
@@ -243,6 +199,7 @@ impl NightLightSection {
 
                         guard.set(false);
                     } else {
+                        *urn_ref.borrow_mut() = None;
                         group_ref.set_visible(false);
                     }
                 }
@@ -252,8 +209,51 @@ impl NightLightSection {
                 let r = reconcile.clone();
                 move || r()
             });
-            gtk::glib::idle_add_local_once(move || reconcile());
+            let initial = reconcile.clone();
+            gtk::glib::idle_add_local_once(move || initial());
+            reconcile
+        };
+
+        let actions = super::action_reconciliation::reconciled_actions(
+            entity_store,
+            action_callback,
+            reconcile,
+        );
+        {
+            let cb = actions.clone();
+            let urn_ref = current_urn.clone();
+            let guard = updating.clone();
+            toggle_row.connect_active_notify(move |_| {
+                if guard.get() {
+                    return;
+                }
+                let urn = urn_ref.borrow().clone();
+                if let Some(urn) = urn {
+                    cb(urn, "toggle".to_string(), serde_json::Value::Null);
+                }
+            });
         }
+        preset_row.connect_selected_notify(move |row| {
+            if updating.get() {
+                return;
+            }
+            let idx = row.selected() as usize;
+            // Release all RefCell borrows before dispatch: rejection reconciles
+            // synchronously and may update both the URN and the preset model.
+            let preset_value = if idx == 0 {
+                Some("default".to_string())
+            } else {
+                current_presets.borrow().get(idx - 1).cloned()
+            };
+            let urn = current_urn.borrow().clone();
+            if let (Some(urn), Some(preset_value)) = (urn, preset_value) {
+                actions(
+                    urn,
+                    "select_preset".to_string(),
+                    serde_json::Value::String(preset_value),
+                );
+            }
+        });
 
         Self { root: group }
     }

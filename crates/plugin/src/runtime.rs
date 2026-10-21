@@ -9,8 +9,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::io::AsyncRead;
 use tokio::net::UnixStream;
 use tokio::sync::{Mutex, mpsc, watch};
+use tokio::task::JoinSet;
 use uuid::Uuid;
 use waft_protocol::urn::Urn;
 use waft_protocol::{
@@ -22,6 +24,10 @@ use waft_protocol::{
 use crate::notifier::EntityNotifier;
 use crate::plugin::Plugin;
 use crate::transport::{read_framed, write_framed};
+
+#[cfg(test)]
+#[path = "runtime_tests.rs"]
+mod tests;
 
 /// Plugin runtime that connects to the waft daemon and runs the event loop.
 struct ActiveAction {
@@ -119,7 +125,13 @@ impl<P: Plugin + 'static> PluginRuntime<P> {
         // Spawn background write task with mpsc channel
         let (write_tx, write_rx) = mpsc::channel::<PluginMessage>(64);
         let name_for_writer = self.name.clone();
-        tokio::spawn(write_loop(name_for_writer, write_half, write_rx));
+        // JoinSet aborts owned pumps if run() exits or is cancelled.
+        let mut background_tasks = JoinSet::new();
+        background_tasks.spawn(write_loop(name_for_writer, write_half, write_rx));
+
+        // Framed reads must survive notifier/action branches winning select!.
+        let (command_tx, mut command_rx) = mpsc::channel(64);
+        background_tasks.spawn(read_loop(self.name.clone(), read_half, command_tx));
 
         // Shared previous-entity state for diffing (used by both the main loop and handle_action).
         let previous: Arc<Mutex<HashMap<String, serde_json::Value>>> =
@@ -131,6 +143,21 @@ impl<P: Plugin + 'static> PluginRuntime<P> {
         // instead of leaving D-Bus/CLI futures and plugin locks alive.
         let mut action_tasks: HashMap<Uuid, ActiveAction> = HashMap::new();
         let (action_done_tx, mut action_done_rx) = mpsc::channel::<Uuid>(64);
+
+        // Coalesce demand by entity type and apply it through one serial worker.
+        // A slow start cannot finish after a newer stop has already completed.
+        let (subscriber_tx, subscriber_rx) = watch::channel(HashMap::new());
+        background_tasks.spawn(subscriber_count_loop(
+            ActionContext {
+                plugin: self.plugin.clone(),
+                tx: write_tx.clone(),
+                name: self.name.clone(),
+                previous: previous.clone(),
+                publication_lock: publication_lock.clone(),
+                omit_entity_type,
+            },
+            subscriber_rx,
+        ));
 
         // Send initial entities
         send_all_entities(
@@ -169,8 +196,8 @@ impl<P: Plugin + 'static> PluginRuntime<P> {
                 }
 
                 // Incoming command from daemon
-                msg = read_framed::<_, PluginCommand>(&mut read_half) => {
-                    match msg {
+                msg = command_rx.recv() => {
+                    match msg.unwrap_or(Ok(None)) {
                         Ok(Some(cmd)) => {
                             match cmd {
                                 PluginCommand::TriggerAction { urn, action, action_id, params } => {
@@ -246,21 +273,8 @@ impl<P: Plugin + 'static> PluginRuntime<P> {
                                     }
                                 }
                                 PluginCommand::SubscriberCountChanged { entity_type, count } => {
-                                    let plugin = self.plugin.clone();
-                                    let tx = write_tx.clone();
-                                    let name = self.name.clone();
-                                    let previous = previous.clone();
-                                    let publication_lock = publication_lock.clone();
-                                    tokio::spawn(async move {
-                                        plugin.handle_subscriber_count_changed(entity_type, count).await;
-                                        send_all_entities(
-                                            &*plugin,
-                                            &tx,
-                                            &name,
-                                            &previous,
-                                            &publication_lock,
-                                            omit_entity_type,
-                                        ).await;
+                                    subscriber_tx.send_modify(|counts| {
+                                        counts.insert(entity_type, count);
                                     });
                                 }
                             }
@@ -284,7 +298,24 @@ impl<P: Plugin + 'static> PluginRuntime<P> {
     }
 }
 
-/// Context for handling plugin actions.
+/// Read each frame to completion in a task that is never cancelled between
+/// messages by state notifications or action completions.
+async fn read_loop<R: AsyncRead + Unpin>(
+    name: String,
+    mut reader: R,
+    tx: mpsc::Sender<Result<Option<PluginCommand>, crate::transport::TransportError>>,
+) {
+    loop {
+        let message = read_framed(&mut reader).await;
+        let terminal = !matches!(&message, Ok(Some(_)));
+        if tx.send(message).await.is_err() || terminal {
+            break;
+        }
+    }
+    log::debug!("[{name}] command reader exited");
+}
+
+/// Context for handling plugin actions and publishing subscriber transitions.
 struct ActionContext<P: Plugin> {
     plugin: Arc<P>,
     name: String,
@@ -292,6 +323,35 @@ struct ActionContext<P: Plugin> {
     previous: Arc<Mutex<HashMap<String, serde_json::Value>>>,
     publication_lock: Arc<Mutex<()>>,
     omit_entity_type: bool,
+}
+
+async fn subscriber_count_loop<P: Plugin>(
+    ctx: ActionContext<P>,
+    mut counts_rx: watch::Receiver<HashMap<String, usize>>,
+) {
+    let mut applied = HashMap::new();
+    while counts_rx.changed().await.is_ok() {
+        let counts = counts_rx.borrow_and_update().clone();
+        for (entity_type, count) in counts {
+            if applied.get(&entity_type) == Some(&count) {
+                continue;
+            }
+            ctx.plugin
+                .handle_subscriber_count_changed(entity_type.clone(), count)
+                .await;
+            applied.insert(entity_type, count);
+        }
+        send_all_entities(
+            &*ctx.plugin,
+            &ctx.tx,
+            &ctx.name,
+            &ctx.previous,
+            &ctx.publication_lock,
+            ctx.omit_entity_type,
+        )
+        .await;
+    }
+    log::debug!("[{}] subscriber-count worker exited", ctx.name);
 }
 
 /// Handle an incoming action: run plugin handler, send success/error, re-send entities.

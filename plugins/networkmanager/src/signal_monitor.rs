@@ -248,6 +248,34 @@ pub async fn monitor_nm_signals(
     }
 }
 
+/// Activate the receiver before polling the resync future. Drain while resync
+/// awaits D-Bus replies so bursts cannot fill the bounded zbus receive queue.
+/// Changes observed during the snapshot are replayed before live signals.
+async fn resync_with_signals(
+    conn: &Connection,
+    snapshot: impl std::future::Future<Output = bool>,
+) -> Result<(
+    bool,
+    impl futures_util::Stream<Item = zbus::Result<zbus::Message>> + Unpin,
+)> {
+    let mut stream = zbus::MessageStream::from(conn);
+    let mut buffered = Vec::new();
+    tokio::pin!(snapshot);
+    let changed = loop {
+        tokio::select! {
+            biased;
+            changed = &mut snapshot => break changed,
+            message = stream.next() => {
+                let message = message.context("NetworkManager stream ended during snapshot")??;
+                if message.message_type() == zbus::message::Type::Signal {
+                    buffered.push(Ok(message));
+                }
+            }
+        }
+    };
+    Ok((changed, futures_util::stream::iter(buffered).chain(stream)))
+}
+
 async fn monitor_nm_signals_once(
     conn: Connection,
     nm: nmrs::NetworkManager,
@@ -315,11 +343,15 @@ async fn monitor_nm_signals_once(
         .context("Failed to add PrepareForSleep match rule")?;
 
     info!("[nm] Listening for NetworkManager signals");
-    if resync_network_state(&conn, &nm, &state, &vpn_refresh_lock).await {
+    let (changed, mut stream) = resync_with_signals(
+        &conn,
+        resync_network_state(&conn, &nm, &state, &vpn_refresh_lock),
+    )
+    .await?;
+    if changed {
         notifier.notify();
     }
 
-    let mut stream = zbus::MessageStream::from(&conn);
     let mut consecutive_stream_errors = 0u8;
     while let Some(msg) = stream.next().await {
         let msg = match msg {
@@ -854,6 +886,10 @@ async fn monitor_nm_signals_once(
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "snapshot_signal_tests.rs"]
+mod snapshot_signal_tests;
 
 #[cfg(test)]
 mod tests {

@@ -86,21 +86,6 @@ impl DarkModeSection {
         let updating = Rc::new(Cell::new(false));
         let current_urn: Rc<RefCell<Option<Urn>>> = Rc::new(RefCell::new(None));
 
-        // Wire toggle
-        {
-            let cb = action_callback.clone();
-            let urn_ref = current_urn.clone();
-            let guard = updating.clone();
-            toggle_row.connect_active_notify(move |_row| {
-                if guard.get() {
-                    return;
-                }
-                if let Some(ref urn) = *urn_ref.borrow() {
-                    cb(urn.clone(), "toggle".to_string(), serde_json::Value::Null);
-                }
-            });
-        }
-
         // Backfill search entry widgets
         {
             let mut idx = search_index.borrow_mut();
@@ -123,12 +108,12 @@ impl DarkModeSection {
         }
 
         // Subscribe to dark-mode entities
-        {
+        let reconcile = {
             let store = entity_store.clone();
             let group_ref = group.clone();
-            let toggle_ref = toggle_row;
-            let urn_ref = current_urn;
-            let guard = updating;
+            let toggle_ref = toggle_row.clone();
+            let urn_ref = current_urn.clone();
+            let guard = updating.clone();
 
             let reconcile: Rc<dyn Fn()> = Rc::new({
                 let store = store.clone();
@@ -147,6 +132,7 @@ impl DarkModeSection {
                         toggle_ref.set_active(dm.active);
                         guard.set(false);
                     } else {
+                        *urn_ref.borrow_mut() = None;
                         group_ref.set_visible(false);
                     }
                 }
@@ -156,8 +142,26 @@ impl DarkModeSection {
                 let r = reconcile.clone();
                 move || r()
             });
-            gtk::glib::idle_add_local_once(move || reconcile());
-        }
+            let initial = reconcile.clone();
+            gtk::glib::idle_add_local_once(move || initial());
+            reconcile
+        };
+
+        // Roll back from cached state even when a failed action produces no diff.
+        let cb = super::action_reconciliation::reconciled_actions(
+            entity_store,
+            action_callback,
+            reconcile,
+        );
+        toggle_row.connect_active_notify(move |_| {
+            if updating.get() {
+                return;
+            }
+            let urn = current_urn.borrow().clone();
+            if let Some(urn) = urn {
+                cb(urn, "toggle".to_string(), serde_json::Value::Null);
+            }
+        });
 
         Self { root: group }
     }

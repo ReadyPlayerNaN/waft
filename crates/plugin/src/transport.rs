@@ -26,6 +26,9 @@ pub async fn write_framed<W: AsyncWriteExt + Unpin, T: Serialize>(
 /// Read a length-prefixed JSON message from an async reader.
 ///
 /// Returns `Ok(None)` on clean disconnect (EOF when reading the length prefix).
+///
+/// Not cancellation-safe: once polled, keep this future alive until completion
+/// or discard the connection. In particular, do not recreate it in `select!`.
 pub async fn read_framed<R: AsyncReadExt + Unpin, T: for<'de> Deserialize<'de>>(
     reader: &mut R,
 ) -> Result<Option<T>, TransportError> {

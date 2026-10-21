@@ -638,7 +638,11 @@ impl WaftDaemon {
                 });
 
                 if let Some(ref name) = plugin_name {
-                    if can_stop {
+                    // Demand may have changed while CanStop was in flight.
+                    if self.plugin_has_subscribers(name) {
+                        debug!("plugin {name} now has subscribers, ignoring CanStop response");
+                        self.pending_can_stops.remove(name.as_str());
+                    } else if can_stop {
                         info!("plugin {name} confirmed it can stop, disconnecting");
                         self.pending_can_stops.remove(name.as_str());
                         self.graceful_stops.insert(name.clone());
@@ -745,40 +749,26 @@ impl WaftDaemon {
                         .ensure_plugin_for_entity_type(&entity_type);
                 }
 
-                let notifications: Vec<AppNotification> = self
+                let omit_entity_type = self.connection_supports_derived_entity_type(conn_id);
+                let notifications = self
                     .entity_cache
                     .values()
                     .filter(|cached| cached.entity_type == entity_type)
                     .map(|cached| AppNotification::EntityUpdated {
                         urn: cached.urn.clone(),
-                        entity_type: Some(cached.entity_type.clone()),
+                        entity_type: (!omit_entity_type).then(|| cached.entity_type.clone()),
                         data: cached.data.clone(),
                     })
-                    .collect();
+                    .chain(std::iter::once(AppNotification::StatusComplete {
+                        entity_type: entity_type.clone(),
+                    }));
 
-                for notification in notifications {
-                    let send_result = self.send_app_notification(conn_id, notification).await;
-
-                    if let Err(e) = send_result {
-                        match e {
-                            ConnectionError::Closed => {
-                                debug!(
-                                    "app {conn_id} disconnected during Status reply for {entity_type}"
-                                );
-                            }
-                            other => {
-                                warn!("failed to send cached entity to {conn_id}: {other}");
-                            }
-                        }
-                        self.remove_connection(conn_id).await;
-                        return Ok(());
-                    }
-                }
-
-                let completion = AppNotification::StatusComplete {
-                    entity_type: entity_type.clone(),
+                // One queue entry preserves snapshot/update ordering and lets
+                // the per-connection writer handle socket backpressure.
+                let send_result = match self.connections.get(&conn_id) {
+                    Some(conn) => conn.send_batch(notifications),
+                    None => Err(ConnectionError::Closed),
                 };
-                let send_result = self.send_app_notification(conn_id, completion).await;
 
                 if let Some(conn) = self.connections.get_mut(&conn_id)
                     && let ClientKind::App {
@@ -792,11 +782,11 @@ impl WaftDaemon {
                     match e {
                         ConnectionError::Closed => {
                             debug!(
-                                "app {conn_id} disconnected before StatusComplete for {entity_type}"
+                                "app {conn_id} disconnected during Status reply for {entity_type}"
                             );
                         }
                         other => {
-                            warn!("failed to send StatusComplete to {conn_id}: {other}");
+                            warn!("failed to queue Status reply to {conn_id}: {other}");
                         }
                     }
                     self.remove_connection(conn_id).await;
@@ -1052,6 +1042,14 @@ impl WaftDaemon {
         let entity_types = self.entity_types_for_plugin(plugin_name);
         entity_types
             .iter()
+            .map(String::as_str)
+            // Also cover manually connected/legacy plugins absent from discovery.
+            .chain(
+                self.entity_cache
+                    .values()
+                    .filter(|entity| entity.urn.plugin() == plugin_name)
+                    .map(|entity| entity.entity_type.as_str()),
+            )
             .any(|et| self.app_registry.has_subscribers(et))
     }
 
@@ -1384,6 +1382,69 @@ mod tests {
         let mut payload = vec![0u8; len];
         stream.read_exact(&mut payload).await.expect("payload");
         serde_json::from_slice(&payload).expect("notification")
+    }
+
+    #[tokio::test]
+    async fn blocked_snapshot_writer_does_not_block_other_clients() {
+        let mut daemon = test_daemon().await;
+        for i in 0..100 {
+            let urn = Urn::new("test", "large", &i.to_string());
+            daemon.entity_cache.insert(
+                urn.to_string(),
+                CachedEntity {
+                    urn,
+                    entity_type: "large".into(),
+                    data: serde_json::json!({"payload": "x".repeat(64 * 1024)}),
+                },
+            );
+        }
+        let (_slow_client, server) = UnixStream::pair().expect("slow pair");
+        let (mut conn, _read_half) = Connection::new(server);
+        let slow_id = conn.id;
+        conn.kind = ClientKind::App {
+            subscriptions: Default::default(),
+            in_flight_status: Default::default(),
+        };
+        daemon.connections.insert(slow_id, conn);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            daemon.handle_app_message(
+                slow_id,
+                AppMessage::Status {
+                    entity_type: "large".into(),
+                },
+            ),
+        )
+        .await
+        .expect("snapshot must only enqueue")
+        .expect("status");
+
+        let (mut client, server) = UnixStream::pair().expect("healthy pair");
+        let (mut conn, _read_half) = Connection::new(server);
+        let id = conn.id;
+        conn.kind = ClientKind::App {
+            subscriptions: Default::default(),
+            in_flight_status: Default::default(),
+        };
+        daemon.connections.insert(id, conn);
+        daemon
+            .handle_app_message(
+                id,
+                AppMessage::Status {
+                    entity_type: "empty".into(),
+                },
+            )
+            .await
+            .expect("empty status");
+        assert!(matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                read_notification(&mut client)
+            )
+            .await
+            .expect("healthy client deadline"),
+            AppNotification::StatusComplete { .. }
+        ));
     }
 
     #[tokio::test]

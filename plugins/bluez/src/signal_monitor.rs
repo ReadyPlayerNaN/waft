@@ -17,6 +17,10 @@ use crate::dbus::{
 };
 use crate::state::State;
 
+#[cfg(test)]
+#[path = "signal_monitor_tests.rs"]
+mod tests;
+
 pub async fn monitor_bluez_signals(
     conn: Connection,
     state: Arc<StdMutex<State>>,
@@ -49,18 +53,35 @@ pub async fn monitor_bluez_signals(
         .await
         .context("Failed to add ObjectManager match rule")?;
 
-    // Reconcile after match rules are installed. The setup snapshot taken by
-    // the daemon can race a property/object-manager signal; this second
-    // snapshot closes that gap before the stream loop begins.
-    let refreshed_state = dbus::load_state(&conn)
-        .await
-        .context("Failed to refresh BlueZ state after subscribing")?;
+    // Activate the receiver before reading state. Installing bus match rules
+    // alone does not retain messages for a receiver created after the snapshot.
+    let mut stream = zbus::MessageStream::from(&conn);
+    let mut buffered = Vec::new();
+    let refreshed_state = {
+        let snapshot = dbus::load_state(&conn);
+        tokio::pin!(snapshot);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut snapshot => break result
+                    .context("Failed to refresh BlueZ state after subscribing")?,
+                message = stream.next() => {
+                    let message = message.context("BlueZ stream ended during snapshot")??;
+                    if message.message_type() == zbus::message::Type::Signal {
+                        buffered.push(Ok(message));
+                    }
+                }
+            }
+        }
+    };
     *state.lock_or_recover() = refreshed_state;
     notifier.notify();
 
     info!("[bluetooth] Listening for BlueZ PropertiesChanged and ObjectManager signals");
 
-    let mut stream = zbus::MessageStream::from(&conn);
+    // Drain during the snapshot so a signal burst cannot fill zbus's bounded
+    // queue and stall the snapshot's own method replies. Replay in wire order.
+    let mut stream = futures_util::stream::iter(buffered).chain(stream);
     while let Some(msg) = stream.next().await {
         let msg = match msg {
             Ok(m) => m,

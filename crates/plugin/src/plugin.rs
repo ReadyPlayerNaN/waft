@@ -92,6 +92,8 @@ pub trait Plugin: Send + Sync {
     /// Called by the runtime when the daemon's subscriber count for an entity type changes.
     ///
     /// Plugins can use this to lazily start or stop expensive monitoring work.
+    /// Calls are serialized across entity types. Bursts may be coalesced to the
+    /// latest count, so reconcile absolute demand rather than counting edges.
     /// Default: no-op.
     async fn handle_subscriber_count_changed(&self, _entity_type: String, _count: usize) {}
 
