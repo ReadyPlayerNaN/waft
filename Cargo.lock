@@ -5100,6 +5100,7 @@ dependencies = [
  "log",
  "quotas",
  "serde",
+ "tempfile",
  "tokio",
  "toml 0.8.23",
  "waft-plugin",

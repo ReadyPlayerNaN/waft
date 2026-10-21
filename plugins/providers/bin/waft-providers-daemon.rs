@@ -16,7 +16,7 @@ use quotas::auth::file::{CookieFileResolver, FileResolver};
 use quotas::auth::oauth::OAuthFileResolver;
 use quotas::auth::opencode::{KimiCliResolver, OpencodeAuthResolver, OpencodeSlot};
 use quotas::auth::pi::PiAuthResolver;
-use quotas::auth::{AuthResolver, MultiResolver};
+use quotas::auth::{AuthResolver, ResolvedAuth};
 use quotas::providers::{Provider, ProviderKind, ProviderResult, ProviderStatus};
 use waft_plugin::*;
 use waft_protocol::entity::ai::{
@@ -83,7 +83,62 @@ impl ProviderSettings {
 
 struct ProviderSpec {
     kind: ProviderKind,
-    provider: Box<dyn Provider>,
+    candidates: Vec<Box<dyn Provider>>,
+}
+
+impl ProviderSpec {
+    fn have_credentials(&self) -> bool {
+        self.candidates
+            .iter()
+            .any(|provider| provider.auth_resolver().have_credentials())
+    }
+
+    async fn fetch(&self) -> quotas::Result<ProviderResult> {
+        let mut last_failure = Err(quotas::Error::Auth("no credentials found".into()));
+        for (index, provider) in self.candidates.iter().enumerate() {
+            if !provider.auth_resolver().have_credentials() {
+                continue;
+            }
+            let result = provider.fetch().await;
+            if matches!(
+                &result,
+                Ok(ProviderResult {
+                    status: ProviderStatus::Available { .. },
+                    ..
+                })
+            ) {
+                return result;
+            }
+            // Do not log tokens or raw responses. quotas represents some auth
+            // failures as Unavailable (and others as errors), so keep trying
+            // until a source actually yields quota data.
+            log::debug!(
+                "[providers] {} credential source {} failed; trying remaining sources",
+                self.kind.slug(),
+                index + 1
+            );
+            last_failure = result;
+        }
+        last_failure
+    }
+}
+
+/// quotas 0.11 infers Codex's Bearer header from the source label, but Pi's
+/// label lacks its `oauth` marker. Codex's usage endpoint needs Bearer auth
+/// for these tokens too. Keep this compatibility shim at the library boundary.
+struct CodexPiAuth(Box<dyn AuthResolver>);
+
+#[async_trait::async_trait]
+impl AuthResolver for CodexPiAuth {
+    async fn resolve(&self) -> quotas::Result<ResolvedAuth> {
+        let mut auth = self.0.resolve().await?;
+        auth.source.push_str(":oauth");
+        Ok(auth)
+    }
+
+    fn have_credentials(&self) -> bool {
+        self.0.have_credentials()
+    }
 }
 
 struct ProvidersPlugin {
@@ -206,7 +261,7 @@ fn provider_config_to_entity(spec: &ProviderSpec, settings: &ProviderSettings) -
         provider: spec.kind.slug().to_string(),
         display_name: spec.kind.display_name().to_string(),
         enabled: settings.is_enabled(spec.kind),
-        configured: spec.provider.auth_resolver().have_credentials(),
+        configured: spec.have_credentials(),
         display_usage: settings.display_usage,
     };
     Entity::new(
@@ -339,36 +394,37 @@ fn opencode_auth(slot: OpencodeSlot) -> Box<dyn AuthResolver> {
 }
 
 fn pi_auth(kind: ProviderKind) -> Box<dyn AuthResolver> {
-    Box::new(PiAuthResolver::new(kind))
+    let auth = Box::new(PiAuthResolver::new(kind));
+    if kind == ProviderKind::Codex {
+        Box::new(CodexPiAuth(auth))
+    } else {
+        auth
+    }
 }
 
-fn multi_auth(resolvers: Vec<Box<dyn AuthResolver>>) -> Box<dyn AuthResolver> {
-    Box::new(MultiResolver::new(resolvers))
-}
-
-/// Build the same credential fallbacks used by the `quotas` CLI, without
-/// importing its CLI configuration or writing credentials back to disk.
-fn auth_for(kind: ProviderKind) -> Box<dyn AuthResolver> {
+/// Keep sources separate so fallback includes fetching usage, not just reading
+/// a token. Preserve the quotas CLI's source order without writing credentials.
+fn auth_for(kind: ProviderKind) -> Vec<Box<dyn AuthResolver>> {
     match kind {
-        ProviderKind::Claude => multi_auth(vec![
+        ProviderKind::Claude => vec![
             Box::new(OAuthFileResolver::claude()),
             opencode_auth(OpencodeSlot::Anthropic),
             pi_auth(ProviderKind::Claude),
             env_auth(&[("ANTHROPIC_API_KEY", "anthropic")]),
-        ]),
-        ProviderKind::Codex => multi_auth(vec![
+        ],
+        ProviderKind::Codex => vec![
             Box::new(OAuthFileResolver::codex()),
             opencode_auth(OpencodeSlot::Openai),
             pi_auth(ProviderKind::Codex),
             env_auth(&[("OPENAI_API_KEY", "openai")]),
-        ]),
-        ProviderKind::Cursor => Box::new(CursorAuthResolver::new()),
-        ProviderKind::DeepSeek => multi_auth(vec![
+        ],
+        ProviderKind::Cursor => vec![Box::new(CursorAuthResolver::new())],
+        ProviderKind::DeepSeek => vec![
             env_auth(&[("DEEPSEEK_API_KEY", "deepseek")]),
             key_file_auth(&[".deepseek"], "deepseek"),
             pi_auth(ProviderKind::DeepSeek),
-        ]),
-        ProviderKind::Antigravity => multi_auth(vec![
+        ],
+        ProviderKind::Antigravity => vec![
             Box::new(OAuthFileResolver::antigravity()),
             env_auth(&[
                 ("GEMINI_API_KEY", "antigravity"),
@@ -376,13 +432,13 @@ fn auth_for(kind: ProviderKind) -> Box<dyn AuthResolver> {
             ]),
             key_file_auth(&[".gemini-api-key", ".antigravity-api-key"], "antigravity"),
             pi_auth(ProviderKind::Antigravity),
-        ]),
-        ProviderKind::GitHubCopilot => multi_auth(vec![
+        ],
+        ProviderKind::GitHubCopilot => vec![
             opencode_auth(OpencodeSlot::GitHubCopilot),
             pi_auth(ProviderKind::GitHubCopilot),
             env_auth(&[("GITHUB_COPILOT_TOKEN", "github_copilot")]),
-        ]),
-        ProviderKind::Grok => multi_auth(vec![
+        ],
+        ProviderKind::Grok => vec![
             Box::new(OAuthFileResolver::grok()),
             pi_auth(ProviderKind::Grok),
             env_auth(&[
@@ -401,42 +457,42 @@ fn auth_for(kind: ProviderKind) -> Box<dyn AuthResolver> {
                 "xai-management",
             ),
             key_file_auth(&[".xai", ".xai-api-key"], "xai"),
-        ]),
-        ProviderKind::Kimi => multi_auth(vec![
+        ],
+        ProviderKind::Kimi => vec![
             env_auth(&[("MOONSHOT_API_KEY", "moonshot"), ("KIMI_API_KEY", "kimi")]),
             key_file_auth(&[".moonshot", ".kimi"], "kimi"),
             Box::new(KimiCliResolver::new()),
             opencode_auth(OpencodeSlot::Kimi),
             pi_auth(ProviderKind::Kimi),
-        ]),
-        ProviderKind::Minimax => multi_auth(vec![
+        ],
+        ProviderKind::Minimax => vec![
             env_auth(&[("MINIMAX_API_KEY", "minimax")]),
             key_file_auth(&[".minimax"], "minimax"),
             opencode_auth(OpencodeSlot::Minimax),
             pi_auth(ProviderKind::Minimax),
-        ]),
-        ProviderKind::OpenRouter => multi_auth(vec![
+        ],
+        ProviderKind::OpenRouter => vec![
             env_auth(&[("OPENROUTER_API_KEY", "openrouter")]),
             key_file_auth(&[".openrouter"], "openrouter"),
             pi_auth(ProviderKind::OpenRouter),
-        ]),
-        ProviderKind::SiliconFlow => multi_auth(vec![
+        ],
+        ProviderKind::SiliconFlow => vec![
             env_auth(&[
                 ("SILICONFLOW_API_KEY", "siliconflow"),
                 ("SILICON_FLOW_API_KEY", "siliconflow"),
             ]),
             key_file_auth(&[".siliconflow"], "siliconflow"),
             pi_auth(ProviderKind::SiliconFlow),
-        ]),
-        ProviderKind::Zai => multi_auth(vec![
+        ],
+        ProviderKind::Zai => vec![
             env_auth(&[("ZHIPU_API_KEY", "zhipu"), ("ZAI_API_KEY", "zai")]),
             key_file_auth(&[".api-zai"], "zai"),
             opencode_auth(OpencodeSlot::Zai),
             pi_auth(ProviderKind::Zai),
-        ]),
+        ],
         // Mimo is disabled by the quotas CLI's default list because its
         // platform endpoint commonly requires browser-cookie authentication.
-        ProviderKind::Mimo => multi_auth(vec![
+        ProviderKind::Mimo => vec![
             cookie_file_auth(&[".config/mimo/cookie", ".mimo-cookie"], "mimo-cookie"),
             env_auth(&[
                 ("XIAOMI_MIMO_API_KEY", "xiaomi_mimo"),
@@ -444,7 +500,7 @@ fn auth_for(kind: ProviderKind) -> Box<dyn AuthResolver> {
                 ("MIMO_API_KEY", "mimo"),
             ]),
             key_file_auth(&[".mimo-key", ".xiaomimimo", ".mimo"], "mimo"),
-        ]),
+        ],
     }
 }
 
@@ -483,7 +539,10 @@ fn build_providers() -> Vec<ProviderSpec> {
         .chain(std::iter::once(ProviderKind::Mimo))
         .map(|kind| ProviderSpec {
             kind,
-            provider: provider_for(kind, auth_for(kind)),
+            candidates: auth_for(kind)
+                .into_iter()
+                .map(|auth| provider_for(kind, auth))
+                .collect(),
         })
         .collect()
 }
@@ -514,9 +573,6 @@ fn update_state(
                     ProviderStatus::Available { .. } => {
                         state.insert(key, result);
                         changed = true;
-                    }
-                    ProviderStatus::AuthRequired => {
-                        changed |= state.remove(&key).is_some();
                     }
                     status => {
                         log::debug!(
@@ -557,10 +613,9 @@ fn main() -> Result<()> {
                     let fetches = task_providers
                         .iter()
                         .filter(|spec| {
-                            current_settings.is_enabled(spec.kind)
-                                && spec.provider.auth_resolver().have_credentials()
+                            current_settings.is_enabled(spec.kind) && spec.have_credentials()
                         })
-                        .map(|spec| spec.provider.fetch());
+                        .map(ProviderSpec::fetch);
                     let results = join_all(fetches).await;
 
                     if update_state(&task_state, &task_providers, &current_settings, results) {
@@ -577,13 +632,216 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ProviderKind, ProviderResult, ProviderSettings, ProviderStatus, ProviderUsage,
-        build_providers, is_percentage_window, provider_result_to_entity, provider_usage_url,
-    };
+    use super::*;
     use chrono::Utc;
-    use quotas::providers::{ProviderQuota, QuotaWindow};
+    use quotas::auth::{AuthCredential, StaticResolver};
+    use quotas::providers::{ProviderQuota, QuotaWindow, UnavailableInfo};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use waft_plugin::serde_json;
+
+    struct TestProvider {
+        auth: Box<dyn AuthResolver>,
+        status: Option<ProviderStatus>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for TestProvider {
+        fn kind(&self) -> ProviderKind {
+            ProviderKind::Codex
+        }
+
+        fn auth_resolver(&self) -> &dyn AuthResolver {
+            &*self.auth
+        }
+
+        async fn fetch(&self) -> quotas::Result<ProviderResult> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let auth = self.auth.resolve().await?;
+            let status = self
+                .status
+                .clone()
+                .ok_or_else(|| quotas::Error::Auth("rejected token".into()))?;
+            Ok(ProviderResult {
+                kind: self.kind(),
+                status,
+                fetched_at: Utc::now(),
+                raw_response: None,
+                auth_source: Some(auth.source),
+                cached_at: None,
+                instance_key: None,
+                profile_id: None,
+                card_title: None,
+            })
+        }
+    }
+
+    fn available() -> ProviderStatus {
+        ProviderStatus::Available {
+            quota: ProviderQuota {
+                plan_name: "Test".into(),
+                unlimited: false,
+                banked_resets: None,
+                windows: vec![QuotaWindow {
+                    window_type: "5h".into(),
+                    used: 25,
+                    limit: 100,
+                    remaining: 75,
+                    reset_at: None,
+                    period_seconds: Some(18000),
+                }],
+            },
+        }
+    }
+
+    fn candidate(
+        source: &str,
+        configured: bool,
+        status: Option<ProviderStatus>,
+    ) -> (Box<dyn Provider>, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        (
+            Box::new(TestProvider {
+                auth: Box::new(StaticResolver {
+                    token: if configured { "test-token" } else { "" }.into(),
+                    source: source.into(),
+                }),
+                status,
+                calls: calls.clone(),
+            }),
+            calls,
+        )
+    }
+
+    #[tokio::test]
+    async fn failed_sources_fall_back_to_the_first_successful_source() {
+        // Codex reports HTTP auth failures as Unavailable, while other
+        // providers can return AuthRequired, NetworkError, or Err.
+        for failure in [
+            Some(ProviderStatus::Unavailable {
+                info: UnavailableInfo {
+                    reason: "expired token (status 401)".into(),
+                    console_url: None,
+                },
+            }),
+            Some(ProviderStatus::AuthRequired),
+            Some(ProviderStatus::NetworkError {
+                message: "invalid response".into(),
+            }),
+            None,
+        ] {
+            let (stale, stale_calls) = candidate("codex-oauth", true, failure);
+            let (missing, missing_calls) = candidate("opencode", false, None);
+            let (valid, valid_calls) = candidate("pi", true, Some(available()));
+            let (unused, unused_calls) = candidate("env", true, Some(available()));
+            let spec = ProviderSpec {
+                kind: ProviderKind::Codex,
+                candidates: vec![stale, missing, valid, unused],
+            };
+            assert!(spec.have_credentials());
+            // Retry from the preferred source on each refresh; do not pin a
+            // credential that may expire or cache failures between refreshes.
+            for refresh in 1..=2 {
+                let result = spec.fetch().await.expect("fallback succeeds");
+                assert_eq!(result.auth_source.as_deref(), Some("pi"));
+                assert!(provider_result_to_entity(&result).is_some());
+                assert_eq!(stale_calls.load(Ordering::SeqCst), refresh);
+                assert_eq!(valid_calls.load(Ordering::SeqCst), refresh);
+                assert_eq!(missing_calls.load(Ordering::SeqCst), 0);
+                assert_eq!(unused_calls.load(Ordering::SeqCst), 0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn successful_preferred_source_does_not_fetch_fallbacks() {
+        let (preferred, preferred_calls) = candidate("codex", true, Some(available()));
+        let (fallback, fallback_calls) = candidate("pi", true, Some(available()));
+        let spec = ProviderSpec {
+            kind: ProviderKind::Codex,
+            candidates: vec![preferred, fallback],
+        };
+        assert_eq!(
+            spec.fetch()
+                .await
+                .expect("preferred source succeeds")
+                .auth_source
+                .as_deref(),
+            Some("codex")
+        );
+        assert_eq!(preferred_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn absent_credentials_skip_all_fetches() {
+        let (missing, calls) = candidate("missing", false, None);
+        let spec = ProviderSpec {
+            kind: ProviderKind::Codex,
+            candidates: vec![missing],
+        };
+        assert!(!spec.have_credentials());
+        assert!(spec.fetch().await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn exhausted_fallbacks_retain_last_good_usage() {
+        let (valid, _) = candidate("pi", true, Some(available()));
+        let previous = valid.fetch().await.expect("initial usage");
+        let state = Arc::new(Mutex::new(BTreeMap::from([(
+            "codex".into(),
+            previous.clone(),
+        )])));
+        let (stale, stale_calls) = candidate("codex", true, None);
+        let (rejected, rejected_calls) = candidate("pi", true, Some(ProviderStatus::AuthRequired));
+        let specs = vec![ProviderSpec {
+            kind: ProviderKind::Codex,
+            candidates: vec![stale, rejected],
+        }];
+        let result = specs[0].fetch().await;
+        assert!(!update_state(
+            &state,
+            &specs,
+            &ProviderSettings::default(),
+            vec![result]
+        ));
+        assert_eq!(
+            state.lock().expect("test state lock")["codex"].fetched_at,
+            previous.fetched_at
+        );
+        assert_eq!(stale_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rejected_calls.load(Ordering::SeqCst), 1);
+
+        let mut settings = ProviderSettings::default();
+        settings.set_enabled(ProviderKind::Codex, false);
+        assert!(update_state(&state, &specs, &settings, vec![]));
+        assert!(state.lock().expect("test state lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn pi_codex_tokens_use_bearer_auth_without_changing_the_token() {
+        let dir = tempfile::tempdir().expect("temporary auth directory");
+        let path = dir.path().join("auth.json");
+        let content =
+            r#"{"openai-codex":{"type":"oauth","access":"valid-token","expires":4102444800000}}"#;
+        std::fs::write(&path, content).expect("write synthetic Pi credentials");
+        let auth = CodexPiAuth(Box::new(PiAuthResolver::with_paths(
+            ProviderKind::Codex,
+            vec![path.clone()],
+        )));
+        assert!(auth.have_credentials());
+        let resolved = auth.resolve().await.expect("resolve Pi Codex token");
+        assert!(
+            matches!(resolved.credential, AuthCredential::Token(ref token) if token == "valid-token")
+        );
+        // This is the exact source-label check used by quotas' CodexProvider.
+        assert!(resolved.source.contains("oauth") || resolved.source.contains(".codex"));
+        assert_eq!(
+            std::fs::read_to_string(path).expect("read credentials"),
+            content
+        );
+    }
 
     #[test]
     fn builds_every_provider_in_the_library() {

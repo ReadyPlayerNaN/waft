@@ -35,7 +35,7 @@ Each usage entity contains the provider name, plan, fetch timestamps, an optiona
 
 Open **AI Providers** in `waft-settings` to enable or disable quota collection per provider and choose whether overview cards show consumed usage or leftover quota. Settings are stored in `~/.config/waft/providers.toml` and take effect without restarting the daemon. The default display mode is remaining quota.
 
-Credentials are discovered using the same local files and environment variables supported by `quotas`, including Claude/Codex OAuth files, Cursor credentials, provider API keys, and OpenCode/Pi auth stores. The plugin only reads credentials and does not refresh or write them back.
+Credentials are discovered using the same local files and environment variables supported by `quotas`, including Claude/Codex OAuth files, Cursor credentials, provider API keys, and OpenCode/Pi auth stores. Sources are tried in priority order until a usage fetch succeeds, rather than stopping at the first readable token. For Codex (OpenAI), this means Codex OAuth → OpenCode → Pi → `OPENAI_API_KEY`; a stale Codex login no longer blocks valid Pi credentials. Missing sources are skipped, and if all sources fail, the last successful usage is retained. Each five-minute refresh retries the source order so credential changes are picked up automatically. The plugin only reads credentials and does not refresh OAuth tokens or write credentials back.
 
 ## Dependencies
 
