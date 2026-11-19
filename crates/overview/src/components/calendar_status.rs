@@ -126,29 +126,12 @@ pub(crate) fn widget(store: &Rc<waft_client::EntityStore>, parent: &gtk::Box) ->
             } else {
                 Some("calendar-status-recovering")
             };
-            let request = sync
-                .and_then(|s| s.last_refresh)
-                .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
-                .map(|t| {
-                    format!(
-                        "{}: {}",
-                        crate::i18n::t("calendar-last-refresh-request"),
-                        t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M")
-                    )
-                });
-            label.set_visible(key.is_some() || request.is_some());
-            label.set_label(
-                &key.map(crate::i18n::t)
-                    .or_else(|| request.clone())
-                    .unwrap_or_default(),
-            );
-            let mut lines: Vec<_> = sources
+            label.set_visible(key.is_some());
+            label.set_label(&key.map(crate::i18n::t).unwrap_or_default());
+            let lines: Vec<_> = sources
                 .iter()
                 .map(|s| format!("{}: {}", s.display_name, crate::i18n::t(source_key(s))))
                 .collect();
-            if let Some(request) = request {
-                lines.push(request);
-            }
             label.set_tooltip_text((!lines.is_empty()).then(|| lines.join("\n")).as_deref());
             crate::ui::main_window::trigger_window_resize();
         })
@@ -240,22 +223,14 @@ mod tests {
         };
         store.handle_notification(notification.clone());
         drain();
-        assert!(label.is_visible());
-        assert!(
-            label
-                .label()
-                .starts_with(&crate::i18n::t("calendar-last-refresh-request"))
-        );
+        assert!(!label.is_visible());
         store.handle_disconnect();
         drain();
+        assert!(label.is_visible());
         assert_eq!(label.label(), crate::i18n::t("calendar-status-recovering"));
         store.handle_notification(notification);
         drain();
-        assert!(
-            label
-                .label()
-                .starts_with(&crate::i18n::t("calendar-last-refresh-request"))
-        );
+        assert!(!label.is_visible());
         let source = CalendarSourceStatus {
             source_uid: "fixture".into(),
             display_name: "Fixture".into(),

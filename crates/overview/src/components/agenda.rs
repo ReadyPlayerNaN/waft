@@ -86,6 +86,16 @@ fn next_boundary_secs(future_events: &[(Urn, entity::calendar::CalendarEvent)]) 
         .unwrap_or(midnight)
 }
 
+/// Keep one card per iCalendar occurrence without merging source-owned entities.
+fn sort_and_deduplicate(events: &mut Vec<(Urn, entity::calendar::CalendarEvent)>) {
+    // Source-qualified URN breaks ties deterministically across store rebuilds.
+    events.sort_by(|(ua, a), (ub, b)| {
+        (a.start_time, a.end_time, ua.as_str()).cmp(&(b.start_time, b.end_time, ub.as_str()))
+    });
+    let mut seen = std::collections::HashSet::new();
+    events.retain(|(_, e)| e.uid.is_empty() || seen.insert((e.uid.clone(), e.start_time)));
+}
+
 fn use_selected_mode(selected_date: Option<NaiveDate>, today_date: NaiveDate) -> bool {
     selected_date.is_some_and(|d| d != today_date)
 }
@@ -462,12 +472,7 @@ impl AgendaComponent {
             })
             .collect();
 
-        // Sort by start_time, then end_time
-        entities.sort_by(|a, b| {
-            a.1.start_time
-                .cmp(&b.1.start_time)
-                .then(a.1.end_time.cmp(&b.1.end_time))
-        });
+        sort_and_deduplicate(&mut entities);
 
         // Clear containers
         while let Some(child) = past_box.first_child() {
@@ -643,6 +648,34 @@ mod tests {
         };
         let urn = Urn::new("eds", entity::calendar::ENTITY_TYPE, "test-uid@0");
         (urn, event)
+    }
+
+    #[test]
+    fn agenda_collapses_shared_occurrences_but_keeps_repeats_and_unrelated_events() {
+        let (urn, event) = make_event(300);
+        let mut copy = event.clone();
+        copy.source_uid = "second-calendar".into();
+        let mut repeat = event.clone();
+        repeat.start_time += 86400;
+        repeat.end_time += 86400;
+        let mut unrelated = event.clone();
+        unrelated.uid = "different-event".into();
+        let entry = |id, e| (Urn::new("eds", entity::calendar::ENTITY_TYPE, id), e);
+        let mut events = vec![
+            entry("z-copy", copy),
+            entry("other", unrelated.clone()),
+            entry("next", repeat.clone()),
+            (urn.clone(), event.clone()),
+        ];
+        sort_and_deduplicate(&mut events);
+        assert_eq!(
+            events,
+            vec![
+                entry("other", unrelated),
+                (urn, event),
+                entry("next", repeat)
+            ]
+        );
     }
 
     #[test]

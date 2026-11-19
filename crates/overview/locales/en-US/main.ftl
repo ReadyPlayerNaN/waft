@@ -60,7 +60,6 @@ calendar-status-offline = Some calendars are offline. Displayed events may be ou
 calendar-status-attention = A calendar needs attention. Check account settings.
 calendar-status-disabled = Some calendars are disabled.
 calendar-status-view-delivered = Calendar view delivered; remote freshness is not verified.
-calendar-last-refresh-request = Last refresh request
 calendar-refresh-failed = Last refresh request failed. Displayed events may be outdated.
 agenda-title = Agenda
 agenda-empty = No upcoming events

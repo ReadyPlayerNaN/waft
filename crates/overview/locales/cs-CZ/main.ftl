@@ -60,7 +60,6 @@ calendar-status-offline = Některé kalendáře jsou offline. Události mohou b�
 calendar-status-attention = Kalendář vyžaduje pozornost. Zkontrolujte nastavení účtů.
 calendar-status-disabled = Některé kalendáře jsou vypnuté.
 calendar-status-view-delivered = Údaje kalendáře byly doručeny; aktuálnost vzdálených dat není ověřena.
-calendar-last-refresh-request = Poslední požadavek na obnovení
 calendar-refresh-failed = Poslední požadavek na obnovení selhal. Zobrazené události mohou být zastaralé.
 agenda-title = Kalendář
 agenda-empty = Žádné nadcházející události
