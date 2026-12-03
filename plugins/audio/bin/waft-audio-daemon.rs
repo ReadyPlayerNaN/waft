@@ -8,6 +8,7 @@
 //! - `set-volume` with params `{ "value": 0.75 }`
 //! - `toggle-mute`
 //! - `set-default`
+//! - `refresh-status` (refreshes the plugin's current audio snapshot)
 //!
 //! Configuration (in ~/.config/waft/config.toml):
 //! ```toml
@@ -408,6 +409,11 @@ impl Plugin for AudioPlugin {
         action: String,
         params: serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
+        if action == "refresh-status" {
+            reload_all(&self.state).await?;
+            return Ok(serde_json::Value::Null);
+        }
+
         let entity_type = urn.entity_type();
 
         if entity_type == entity::audio::CARD_ENTITY_TYPE {

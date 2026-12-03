@@ -528,6 +528,10 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                 ),
             ],
             actions: &[
+                action(
+                    "refresh-status",
+                    "Refresh current audio device and card state",
+                ),
                 action_p(
                     "set-volume",
                     "Set the device volume",

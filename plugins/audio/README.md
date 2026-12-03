@@ -29,6 +29,7 @@ One entity per audio device (both outputs and inputs).
 
 | Action | Params | Description |
 |--------|--------|-------------|
+| `refresh-status` | none | Refresh current audio device and card state |
 | `set-volume` | `{ "value": 0.75 }` | Set volume (0.0 to 1.0) |
 | `toggle-mute` | none | Toggle mute state |
 | `set-default` | none | Set as default device |

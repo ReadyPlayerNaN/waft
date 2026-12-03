@@ -39,6 +39,18 @@ use crate::sidebar::{Sidebar, SidebarOutput};
 
 type PageFactory = Box<dyn FnOnce() -> gtk::Widget>;
 
+fn request_audio_refresh(action_callback: &EntityActionCallback) {
+    action_callback(
+        Urn::new(
+            "audio",
+            waft_protocol::entity::audio::ENTITY_TYPE,
+            "settings-refresh",
+        ),
+        "refresh-status".to_string(),
+        serde_json::json!({}),
+    );
+}
+
 /// Map a page_id to its translated display title.
 fn page_title(page_id: &str) -> String {
     let key = match page_id {
@@ -415,6 +427,7 @@ impl SettingsWindow {
         let current_page_ref = current_page.clone();
         let factories_ref = factories.clone();
         let display_page_for_cb = display_page_ref.clone();
+        let action_callback_for_cb = action_callback.clone();
         let search_index_ref = search_index.clone();
         sidebar.connect_output(move |output| {
             let (new_page_id, new_title) = match output {
@@ -482,6 +495,9 @@ impl SettingsWindow {
             content_page.set_title(&new_title);
             root_nav_page_ref.set_title(&new_title);
             stack_ref.set_visible_child_name(&new_page_id);
+            if new_page_id == "audio" {
+                request_audio_refresh(&action_callback_for_cb);
+            }
             *current_page_ref.borrow_mut() = new_page_id;
         });
 
@@ -591,4 +607,30 @@ fn scroll_to_and_highlight(scrolled: &gtk::ScrolledWindow, widget: &gtk::Widget)
             w.remove_css_class("search-highlight");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[test]
+    fn audio_refresh_dispatches_global_refresh_action() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let calls_for_callback = calls.clone();
+        let action_callback: EntityActionCallback = Rc::new(move |urn, action, params| {
+            calls_for_callback
+                .borrow_mut()
+                .push((urn.as_str().to_string(), action, params));
+            None
+        });
+
+        request_audio_refresh(&action_callback);
+
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "audio/audio-device/settings-refresh");
+        assert_eq!(calls[0].1, "refresh-status");
+        assert_eq!(calls[0].2, serde_json::json!({}));
+    }
 }
