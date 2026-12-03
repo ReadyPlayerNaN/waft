@@ -1,0 +1,104 @@
+# Audio plugin: native PipeWire backend (P2.4 audio slice)
+
+## Status
+
+PROPOSED — awaiting owner decisions D1/D2, then staged execution.
+
+## Goal
+
+Replace the audio plugin's CLI text parsers (`pactl.rs` 1,470 lines, `wpctl.rs` 308 lines,
+~1,220 lines of their tests) with a single native PipeWire backend built on `pipewire-rs`.
+One systemic state source instead of two fragile parsers. Eliminates the pactl/wpctl
+format- and locale-drift class and the dual-backend selection logic in the daemon bin.
+
+Note: the findings doc suggested "WirePlumber" as the native API. WirePlumber has no public
+IPC API (it is a C management library; `wpctl` itself speaks PipeWire native underneath).
+The practical Rust-native API is `pipewire-rs` (official bindings, MIT, used by GNOME tooling).
+
+## Parity inventory (everything the plugin does today)
+
+State published (`audio-device` entities + defaults):
+
+| Today (CLI)                        | Native PipeWire                                        |
+|------------------------------------|--------------------------------------------------------|
+| sinks/sources list, name, id       | Node registry, `media.class=Audio/Sink|Source`, `node.name`/`node.description` |
+| muted, volume (0..1)               | Node `Props` param: `mute`, `volume`, `channelVolumes` |
+| active (default) flag              | `metadata` name `default`, keys `default.audio.sink` / `default.audio.source` |
+| card profiles (`get_card_port_info`) | Device `EnumProfile`/`Profile` params                 |
+| card ports                         | Device `EnumRoute`/`Route` params                      |
+| change events                      | `pw-dump --monitor` as trigger (never parsed)          | → registry `global changed/removed` + `params changed` + metadata `changed` (push, no polling) |
+
+Actions:
+
+| Action                                  | Native mapping                                        |
+|-----------------------------------------|-------------------------------------------------------|
+| `set-volume`, `toggle-mute` (device)    | Node `Props` set (`volume`/`mute`)                    |
+| `set-default` (device)                  | metadata `default.audio.sink`/`source` set            |
+| `set-profile` (card)                    | Device `Profile` param set                            |
+| `set-sink-port` / `set-source-port`     | Device `Route` param set (device, index)              |
+| `create-sink`/`create-source`/`create-duplex` | core `create_object("adapter", {factory.name: support.null-audio-sink, ...})` (same mechanism pactl's `module-null-sink` and wpctl use) |
+| `remove-sink`/`remove-source`           | destroy the node proxy                                |
+
+Volume scaling parity: CLI backends apply the tools' cubic user scale; native
+`channelVolumes` are linear. The backend must apply the same cubic mapping
+(`wpctl` semantics) so slider feel and entity values are unchanged.
+
+## Threading design (new boundary, plugin-local)
+
+`pipewire-rs` requires its own mainloop. The plugin (tokio) gets:
+
+- one dedicated OS thread running the PipeWire mainloop (owning registry, metadata,
+  device proxies, command application);
+- state mirrored out via `flume`/`watch` channels (event -> tokio `EntityNotifier`);
+- commands in via an mpsc command channel executed on the PipeWire thread
+  (sync round-trip for action results).
+
+All native code lives in one module (`plugins/audio/src/pipewire_backend.rs`); the daemon
+bin keeps the existing `AudioBackend` enum shape (`Native` replaces `Pactl`/`Wpctl`).
+
+## Stages
+
+1. **Skeleton**: mainloop thread + registry scan -> snapshot -> `AudioDevice` vec.
+   `AudioBackend::Native` added as opt-in (`WAFT_AUDIO_BACKEND=native`).
+2. **Events**: registry/params/metadata change events -> notifier (replaces pw-dump trigger
+   when native active).
+3. **Actions**: set-volume, toggle-mute, set-default (node props + metadata).
+4. **Cards**: profiles + ports (Device params).
+5. **Virtual devices**: null-sink/source/duplex create/remove + `virtual_device_config.toml`
+   persistence parity.
+6. **Flip**: `native` becomes default when available; CLI backends kept for one burn-in
+   release window; entity-level A/B (below) must be clean.
+7. **Delete**: `pactl.rs`, `wpctl.rs`, their tests, the backend-selection logic, README
+   updates. (Owner sign-off per D1.)
+
+## Verification (per stage + overall)
+
+- Workspace tests + clippy `-D warnings` each stage.
+- Pure mapping functions (SPA <-> entity values, cubic scaling) unit-tested.
+- **Entity-level A/B** (the data analogue of the VDOM pixel diff): run the CLI backend
+  plugin and the native plugin side by side on the live session, snapshot each backend's
+  full `get_entities()` JSON at quiescent moments, diff: structure identical, values
+  identical (volumes/mute/defaults), defaults identical. Mutating checks: change a volume
+  with the desktop UI -> both backends must observe the same new value (also validates the
+  event path, not just snapshot).
+- Live action parity: perform set-volume/toggle-mute/set-default through each backend and
+  verify with an independent observer (`pw-dump` one-shot) that the underlying PipeWire
+  state changed identically.
+
+## Risks
+
+- **New native build dependency** (`libpipewire-0.3` dev headers via pkg-config) for the
+  plugin crate; CI image needs it; runtime lib is present on every PipeWire desktop (the
+  audio stack itself is PipeWire — no runtime gap). See D2.
+- pipewire-rs is less battle-tested than libpipewire itself; risk contained to one module,
+  behind the backend flag until stage 6.
+- Mainloop/tokio bridging mistakes (deadlocks, missed wakeups) — mitigated by the
+  prevent-silent-hangs rules (log every loop exit, no `let _ =` on fallible sends).
+- Virtual-device edge cases (monitor of a sink, duplex) — kept for stage 5 exactly because
+  they are the trickiest; parity verified against the CLI backend's behavior first.
+
+## Owner decisions requested
+
+- **D1 — Delete the CLI backends** after stage-6 burn-in (recommended; that is the debt
+  being paid), or keep `wpctl` as a permanent fallback?
+- **D2 — Native build dep** (`libpipewire-0.3` dev headers in CI + packaging deps) acceptable?
