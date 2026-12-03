@@ -579,6 +579,11 @@ struct DeviceState {
     /// `device.name` global prop ("alsa_card.pci-..."); matches the pactl
     /// card ids, so the port product-name lookup keeps the same keys.
     name: String,
+    /// `device.bus` global prop ("pci", "usb", "bluetooth", ...). Raw
+    /// registry nodes do not all carry `device.bus` themselves (bluetooth
+    /// nodes don't; the pulse view synthesizes it), so nodes inherit it
+    /// from their card in `refresh_derived_single`.
+    bus: Option<String>,
     /// Available routes (`EnumRoute` params) by route name.
     routes: HashMap<String, RouteSnapshot>,
     /// Active routes (`Route` params) by direction ("Input"/"Output").
@@ -823,6 +828,7 @@ fn refresh_derived_single(state: &mut NodeState, devices: &HashMap<u32, DeviceSt
     let card_name = card.map(|card| card.name.clone());
     state.active_port = route.map(|route| route.name.clone());
     let port_type = route.as_ref().and_then(|route| route.port_type.as_deref());
+    let bus = state.bus.clone().or_else(|| card.and_then(|card| card.bus.clone()));
 
     let mut card_ports: pactl::CardPortMap = HashMap::new();
     if let (Some(card_name), Some(route)) = (card_name.as_deref(), route)
@@ -842,15 +848,14 @@ fn refresh_derived_single(state: &mut NodeState, devices: &HashMap<u32, DeviceSt
         port_type,
         !state.is_output,
     );
-    state.device.connection_type =
-        pactl::compute_connection_type(state.bus.as_deref(), port_type);
+    state.device.connection_type = pactl::compute_connection_type(bus.as_deref(), port_type);
     state.device.name = pactl::compute_label(
         &state.description,
         &state.nick,
         &card_name,
         &state.active_port,
         &state.icon_name,
-        &state.bus,
+        &bus,
         &card_ports,
     );
 }
@@ -1161,11 +1166,26 @@ fn run_mainloop(
                         .as_ref()
                         .and_then(|props| props.get("device.name").map(str::to_string))
                         .unwrap_or_else(|| format!("device-{}", global.id));
+                    let bus = global
+                        .props
+                        .as_ref()
+                        .and_then(|props| props.get("device.bus").map(str::to_string));
                     let Ok(device) = registry_bind.bind::<pw::device::Device, _>(global) else {
                         log::warn!("[audio-native] failed to bind device {}", global.id);
                         return;
                     };
                     let global_id = global.id;
+                    {
+                        let mut guard = devices_bind.borrow_mut();
+                        let card = guard.entry(global_id).or_default();
+                        card.name = name.clone();
+                        card.bus = bus.clone();
+                    }
+                    let devices_info = Rc::clone(&devices_bind);
+                    let nodes_info = Rc::clone(&nodes);
+                    let shared_info = Arc::clone(&shared);
+                    let change_info = Arc::clone(&change_tx);
+                    let sync_info = sync_and_publish.clone();
                     let devices_param = Rc::clone(&devices_bind);
                     let nodes_param = Rc::clone(&nodes);
                     let shared_param = Arc::clone(&shared);
@@ -1173,6 +1193,30 @@ fn run_mainloop(
                     let sync_param = sync_and_publish.clone();
                     let listener = device
                         .add_listener_local()
+                        .info(move |info| {
+                            // The registry global props can be sparse (e.g.
+                            // bluetooth cards lack device.bus there while the
+                            // device info carries it); refresh the card mirror
+                            // from the authoritative info event.
+                            let Some(props) = info.props() else {
+                                return;
+                            };
+                            if let Some(name) = props.get("device.name") {
+                                if let Some(card) =
+                                    devices_info.borrow_mut().get_mut(&global_id)
+                                {
+                                    card.name = name.to_string();
+                                }
+                            }
+                            if let Some(bus) = props.get("device.bus") {
+                                if let Some(card) =
+                                    devices_info.borrow_mut().get_mut(&global_id)
+                                {
+                                    card.bus = Some(bus.to_string());
+                                }
+                            }
+                            sync_info(&nodes_info, &devices_info, &shared_info, &change_info);
+                        })
                         .param(move |_seq, id, _index, _next, param| {
                             let Some(param) = param else { return };
                             let devices = &devices_param;

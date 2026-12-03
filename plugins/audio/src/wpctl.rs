@@ -13,6 +13,9 @@ pub enum WpctlDeviceKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WpctlDevice {
     pub id: String,
+    /// Raw node name from `wpctl status --name` (the native backend's id
+    /// space); unlike `name` it survives enrichment.
+    pub node_name: String,
     pub name: String,
     pub volume: f64,
     pub muted: bool,
@@ -173,6 +176,7 @@ fn parse_device_line(line: &str, kind: WpctlDeviceKind) -> Option<WpctlDevice> {
 
     Some(WpctlDevice {
         id,
+        node_name: raw_name.clone(),
         name: raw_name,
         volume,
         muted,
