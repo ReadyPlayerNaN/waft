@@ -2,31 +2,47 @@
 
 Split from the combined "Live regression triage" entry in `TODO.md`.
 
-## Resolution: VISIBILITY RESOLVED; live-update gap REMAINS OPEN
+## Resolution: VISIBILITY RESOLVED 2026-08-06 (a59e335); gaps CLOSED 2026-12-03
 
 The original regression ("missing sliders where `pactl` is unusable") was fixed on
 2026-08-06 in `a59e335`, which added the wpctl backend (`plugins/audio/src/wpctl.rs`,
-+250 lines) with one-shot snapshot fallback in the audio daemon. The triage entry was
-never removed from `TODO.md`.
++250 lines) with one-shot snapshot fallback in the audio daemon.
 
-**Live verification (2026-12-03):** on this machine `pactl info` exits 0 and the daemon
-serves healthy `audio-device` entities with a flagged default output — the pactl path is
-working; the wpctl-only scenario cannot be reproduced here.
+**Implemented this pass (closes the two tracked gaps):**
 
-**What remains genuinely open** (carry-over from the investigation, tracked here):
+1. **Silent-empty pactl path fixed.** `reload_sinks`/`reload_sources` in
+   `plugins/audio/bin/waft-audio-daemon.rs` now log every reload failure (they previously
+   swallowed `pactl list`/`get-default-*` errors into empty state). On startup, a pactl
+   backend that produced zero output and input devices while `wpctl` is available
+   automatically falls back to the wpctl backend (with a logged warning) instead of
+   publishing an empty audio panel.
+2. **wpctl backend is now live.** `wpctl::subscribe_changes()` spawns `pw-dump
+   --monitor` (PipeWire-native, always present wherever wpctl is) and delivers one
+   trigger event per observed change; the monitor task coalesces each burst into a
+   single authoritative `wpctl status` re-snapshot and notifies. Event-driven — no
+   polling loop, per the design principle. Without `pw-dump` the plugin warns and keeps
+   the one-shot startup behavior. Monitor output is never parsed; state still comes
+   only from `wpctl status` snapshots.
 
-1. **wpctl backend never updates after startup.** `plugins/audio/bin/waft-audio-daemon.rs`
-   (~lines 1005–1011): `AudioBackend::Wpctl => warn!("wpctl backend active: live event
-   subscription unavailable")` — no event stream, no re-snapshot. External volume/mute
-   changes are invisible for the whole session. The systemic fix is a PipeWire-native
-   event source (WirePlumber D-Bus), which also retires the `wpctl status` text parsing
-   (`docs/analysis/code-review-findings.md` P2.4). Project rule: NO POLLING — sleep to
-   the next event boundary, do not add a poll loop.
-2. **Silent-empty pactl path.** If `pactl info` succeeds against a half-broken compat
-   layer, reload failures are swallowed by `if let Ok(...)` patterns (bin ~lines 191–230,
-   `get_card_port_info().await.unwrap_or_default()`): zero entities, no log, no fallback
-   to wpctl. Violates the prevent-silent-hangs rules. Fix: log reload failures and
-   re-evaluate backend availability instead of staying on a dead backend.
+**Verification:**
+
+- `pw-dump --monitor` measured reacting instantly to a volume change (15,515 lines per
+  tweak — used purely as a trigger, never parsed).
+- New tests (skip gracefully where PipeWire tools are absent, so CI stays green):
+  `wpctl::tests::subscribe_changes_delivers_events_when_pipewire_tools_present` and
+  `tests::wpctl_reload_populates_devices_when_pipewire_session_present` (exercises the
+  exact state mapping the monitor task runs after every change).
+- The end-to-end wpctl monitor path could not run on the verification machine (its
+  healthy pactl backend takes precedence by design); the trigger, event delivery, and
+  snapshot mapping are verified individually as above.
+
+Plugin README updated with the backend selection and dependency notes.
+
+## Live verification of the original symptom (2026-12-03)
+
+On this machine `pactl info` exits 0 and the daemon serves healthy `audio-device`
+entities with a flagged default output — the pactl path is working; the wpctl-only
+scenario could not be reproduced here.
 
 ## Original analysis (retained for the record)
 

@@ -115,6 +115,25 @@ impl AudioPlugin {
         if let Err(e) = reload_all(&state).await {
             warn!("[audio] Failed to load initial state: {e}");
         }
+
+        // A pactl backend that reports zero devices on startup is almost always
+        // a half-broken PulseAudio compat layer (pactl info succeeds, list
+        // fails). wpctl talks to PipeWire natively and is a better fallback
+        // than publishing an empty audio panel.
+        let pactl_produced_no_devices = {
+            let s = lock_or_recover(&state);
+            s.backend == AudioBackend::Pactl
+                && s.output_devices.is_empty()
+                && s.input_devices.is_empty()
+        };
+        if pactl_produced_no_devices && wpctl::is_available().await {
+            warn!("[audio] pactl backend produced no devices; falling back to wpctl");
+            lock_or_recover(&state).backend = AudioBackend::Wpctl;
+            if let Err(e) = reload_all(&state).await {
+                error!("[audio] wpctl fallback reload failed: {e}");
+            }
+        }
+
         info!("[audio] initial audio state loaded");
 
         Ok((
@@ -188,18 +207,28 @@ async fn reload_sinks(state: &Arc<StdMutex<AudioState>>, card_ports: &CardPortMa
         return;
     }
 
-    if let Ok(default) = pactl::get_default_sink().await {
-        lock_or_recover(state).default_output = Some(default);
+    match pactl::get_default_sink().await {
+        Ok(default) => {
+            lock_or_recover(state).default_output = Some(default);
+        }
+        Err(e) => {
+            warn!("[audio] Failed to read default sink: {e}");
+        }
     }
 
-    if let Ok(sinks) = pactl::get_sinks().await {
-        let devices: Vec<pactl::AudioDevice> = sinks
-            .iter()
-            .map(|s| pactl::AudioDevice::from_sink(s, card_ports))
-            .collect();
-        let mut s = lock_or_recover(state);
-        s.output_devices = devices;
-        s.sinks = sinks;
+    match pactl::get_sinks().await {
+        Ok(sinks) => {
+            let devices: Vec<pactl::AudioDevice> = sinks
+                .iter()
+                .map(|s| pactl::AudioDevice::from_sink(s, card_ports))
+                .collect();
+            let mut s = lock_or_recover(state);
+            s.output_devices = devices;
+            s.sinks = sinks;
+        }
+        Err(e) => {
+            warn!("[audio] Failed to list sinks: {e}");
+        }
     }
 }
 
@@ -224,23 +253,33 @@ async fn reload_sources(state: &Arc<StdMutex<AudioState>>, card_ports: &CardPort
         return;
     }
 
-    if let Ok(default) = pactl::get_default_source().await {
-        lock_or_recover(state).default_input = Some(default);
+    match pactl::get_default_source().await {
+        Ok(default) => {
+            lock_or_recover(state).default_input = Some(default);
+        }
+        Err(e) => {
+            warn!("[audio] Failed to read default source: {e}");
+        }
     }
 
-    if let Ok(sources) = pactl::get_sources().await {
-        let virtual_devices = lock_or_recover(state).virtual_devices.clone();
-        let filtered_sources: Vec<SourceInfo> = sources
-            .into_iter()
-            .filter(|source| source_allowed_in_waft(source, &virtual_devices))
-            .collect();
-        let devices: Vec<pactl::AudioDevice> = filtered_sources
-            .iter()
-            .map(|s| pactl::AudioDevice::from_source(s, card_ports))
-            .collect();
-        let mut s = lock_or_recover(state);
-        s.input_devices = devices;
-        s.sources = filtered_sources;
+    match pactl::get_sources().await {
+        Ok(sources) => {
+            let virtual_devices = lock_or_recover(state).virtual_devices.clone();
+            let filtered_sources: Vec<SourceInfo> = sources
+                .into_iter()
+                .filter(|source| source_allowed_in_waft(source, &virtual_devices))
+                .collect();
+            let devices: Vec<pactl::AudioDevice> = filtered_sources
+                .iter()
+                .map(|s| pactl::AudioDevice::from_source(s, card_ports))
+                .collect();
+            let mut s = lock_or_recover(state);
+            s.input_devices = devices;
+            s.sources = filtered_sources;
+        }
+        Err(e) => {
+            warn!("[audio] Failed to list sources: {e}");
+        }
     }
 }
 
@@ -983,6 +1022,29 @@ async fn monitor_events(
     warn!("[audio] Event monitor stopped");
 }
 
+/// Live updates for the wpctl backend. `pw-dump --monitor` emits a burst of
+/// lines per PipeWire change; each burst triggers one authoritative
+/// `wpctl status` re-snapshot. Events carry no state themselves.
+async fn monitor_wpctl_events(
+    mut rx: tokio::sync::mpsc::Receiver<()>,
+    state: Arc<StdMutex<AudioState>>,
+    notifier: EntityNotifier,
+) {
+    while rx.recv().await.is_some() {
+        // Coalesce the rest of the current burst so a single change triggers
+        // one snapshot, not one per dump line.
+        while rx.try_recv().is_ok() {}
+
+        if let Err(e) = reload_all(&state).await {
+            warn!("[audio] wpctl snapshot after change failed: {e}");
+            continue;
+        }
+        notifier.notify();
+    }
+
+    warn!("[audio] wpctl change monitor stopped");
+}
+
 fn main() -> Result<()> {
     PluginRunner::new(
         "audio",
@@ -1008,9 +1070,20 @@ fn main() -> Result<()> {
                     }
                     Err(e) => warn!("[audio] Failed to start event subscription: {e}"),
                 },
-                AudioBackend::Wpctl => {
-                    warn!("[audio] wpctl backend active: live event subscription unavailable");
-                }
+                AudioBackend::Wpctl => match wpctl::subscribe_changes() {
+                    Ok(rx) => {
+                        debug!("[audio] Started wpctl change monitor");
+                        spawn_monitored("wpctl-monitor", async move {
+                            monitor_wpctl_events(rx, shared_state, notifier).await;
+                            Ok(())
+                        });
+                    }
+                    Err(e) => {
+                        warn!(
+                            "[audio] wpctl live change monitor unavailable ({e}); state will only refresh on actions"
+                        );
+                    }
+                },
             }
         }
 
@@ -1302,5 +1375,37 @@ mod tests {
         });
 
         assert!(plugin.get_entities().is_empty());
+    }
+
+    // Live integration check: runs only where a working PipeWire session with
+    // wpctl exists; skips elsewhere (CI). Exercises the exact mapping the
+    // wpctl change monitor runs after every observed PipeWire change.
+    #[tokio::test]
+    async fn wpctl_reload_populates_devices_when_pipewire_session_present() {
+        let live = tokio::process::Command::new("wpctl")
+            .arg("status")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !live {
+            eprintln!("wpctl session unavailable; skipping live reload test");
+            return;
+        }
+
+        let state = Arc::new(StdMutex::new(AudioState {
+            backend: AudioBackend::Wpctl,
+            available: true,
+            ..Default::default()
+        }));
+        reload_all(&state).await.expect("wpctl reload succeeds");
+
+        let s = lock_or_recover(&state);
+        assert!(
+            !s.output_devices.is_empty(),
+            "wpctl snapshot should list output devices"
+        );
     }
 }

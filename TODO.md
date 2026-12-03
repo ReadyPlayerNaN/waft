@@ -21,8 +21,10 @@ Each regression is tracked in its own doc with facts, hypotheses, diagnostics, a
 
 - Wallpaper toggle missing in overview — **RESOLVED** (fixed in a59e335; entry was stale):
   [docs/todo/live-regression-wallpaper-toggle.md](docs/todo/live-regression-wallpaper-toggle.md)
-- Audio sliders on PipeWire-only setups — **VISIBILITY RESOLVED** (a59e335); wpctl live-update
-  gap and silent-empty pactl path remain:
+- Audio sliders on PipeWire-only setups — **RESOLVED + LIVE MONITORING ADDED 2026-12-03**:
+  visibility fixed in a59e335 (stale entry); silent-empty pactl path now logged with wpctl
+  auto-fallback; wpctl backend now live via a `pw-dump --monitor` trigger stream
+  (event-driven, no polling):
   [docs/todo/live-regression-audio-pipewire.md](docs/todo/live-regression-audio-pipewire.md)
 - VPN toggle for active WireGuard — **RESOLVED, LIVE-VERIFIED 2026-12-03**: connect and
   disconnect transitions tracked correctly on the shipped plugin (kiwi up → Connected,

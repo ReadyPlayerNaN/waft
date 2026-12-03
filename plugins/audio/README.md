@@ -4,7 +4,14 @@ Volume control with device selection for PulseAudio and PipeWire systems.
 
 ## Purpose
 
-Exposes audio output (sink) and input (source) devices as entities, allowing the overlay to display volume sliders and device selectors. Monitors PulseAudio/PipeWire events via `pactl subscribe` and pushes updates when audio state changes.
+Exposes audio output (sink) and input (source) devices as entities, allowing the overlay to display volume sliders and device selectors. Monitors audio state changes and pushes updates when state changes.
+
+## Backends
+
+The plugin prefers `pactl` (PulseAudio/PipeWire-Pulse) for full card and virtual-device support. When `pactl` is unavailable or produces no devices (for example a minimal PipeWire setup without a working PulseAudio compat layer), it falls back to `wpctl` (WirePlumber):
+
+- **pactl backend**: real-time events via `pactl subscribe`; state from `pactl list`.
+- **wpctl backend**: state from `wpctl status` snapshots; live changes detected via a `pw-dump --monitor` trigger stream (PipeWire-native, no polling). Each change triggers one fresh snapshot. Requires `pw-dump` from the PipeWire tools; without it the plugin warns and keeps one-shot startup state.
 
 ## Entity Types
 
@@ -61,7 +68,9 @@ Uses the `pactl` command-line tool to interact with PulseAudio or PipeWire-Pulse
 
 ## Dependencies
 
-- **pactl** -- PulseAudio command-line tool (also works with PipeWire-Pulse)
+- **pactl** -- PulseAudio command-line tool (also works with PipeWire-Pulse); preferred backend
+- **wpctl** -- WirePlumber CLI; fallback backend for PipeWire-only setups
+- **pw-dump** -- PipeWire tools; change monitoring for the wpctl backend
 
 ## Configuration
 

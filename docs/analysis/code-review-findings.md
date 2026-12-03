@@ -12,9 +12,8 @@ states the evidence trail; facts are separated from inferences.
 | P1 CI gap (9/35 crates, no clippy) | **FIXED, VERIFIED locally** (push-run pending) |
 | P1 TODO.md live regressions | RESOLVED (all three were stale TODO entries): wallpaper + audio
   visibility fixed in a59e335, verified live 2026-12-03; VPN live-verified both transition
-  directions on the shipped plugin (kiwi up/down). Residual tracked work: wpctl live-update gap
-  + silent-empty pactl path (`docs/todo/live-regression-audio-pipewire.md`); VPN edge-case
-  hardening in this worktree. Split docs:
+  directions on the shipped plugin (kiwi up/down); audio silent-empty path + wpctl live monitor
+  fixed 2026-12-03 (`pw-dump --monitor` trigger, no polling). Split docs:
   `docs/todo/live-regression-{wallpaper-toggle,audio-pipewire,vpn-wireguard-toggle}.md` |
 | P2.1 Hardcoded daemon admission list | OPEN — protocol/plugin-manifest API change, needs approval |
 | P2.2 Dual UI paradigm (VDOM) | OPEN — large migration |
