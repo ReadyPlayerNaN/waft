@@ -112,7 +112,10 @@ The plugin selects a backend at startup:
    list, volumes (cubic scale, identical to wpctl), mute, defaults, and live change
    events (registry/param/metadata pushes, coalesced) are mirrored from PipeWire;
    device actions (set-volume, toggle-mute, set-default) write node Props and the
-   WirePlumber default metadata natively.
+   WirePlumber default metadata natively; card routes (ports) and profiles are
+   mirrored from device params, so labels/type/connection match the pactl path
+   (HDMI monitors get their EDID product name) and `set-profile`/
+   `set-sink-port`/`set-source-port` write device params natively.
 2. **pactl** -- full feature set (cards, ports, virtual devices) via the PulseAudio
    compat layer (`pipewire-pulse` on PipeWire systems).
 3. **wpctl** -- fallback when `pactl` is unusable but PipeWire tools are present.

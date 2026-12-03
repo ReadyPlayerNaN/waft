@@ -841,7 +841,15 @@ impl AudioPlugin {
                     .get("profile")
                     .and_then(|v| v.as_str())
                     .context("missing 'profile' parameter")?;
-                if let Err(e) = pactl::set_card_profile(&card_name, profile).await {
+                if lock_or_recover(&self.state).backend == AudioBackend::Native {
+                    send_native_device_action(
+                        &self.state,
+                        pipewire_backend::NativeCommand::SetProfile {
+                            card_name,
+                            profile_name: profile.to_string(),
+                        },
+                    )?;
+                } else if let Err(e) = pactl::set_card_profile(&card_name, profile).await {
                     error!("[audio] Failed to set card profile: {e}");
                     return Err(e);
                 }
@@ -920,7 +928,15 @@ impl AudioPlugin {
                     .get("port")
                     .and_then(|v| v.as_str())
                     .context("missing 'port' parameter")?;
-                if let Err(e) = pactl::set_sink_port(sink, port).await {
+                if lock_or_recover(&self.state).backend == AudioBackend::Native {
+                    send_native_device_action(
+                        &self.state,
+                        pipewire_backend::NativeCommand::SetPort {
+                            node_name: sink.to_string(),
+                            port: port.to_string(),
+                        },
+                    )?;
+                } else if let Err(e) = pactl::set_sink_port(sink, port).await {
                     error!("[audio] Failed to set sink port: {e}");
                     return Err(e);
                 }
@@ -934,7 +950,15 @@ impl AudioPlugin {
                     .get("port")
                     .and_then(|v| v.as_str())
                     .context("missing 'port' parameter")?;
-                if let Err(e) = pactl::set_source_port(source, port).await {
+                if lock_or_recover(&self.state).backend == AudioBackend::Native {
+                    send_native_device_action(
+                        &self.state,
+                        pipewire_backend::NativeCommand::SetPort {
+                            node_name: source.to_string(),
+                            port: port.to_string(),
+                        },
+                    )?;
+                } else if let Err(e) = pactl::set_source_port(source, port).await {
                     error!("[audio] Failed to set source port: {e}");
                     return Err(e);
                 }

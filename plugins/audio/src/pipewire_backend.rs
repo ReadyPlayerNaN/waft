@@ -116,6 +116,94 @@ fn pod_bool(pod: &Pod) -> Option<bool> {
     Some(bytes[8] != 0)
 }
 
+/// Read a fixed-size `Int`/`Id` pod body. Both share the 8-byte header +
+/// i32 layout.
+fn pod_i32(pod: &Pod) -> Option<i32> {
+    let type_ = pod.type_();
+    if type_ != SpaTypes::Int && type_ != SpaTypes::Id {
+        return None;
+    }
+    let bytes = pod.as_bytes();
+    if bytes.len() < 12 {
+        return None;
+    }
+    let raw: [u8; 4] = bytes[8..12].try_into().ok()?;
+    Some(i32::from_ne_bytes(raw))
+}
+
+/// Read a `String` pod body (header + bytes + NUL).
+fn pod_string(pod: &Pod) -> Option<String> {
+    if pod.type_() != SpaTypes::String {
+        return None;
+    }
+    let bytes = pod.as_bytes();
+    if bytes.len() < 8 {
+        return None;
+    }
+    let size = bytes.len() - 8;
+    let raw = &bytes[8..8 + size];
+    let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
+    String::from_utf8(raw[..end].to_vec()).ok()
+}
+
+/// Read an `Array` pod of ints/ids (child size 4).
+fn pod_i32_array(pod: &Pod) -> Option<Vec<i32>> {
+    if pod.type_() != SpaTypes::Array {
+        return None;
+    }
+    let bytes = pod.as_bytes();
+    if bytes.len() < 16 {
+        return None;
+    }
+    let count = (bytes.len() - 16) / 4;
+    Some(
+        (0..count)
+            .map(|i| {
+                let raw: [u8; 4] = bytes[16 + i * 4..20 + i * 4].try_into().expect("slice index");
+                i32::from_ne_bytes(raw)
+            })
+            .collect(),
+    )
+}
+
+/// Walk a `Struct` pod and collect its top-level `(String, String)` pairs.
+/// The route `info` field is `Struct(Int count, (String key, String value)*)`;
+/// non-string children are skipped.
+fn pod_struct_string_pairs(pod: &Pod) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    if pod.type_() != SpaTypes::Struct {
+        return pairs;
+    }
+    let bytes = pod.as_bytes();
+    let mut off = 8usize;
+    let mut pending_key: Option<String> = None;
+    while off + 8 <= bytes.len() {
+        let size = u32::from_ne_bytes(bytes[off..off + 4].try_into().expect("slice index")) as usize;
+        let type_ = u32::from_ne_bytes(bytes[off + 4..off + 8].try_into().expect("slice index"));
+        if size == 0 {
+            break;
+        }
+        let padding = (8 - (size % 8)) % 8;
+        let end = (off + 8 + size + padding).min(bytes.len());
+        if off + 8 + size > end {
+            break;
+        }
+        if let Some(child) = Pod::from_bytes(&bytes[off..end])
+            && child.type_().as_raw() == type_
+            && type_ == pw::spa::sys::SPA_TYPE_String
+            && let Some(text) = pod_string(child)
+        {
+            match pending_key.take() {
+                Some(key) => pairs.push((key, text)),
+                None => pending_key = Some(text),
+            }
+        }
+        // Pods are 8-byte aligned.
+        off += 8 + size + padding;
+    }
+    pairs
+}
+
 /// Read an `Array` pod of floats. Layout: 8-byte pod header, 8-byte array
 /// body header (child size + child type), then `n` packed floats.
 fn pod_f32_array(pod: &Pod) -> Option<Vec<f32>> {
@@ -188,6 +276,204 @@ pub fn parse_props_pod(pod: &Pod) -> PropsParam {
     out
 }
 
+/// Snapshot of one card route (a port), parsed from the device's
+/// `Route` (active) or `EnumRoute` (available) param pod.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct RouteSnapshot {
+    index: i32,
+    direction_input: bool,
+    name: String,
+    description: String,
+    /// `Some(true)`/`Some(false)` when the server reported explicit
+    /// availability (`yes`/`no`); `None` when unknown.
+    available: Option<bool>,
+    /// Card-internal device indexes this route belongs to.
+    devices: Vec<i32>,
+    /// Pulse-style port type ("HDMI", "Line", ...) derived from the route
+    /// name + `port.type` info entry; feeds the shared label/type helpers.
+    port_type: Option<String>,
+    /// EDID product name for display ports ("LS49AG95"); labels HDMI sinks
+    /// with the monitor model, matching the pactl path.
+    product_name: Option<String>,
+}
+
+/// Parse a `Route`/`EnumRoute` param pod (`SPA_TYPE_OBJECT_ParamRoute`).
+fn parse_route_pod(pod: &Pod) -> Option<RouteSnapshot> {
+    let obj = pod.as_object().ok()?;
+    if obj.type_() != SpaTypes::ObjectParamRoute {
+        return None;
+    }
+    let mut route = RouteSnapshot::default();
+    let mut info_pairs: Vec<(String, String)> = Vec::new();
+    for prop in obj.props() {
+        let key = prop.key().0;
+        let value = prop.value();
+        match key {
+            k if k == pw::spa::sys::SPA_PARAM_ROUTE_index => route.index = pod_i32(value)?,
+            k if k == pw::spa::sys::SPA_PARAM_ROUTE_direction => {
+                route.direction_input = pod_i32(value)? == 0; // spa_direction: Input = 0
+            }
+            k if k == pw::spa::sys::SPA_PARAM_ROUTE_name => route.name = pod_string(value)?,
+            k if k == pw::spa::sys::SPA_PARAM_ROUTE_description => {
+                route.description = pod_string(value).unwrap_or_default();
+            }
+            k if k == pw::spa::sys::SPA_PARAM_ROUTE_available => {
+                route.available = match pod_i32(value) {
+                    Some(1) => Some(false), // SPA_PARAM_AVAILABILITY_no
+                    Some(2) => Some(true),  // SPA_PARAM_AVAILABILITY_yes
+                    _ => None,
+                };
+            }
+            k if k == pw::spa::sys::SPA_PARAM_ROUTE_devices => {
+                route.devices = pod_i32_array(value).unwrap_or_default();
+            }
+            k if k == pw::spa::sys::SPA_PARAM_ROUTE_info => {
+                info_pairs.extend(pod_struct_string_pairs(value));
+            }
+            _ => {}
+        }
+    }
+    if route.name.is_empty() {
+        return None;
+    }
+    let port_type = info_pairs
+        .iter()
+        .find(|(k, _)| k == "port.type")
+        .map(|(_, v)| v.as_str());
+    route.port_type = pulse_port_type(&route.name, port_type);
+    route.product_name = info_pairs
+        .iter()
+        .find(|(k, _)| k == "device.product.name")
+        .map(|(_, v)| v.clone());
+    Some(route)
+}
+
+/// Parse a `Profile`/`EnumProfile` param pod: index and name.
+fn parse_profile_pod(pod: &Pod) -> Option<(i32, String)> {
+    let obj = pod.as_object().ok()?;
+    if obj.type_() != SpaTypes::ObjectParamProfile {
+        return None;
+    }
+    let mut index = None;
+    let mut name = None;
+    for prop in obj.props() {
+        let key = prop.key().0;
+        let value = prop.value();
+        match key {
+            k if k == pw::spa::sys::SPA_PARAM_PROFILE_index => index = pod_i32(value),
+            k if k == pw::spa::sys::SPA_PARAM_PROFILE_name => name = pod_string(value),
+            _ => {}
+        }
+    }
+    Some((index?, name.unwrap_or_default()))
+}
+
+/// Map a PipeWire route to the pulse-style port type the shared label/type
+/// helpers expect (`pactl` prints e.g. "(type: HDMI)"). The `port.type`
+/// info entry is coarse ("hdmi", "analog", ...); pulse refines analog
+/// ports by route name, so mirror that.
+pub fn pulse_port_type(route_name: &str, port_type: Option<&str>) -> Option<String> {
+    match port_type {
+        Some("hdmi") => Some("HDMI".to_string()),
+        Some("displayport") => Some("DisplayPort".to_string()),
+        Some("spdif") => Some("SPDIF".to_string()),
+        Some("analog") => {
+            let name = route_name;
+            if name.contains("headphones") {
+                Some("Headphones".to_string())
+            } else if name.contains("headset") {
+                Some("Headset".to_string())
+            } else if name.contains("speaker") {
+                Some("Speaker".to_string())
+            } else if name.contains("mic") {
+                Some("Mic".to_string())
+            } else {
+                Some("Line".to_string())
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Serialize a device `Route` param object selecting a route: index,
+/// the card device it applies to, the device list, and save.
+/// Raw SPA pod bytes (object subtype `SPA_TYPE_OBJECT_ParamRoute`,
+/// param id `SPA_PARAM_Route`).
+fn build_route_pod(index: i32, devices: &[i32]) -> Vec<u8> {
+    use std::mem::MaybeUninit;
+
+    let mut data = Vec::with_capacity(128);
+    let mut builder = pw::spa::pod::builder::Builder::new(&mut data);
+    let mut frame = MaybeUninit::uninit();
+    // SAFETY: the frame is popped before `data` is read.
+    unsafe {
+        builder
+            .push_object(&mut frame, pw::spa::sys::SPA_TYPE_OBJECT_ParamRoute, pw::spa::sys::SPA_PARAM_Route)
+            .expect("push object frame");
+    }
+    builder
+        .add_prop(pw::spa::sys::SPA_PARAM_ROUTE_index, 0)
+        .expect("add route index prop");
+    builder.add_int(index).expect("add route index");
+    builder
+        .add_prop(pw::spa::sys::SPA_PARAM_ROUTE_device, 0)
+        .expect("add route device prop");
+    builder.add_int(devices.first().copied().unwrap_or_default()).expect("add route device");
+    builder
+        .add_prop(pw::spa::sys::SPA_PARAM_ROUTE_devices, 0)
+        .expect("add route devices prop");
+    let devices_vec = devices.to_vec();
+    // SAFETY: `devices_vec` is a contiguous i32 slice matching the declared
+    // child size/type.
+    unsafe {
+        builder
+            .add_array(
+                4,
+                pw::spa::sys::SPA_TYPE_Int,
+                devices_vec.len() as u32,
+                devices_vec.as_ptr().cast(),
+            )
+            .expect("add route devices array");
+    }
+    builder
+        .add_prop(pw::spa::sys::SPA_PARAM_ROUTE_save, 0)
+        .expect("add route save prop");
+    builder.add_bool(true).expect("add route save");
+    // SAFETY: pushed above, initialized by push_object, and not moved since.
+    unsafe {
+        builder.pop(frame.assume_init_mut());
+    }
+    data
+}
+
+/// Serialize a device `Profile` param object selecting a profile by index.
+fn build_profile_pod(index: i32) -> Vec<u8> {
+    use std::mem::MaybeUninit;
+
+    let mut data = Vec::with_capacity(64);
+    let mut builder = pw::spa::pod::builder::Builder::new(&mut data);
+    let mut frame = MaybeUninit::uninit();
+    // SAFETY: the frame is popped before `data` is read.
+    unsafe {
+        builder
+            .push_object(&mut frame, pw::spa::sys::SPA_TYPE_OBJECT_ParamProfile, pw::spa::sys::SPA_PARAM_Profile)
+            .expect("push object frame");
+    }
+    builder
+        .add_prop(pw::spa::sys::SPA_PARAM_PROFILE_index, 0)
+        .expect("add profile index prop");
+    builder.add_int(index).expect("add profile index");
+    builder
+        .add_prop(pw::spa::sys::SPA_PARAM_PROFILE_save, 0)
+        .expect("add profile save prop");
+    builder.add_bool(true).expect("add profile save");
+    // SAFETY: pushed above, initialized by push_object, and not moved since.
+    unsafe {
+        builder.pop(frame.assume_init_mut());
+    }
+    data
+}
+
 /// A command for the native backend's mainloop thread.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NativeCommand {
@@ -198,6 +484,11 @@ pub enum NativeCommand {
     SetMute { node_name: String, muted: bool },
     /// Make a node the session default (WirePlumber default metadata).
     SetDefault { node_name: String, is_output: bool },
+    /// Activate a card profile by name (WirePlumber profile names match
+    /// pactl's, e.g. "output:hdmi-stereo").
+    SetProfile { card_name: String, profile_name: String },
+    /// Activate a route (port) on the card the node belongs to.
+    SetPort { node_name: String, port: String },
 }
 
 /// Serialize a node `Props` param object setting `mute` and `channelVolumes`
@@ -260,6 +551,35 @@ struct NodeState {
     device: AudioDevice,
     /// Current `channelVolumes` length, used when writing volumes back.
     channel_count: u32,
+    /// Raw identity fields for route-aware recomputation in
+    /// `refresh_derived` (label/type/connection depend on the active route).
+    description: String,
+    nick: Option<String>,
+    icon_name: Option<String>,
+    bus: Option<String>,
+    form_factor: Option<String>,
+    /// Global id of the owning card device (`device.id` node prop).
+    card_global_id: Option<u32>,
+    /// Card-internal device index (`card.profile.device` node prop).
+    profile_device: Option<i32>,
+    /// Active route (port) name, derived from the card's Route params.
+    active_port: Option<String>,
+}
+
+/// Mirror of one card device (its routes and profiles). Keyed by global id.
+#[derive(Debug, Default, Clone)]
+struct DeviceState {
+    /// `device.name` global prop ("alsa_card.pci-..."); matches the pactl
+    /// card ids, so the port product-name lookup keeps the same keys.
+    name: String,
+    /// Available routes (`EnumRoute` params) by route name.
+    routes: HashMap<String, RouteSnapshot>,
+    /// Active routes (`Route` params) by direction ("Input"/"Output").
+    active_routes: HashMap<String, RouteSnapshot>,
+    /// Available profiles (`EnumProfile`) by name -> index.
+    profiles: HashMap<String, i32>,
+    /// Active profile index (`Profile` param).
+    active_profile: Option<i32>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -447,6 +767,8 @@ fn emit_change(change_tx: &Mutex<Option<tokio::sync::mpsc::Sender<()>>>) {
 
 /// Update identity fields from node props. `is_output` comes from a
 /// present `media.class`; the caller decides eviction, not this function.
+/// Stores the raw identity fields; route-aware fields (label, port types)
+/// are recomputed by `refresh_derived`.
 fn apply_identity(
     state: &mut NodeState,
     is_output: bool,
@@ -457,37 +779,82 @@ fn apply_identity(
         .get("node.name")
         .map(str::to_string)
         .unwrap_or_else(|| format!("node-{global_id}"));
-    let description = props.get("node.description").map(str::to_string);
-    let nick = props.get("node.nick").map(str::to_string);
-    let device_id = props.get("device.id").map(str::to_string);
-    let icon_name = props.get("device.icon_name").map(str::to_string);
-    let bus = props.get("device.bus").map(str::to_string);
-    let form_factor = props.get("device.form_factor").map(str::to_string);
-
-    let device_type = pactl::compute_device_type(
-        form_factor.as_deref(),
-        icon_name.as_deref(),
-        None, // active port type arrives with device routes (stage 4)
-        !is_output,
-    );
-    let connection_type = pactl::compute_connection_type(bus.as_deref(), None);
-    let description = description.unwrap_or_else(|| name.clone());
-    let no_port: Option<String> = None;
-    let label = pactl::compute_label(
-        &description,
-        &nick,
-        &device_id,
-        &no_port,
-        &icon_name,
-        &bus,
-        &HashMap::new(),
-    );
+    let description = props
+        .get("node.description")
+        .map(str::to_string)
+        .unwrap_or_else(|| name.clone());
+    state.nick = props.get("node.nick").map(str::to_string);
+    state.icon_name = props.get("device.icon_name").map(str::to_string);
+    state.bus = props.get("device.bus").map(str::to_string);
+    state.form_factor = props.get("device.form_factor").map(str::to_string);
+    state.card_global_id = props
+        .get("device.id")
+        .and_then(|value| value.parse::<u32>().ok());
+    state.profile_device = props
+        .get("card.profile.device")
+        .and_then(|value| value.parse::<i32>().ok());
 
     state.name = name;
     state.is_output = is_output;
-    state.device.name = label;
-    state.device.device_type = device_type;
-    state.device.connection_type = connection_type;
+    state.description = description;
+    refresh_derived_single(state, &HashMap::new());
+}
+
+/// Recompute route-derived fields for one node. Called with the full device
+/// map by `refresh_derived`; with an empty map it produces the route-less
+/// baseline (same values the wpctl path shows).
+fn refresh_derived_single(state: &mut NodeState, devices: &HashMap<u32, DeviceState>) {
+    let card = state
+        .card_global_id
+        .and_then(|id| devices.get(&id));
+    let direction = if state.is_output { "Output" } else { "Input" };
+    let route = card.and_then(|card| {
+        card.active_routes.get(direction).filter(|route| {
+            state.profile_device.is_none_or(|device| route.devices.contains(&device))
+        })
+    });
+    let card_name = card.map(|card| card.name.clone());
+    state.active_port = route.map(|route| route.name.clone());
+    let port_type = route.as_ref().and_then(|route| route.port_type.as_deref());
+
+    let mut card_ports: pactl::CardPortMap = HashMap::new();
+    if let (Some(card_name), Some(route)) = (card_name.as_deref(), route)
+        && let Some(product) = route.product_name.as_deref().filter(|p| !p.is_empty())
+    {
+        card_ports.insert(
+            (card_name.to_string(), route.name.clone()),
+            pactl::CardPortInfo {
+                product_name: Some(product.to_string()),
+            },
+        );
+    }
+
+    state.device.device_type = pactl::compute_device_type(
+        state.form_factor.as_deref(),
+        state.icon_name.as_deref(),
+        port_type,
+        !state.is_output,
+    );
+    state.device.connection_type =
+        pactl::compute_connection_type(state.bus.as_deref(), port_type);
+    state.device.name = pactl::compute_label(
+        &state.description,
+        &state.nick,
+        &card_name,
+        &state.active_port,
+        &state.icon_name,
+        &state.bus,
+        &card_ports,
+    );
+}
+
+/// Recompute route-derived fields for every node. Cheap (a handful of
+/// audio nodes); called before every publish so any route/node change
+/// keeps the derived fields consistent.
+fn refresh_derived(nodes: &mut HashMap<u32, NodeState>, devices: &HashMap<u32, DeviceState>) {
+    for state in nodes.values_mut() {
+        refresh_derived_single(state, devices);
+    }
 }
 
 
@@ -527,7 +894,29 @@ fn run_mainloop(
     let node_listeners: Rc<RefCell<Vec<NodeListener>>> = Rc::new(RefCell::new(Vec::new()));
     let metadata_listeners: Rc<RefCell<Vec<MetadataListener>>> =
         Rc::new(RefCell::new(Vec::new()));
+    let device_listeners: Rc<RefCell<Vec<pw::device::DeviceListener>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let devices: Rc<RefCell<HashMap<u32, DeviceState>>> = Rc::new(RefCell::new(HashMap::new()));
+    let device_proxies: Rc<RefCell<HashMap<u32, pw::device::Device>>> =
+        Rc::new(RefCell::new(HashMap::new()));
     let metadata_seen: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+
+    // Consistency helper: recompute route-derived fields from the current
+    // mirrors, then publish. Every listener funnels through this so node and
+    // route updates can arrive in any order.
+    let sync_and_publish = {
+        let defaults = Rc::clone(&defaults);
+        move |nodes: &RefCell<HashMap<u32, NodeState>>,
+              devices: &RefCell<HashMap<u32, DeviceState>>,
+              shared: &Mutex<NativeSnapshot>,
+              change_tx: &Mutex<Option<tokio::sync::mpsc::Sender<()>>>| {
+            {
+                let mut nodes_guard = nodes.borrow_mut();
+                refresh_derived(&mut nodes_guard, &devices.borrow());
+            }
+            publish(shared, &nodes.borrow(), &defaults.borrow(), change_tx);
+        }
+    };
     // Bound default-metadata proxy for the command handler (set-default).
     let default_metadata: Rc<RefCell<Option<Metadata>>> = Rc::new(RefCell::new(None));
 
@@ -535,11 +924,16 @@ fn run_mainloop(
         let registry_bind = registry.clone();
         let proxies = Rc::clone(&proxies);
         let node_listeners = Rc::clone(&node_listeners);
+        let devices_global = Rc::clone(&devices);
+        let sync_global = sync_and_publish.clone();
+        let devices_remove = Rc::clone(&devices);
+        let sync_remove = sync_and_publish.clone();
         registry.add_listener_local()
             .global({
+                let devices = devices_global;
+                let sync_and_publish = sync_global;
                 let nodes = Rc::clone(&nodes);
                 let shared = Arc::clone(&shared);
-                let defaults = Rc::clone(&defaults);
                 let change_tx = Arc::clone(&change_tx);
                 move |global| {
                     if global.type_ != ObjectType::Node {
@@ -552,12 +946,14 @@ fn run_mainloop(
                     let global_id = global.id;
                     let nodes_info = Rc::clone(&nodes);
                     let shared_info = Arc::clone(&shared);
-                    let defaults_info = Rc::clone(&defaults);
                     let change_info = Arc::clone(&change_tx);
+                    let devices_info = Rc::clone(&devices);
+                    let sync_info = sync_and_publish.clone();
                     let nodes_param = Rc::clone(&nodes);
                     let shared_param = Arc::clone(&shared);
-                    let defaults_param = Rc::clone(&defaults);
                     let change_param = Arc::clone(&change_tx);
+                    let devices_param = Rc::clone(&devices);
+                    let sync_param = sync_and_publish.clone();
                     let listener = node
                         .add_listener_local()
                         .info(move |info| {
@@ -566,7 +962,8 @@ fn run_mainloop(
                             };
                             let nodes = &nodes_info;
                             let shared = shared_info.as_ref();
-                            let defaults = &defaults_info;
+                            let devices = devices_info.as_ref();
+                            let sync_and_publish = &sync_info;
                             let change_tx = change_info.as_ref();
                             let mut guard = nodes.borrow_mut();
                             // Some info updates omit props entirely or carry
@@ -592,12 +989,20 @@ fn run_mainloop(
                                         muted: false,
                                     },
                                     channel_count: 2,
+                                    description: String::new(),
+                                    nick: None,
+                                    icon_name: None,
+                                    bus: None,
+                                    form_factor: None,
+                                    card_global_id: None,
+                                    profile_device: None,
+                                    active_port: None,
                                 });
                             apply_identity(state, is_output, props, global_id);
                             let name = state.name.clone();
                             state.device.id = name;
                             drop(guard);
-                            publish(shared, &nodes.borrow(), &defaults.borrow(), change_tx);
+                            sync_and_publish(nodes, devices, shared, change_tx);
                         })
                         .param(move |_seq, id, _index, _next, param| {
                             if id != ParamType::Props {
@@ -607,7 +1012,8 @@ fn run_mainloop(
                             let parsed = parse_props_pod(param);
                             let nodes = &nodes_param;
                             let shared = shared_param.as_ref();
-                            let defaults = &defaults_param;
+                            let devices = devices_param.as_ref();
+                            let sync_and_publish = &sync_param;
                             let change_tx = change_param.as_ref();
                             let mut guard = nodes.borrow_mut();
                             let Some(state) = guard.get_mut(&global_id) else {
@@ -623,7 +1029,7 @@ fn run_mainloop(
                                 state.channel_count = channels;
                             }
                             drop(guard);
-                            publish(shared, &nodes.borrow(), &defaults.borrow(), change_tx);
+                            sync_and_publish(nodes, devices, shared, change_tx);
                         })
                         .register();
                     node_listeners.borrow_mut().push(listener);
@@ -636,11 +1042,12 @@ fn run_mainloop(
             .global_remove({
                 let nodes = Rc::clone(&nodes);
                 let shared = Arc::clone(&shared);
-                let defaults = Rc::clone(&defaults);
                 let change_tx = Arc::clone(&change_tx);
+                let devices = devices_remove;
+                let sync_and_publish = sync_remove;
                 move |id| {
                     if nodes.borrow_mut().remove(&id).is_some() {
-                        publish(&shared, &nodes.borrow(), &defaults.borrow(), &change_tx);
+                        sync_and_publish(&nodes, &devices, &shared, &change_tx);
                     }
                 }
             })
@@ -652,6 +1059,8 @@ fn run_mainloop(
         let metadata_seen = Rc::clone(&metadata_seen);
         let default_metadata = Rc::clone(&default_metadata);
         let metadata_listeners = Rc::clone(&metadata_listeners);
+        let devices_global = Rc::clone(&devices);
+        let sync_global = sync_and_publish.clone();
         registry.add_listener_local()
             .global({
                 let shared = Arc::clone(&shared);
@@ -678,6 +1087,8 @@ fn run_mainloop(
                     let nodes = Rc::clone(&nodes);
                     let defaults = Rc::clone(&defaults);
                     let change_tx = Arc::clone(&change_tx);
+                    let devices = Rc::clone(&devices_global);
+                    let sync_and_publish = sync_global.clone();
                     let listener = metadata
                         .add_listener_local()
                         .property(move |_subject, key, _type, value| {
@@ -693,12 +1104,135 @@ fn run_mainloop(
                                 }
                                 _ => return 0,
                             }
-                            publish(&shared, &nodes.borrow(), &defaults.borrow(), &change_tx);
+                            sync_and_publish(&nodes, &devices, &shared, &change_tx);
                             0
                         })
                         .register();
                     metadata_listeners.borrow_mut().push(listener);
                     *default_metadata.borrow_mut() = Some(metadata);
+                }
+            })
+            .register()
+    };
+
+    // Card devices: routes (ports) and profiles. The Route params feed the
+    // route-derived node fields (active port, HDMI detection, monitor
+    // product names); profiles support the set-profile action.
+    let devices_registry_listener = {
+        let registry_bind = registry.clone();
+        let device_listeners_global = Rc::clone(&device_listeners);
+        let devices_global = Rc::clone(&devices);
+        let sync_global = sync_and_publish.clone();
+        let nodes_global = Rc::clone(&nodes);
+        let shared_global = Arc::clone(&shared);
+        let change_global = Arc::clone(&change_tx);
+        let device_proxies_global = Rc::clone(&device_proxies);
+        let devices_remove = Rc::clone(&devices);
+        let sync_remove = sync_and_publish.clone();
+        let nodes_remove = Rc::clone(&nodes);
+        let shared_remove = Arc::clone(&shared);
+        let change_remove = Arc::clone(&change_tx);
+        registry.add_listener_local()
+            .global({
+                let devices_bind = devices_global;
+                let device_listeners_bind = device_listeners_global;
+                let device_proxies_bind = device_proxies_global;
+                let nodes = nodes_global;
+                let shared = shared_global;
+                let change_tx = change_global;
+                let sync_and_publish = sync_global;
+                move |global| {
+                    if global.type_ != ObjectType::Device {
+                        return;
+                    }
+                    let name = global
+                        .props
+                        .as_ref()
+                        .and_then(|props| props.get("device.name").map(str::to_string))
+                        .unwrap_or_else(|| format!("device-{}", global.id));
+                    let Ok(device) = registry_bind.bind::<pw::device::Device, _>(global) else {
+                        log::warn!("[audio-native] failed to bind device {}", global.id);
+                        return;
+                    };
+                    let global_id = global.id;
+                    let devices_param = Rc::clone(&devices_bind);
+                    let nodes_param = Rc::clone(&nodes);
+                    let shared_param = Arc::clone(&shared);
+                    let change_param = Arc::clone(&change_tx);
+                    let sync_param = sync_and_publish.clone();
+                    let listener = device
+                        .add_listener_local()
+                        .param(move |_seq, id, _index, _next, param| {
+                            let Some(param) = param else { return };
+                            let devices = &devices_param;
+                            let sync_and_publish = &sync_param;
+                            match id {
+                                ParamType::Route | ParamType::EnumRoute => {
+                                    let Some(route) = parse_route_pod(param) else {
+                                        return;
+                                    };
+                                    let mut guard = devices.borrow_mut();
+                                    let card = guard.entry(global_id).or_default();
+                                    card.name = name.clone();
+                                    let direction =
+                                        if route.direction_input { "Input" } else { "Output" };
+                                    if id == ParamType::Route {
+                                        card.active_routes.insert(direction.to_string(), route);
+                                    } else {
+                                        card.routes.insert(route.name.clone(), route);
+                                    }
+                                    drop(guard);
+                                }
+                                ParamType::Profile => {
+                                    let Some((index, _name)) = parse_profile_pod(param) else {
+                                        return;
+                                    };
+                                    let mut guard = devices.borrow_mut();
+                                    let card = guard.entry(global_id).or_default();
+                                    card.name = name.clone();
+                                    card.active_profile = Some(index);
+                                    drop(guard);
+                                }
+                                ParamType::EnumProfile => {
+                                    let Some((index, profile_name)) = parse_profile_pod(param)
+                                    else {
+                                        return;
+                                    };
+                                    let mut guard = devices.borrow_mut();
+                                    let card = guard.entry(global_id).or_default();
+                                    card.name = name.clone();
+                                    card.profiles.insert(profile_name, index);
+                                    drop(guard);
+                                }
+                                _ => return,
+                            }
+                            sync_and_publish(&nodes_param, devices, &shared_param, &change_param);
+                        })
+                        .register();
+                    device_listeners_bind.borrow_mut().push(listener);
+                    device.subscribe_params(&[
+                        ParamType::EnumRoute,
+                        ParamType::Route,
+                        ParamType::EnumProfile,
+                        ParamType::Profile,
+                    ]);
+                    device.enum_params(1, Some(ParamType::EnumRoute), 0, u32::MAX);
+                    device.enum_params(1, Some(ParamType::Route), 0, u32::MAX);
+                    device.enum_params(1, Some(ParamType::EnumProfile), 0, u32::MAX);
+                    device.enum_params(1, Some(ParamType::Profile), 0, u32::MAX);
+                    device_proxies_bind.borrow_mut().insert(global.id, device);
+                }
+            })
+            .global_remove({
+                let devices = devices_remove;
+                let nodes = nodes_remove;
+                let shared = shared_remove;
+                let change_tx = change_remove;
+                let sync_and_publish = sync_remove;
+                move |id| {
+                    if devices.borrow_mut().remove(&id).is_some() {
+                        sync_and_publish(&nodes, &devices, &shared, &change_tx);
+                    }
                 }
             })
             .register()
@@ -742,9 +1276,18 @@ fn run_mainloop(
     let cmd_nodes = Rc::clone(&nodes);
     let cmd_proxies = Rc::clone(&proxies);
     let cmd_metadata = Rc::clone(&default_metadata);
+    let cmd_devices = Rc::clone(&devices);
+    let cmd_device_proxies = Rc::clone(&device_proxies);
     let loop_ = main_loop.loop_();
     let cmd_attached = cmd_rx.attach(loop_, move |command| {
-        handle_command(command, &cmd_nodes, &cmd_proxies, &cmd_metadata);
+        handle_command(
+            command,
+            &cmd_nodes,
+            &cmd_proxies,
+            &cmd_metadata,
+            &cmd_devices,
+            &cmd_device_proxies,
+        );
     });
 
     // Quit path: the tokio side sends () and the mainloop stops.
@@ -765,10 +1308,12 @@ fn run_mainloop(
     // earlier would unregister the backend's event callbacks.
     drop(quit_attached);
     drop(proxies);
+    drop(device_proxies);
     drop(metadata_proxies);
     drop(node_listeners);
     drop(metadata_listeners);
     drop(nodes_registry_listener);
+    drop(devices_registry_listener);
     drop(metadata_registry_listener);
     drop(core_listeners);
     drop(failed);
@@ -776,11 +1321,14 @@ fn run_mainloop(
 }
 
 /// Execute one command on the mainloop thread.
+#[allow(clippy::too_many_arguments)]
 fn handle_command(
     command: NativeCommand,
     nodes: &Rc<RefCell<HashMap<u32, NodeState>>>,
     proxies: &Rc<RefCell<HashMap<u32, Node>>>,
     default_metadata: &Rc<RefCell<Option<Metadata>>>,
+    devices: &Rc<RefCell<HashMap<u32, DeviceState>>>,
+    device_proxies: &Rc<RefCell<HashMap<u32, pw::device::Device>>>,
 ) {
     match command {
         NativeCommand::SetVolume { node_name, ui_volume } => {
@@ -832,6 +1380,56 @@ fn handle_command(
                 node.set_param(ParamType::Props, 0, pod);
             } else {
                 log::error!("[audio-native] set-mute: built pod invalid");
+            }
+        }
+        NativeCommand::SetProfile { card_name, profile_name } => {
+            let devices_guard = devices.borrow();
+            let Some((card_global, index)) = devices_guard.iter().find_map(|(id, card)| {
+                (card.name == card_name)
+                    .then(|| card.profiles.get(&profile_name).copied())
+                    .flatten()
+                    .map(|index| (*id, index))
+            }) else {
+                log::warn!("[audio-native] set-profile: unknown card {card_name} or profile {profile_name}");
+                return;
+            };
+            let data = build_profile_pod(index);
+            drop(devices_guard);
+            match Pod::from_bytes(&data) {
+                Some(pod) => {
+                    if let Some(device) = device_proxies.borrow().get(&card_global) {
+                        device.set_param(ParamType::Profile, 0, pod);
+                    } else {
+                        log::warn!("[audio-native] set-profile: unbound device {card_name}");
+                    }
+                }
+                None => log::error!("[audio-native] set-profile: built pod invalid"),
+            }
+        }
+        NativeCommand::SetPort { node_name, port } => {
+            let lookup = nodes.borrow().iter().find(|(_, state)| state.name == node_name)
+                .map(|(id, state)| (*id, state.card_global_id, state.is_output));
+            let Some((_node_global, Some(card_global), is_output)) = lookup else {
+                log::warn!("[audio-native] set-port: unknown node {node_name} or no card");
+                return;
+            };
+            let route = devices.borrow().get(&card_global).and_then(|card| {
+                card.routes.get(&port).filter(|route| route.direction_input != is_output)
+            }).cloned();
+            let Some(route) = route else {
+                log::warn!("[audio-native] set-port: unknown route {port}");
+                return;
+            };
+            let data = build_route_pod(route.index, &route.devices);
+            match Pod::from_bytes(&data) {
+                Some(pod) => {
+                    if let Some(device) = device_proxies.borrow().get(&card_global) {
+                        device.set_param(ParamType::Route, 0, pod);
+                    } else {
+                        log::warn!("[audio-native] set-port: unbound device");
+                    }
+                }
+                None => log::error!("[audio-native] set-port: built pod invalid"),
             }
         }
         NativeCommand::SetDefault { node_name, is_output } => {
@@ -992,6 +1590,140 @@ mod tests {
             backend.snapshot().sinks.iter().find(|d| d.id == "waft_test").map(|d| d.volume)
         );
         drop(backend);
+    }
+
+    /// Build a full Route param pod (test fixture covering every field the
+    /// parser reads).
+    fn build_full_route_pod_fixture() -> Vec<u8> {
+        use std::mem::MaybeUninit;
+
+        let mut data = Vec::with_capacity(256);
+        let mut builder = pw::spa::pod::builder::Builder::new(&mut data);
+        let mut frame = MaybeUninit::uninit();
+        // SAFETY: frame popped before `data` is read.
+        unsafe {
+            builder
+                .push_object(&mut frame, pw::spa::sys::SPA_TYPE_OBJECT_ParamRoute, pw::spa::sys::SPA_PARAM_Route)
+                .expect("push object frame");
+        }
+        builder.add_prop(pw::spa::sys::SPA_PARAM_ROUTE_index, 0).expect("prop");
+        builder.add_int(1).expect("index");
+        builder.add_prop(pw::spa::sys::SPA_PARAM_ROUTE_direction, 0).expect("prop");
+        builder.add_int(1).expect("direction Output");
+        builder.add_prop(pw::spa::sys::SPA_PARAM_ROUTE_name, 0).expect("prop");
+        builder.add_string("hdmi-output-1").expect("name");
+        builder.add_prop(pw::spa::sys::SPA_PARAM_ROUTE_description, 0).expect("prop");
+        builder.add_string("HDMI / DisplayPort 2").expect("description");
+        builder.add_prop(pw::spa::sys::SPA_PARAM_ROUTE_available, 0).expect("prop");
+        builder.add_int(2).expect("available yes");
+        builder.add_prop(pw::spa::sys::SPA_PARAM_ROUTE_devices, 0).expect("prop");
+        let devices = [7i32];
+        // SAFETY: contiguous i32 slice.
+        unsafe {
+            builder
+                .add_array(4, pw::spa::sys::SPA_TYPE_Int, 1, devices.as_ptr().cast())
+                .expect("devices array");
+        }
+        builder.add_prop(pw::spa::sys::SPA_PARAM_ROUTE_info, 0).expect("prop");
+        let mut info_frame = MaybeUninit::uninit();
+        // SAFETY: frame popped before `data` is read.
+        unsafe {
+            builder.push_struct(&mut info_frame).expect("push struct frame");
+        }
+        builder.add_int(4).expect("info count");
+        builder.add_string("port.type").expect("key");
+        builder.add_string("hdmi").expect("value");
+        builder.add_string("device.product.name").expect("key");
+        builder.add_string("LS49AG95").expect("value");
+        // SAFETY: pushed above, not moved since.
+        unsafe {
+            builder.pop(info_frame.assume_init_mut());
+        }
+        // SAFETY: pushed above, not moved since.
+        unsafe {
+            builder.pop(frame.assume_init_mut());
+        }
+        data
+    }
+
+    #[test]
+    fn route_pod_round_trips() {
+        let data = build_full_route_pod_fixture();
+        let pod = Pod::from_bytes(&data).expect("fixture pod");
+        let route = parse_route_pod(pod).expect("route parsed");
+        assert_eq!(route.index, 1);
+        assert!(!route.direction_input);
+        assert_eq!(route.name, "hdmi-output-1");
+        assert_eq!(route.description, "HDMI / DisplayPort 2");
+        assert_eq!(route.available, Some(true));
+        assert_eq!(route.devices, vec![7]);
+        assert_eq!(route.port_type.as_deref(), Some("HDMI"));
+        assert_eq!(route.product_name.as_deref(), Some("LS49AG95"));
+    }
+
+    #[test]
+    fn write_pods_round_trip_through_parser() {
+        // Route write pod: parse back index/devices from the object fields.
+        let data = build_route_pod(1, &[7, 8]);
+        let pod = Pod::from_bytes(&data).expect("built pod");
+        let obj = pod.as_object().expect("object");
+        assert_eq!(obj.type_(), SpaTypes::ObjectParamRoute);
+        let mut index = None;
+        let mut devices = None;
+        for prop in obj.props() {
+            match prop.key().0 {
+                k if k == pw::spa::sys::SPA_PARAM_ROUTE_index => index = pod_i32(prop.value()),
+                k if k == pw::spa::sys::SPA_PARAM_ROUTE_devices => {
+                    devices = pod_i32_array(prop.value());
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(index, Some(1));
+        assert_eq!(devices, Some(vec![7, 8]));
+
+        // Profile write pod.
+        let data = build_profile_pod(3);
+        let pod = Pod::from_bytes(&data).expect("built pod");
+        let parsed = parse_profile_pod(pod);
+        assert_eq!(parsed, Some((3, String::new())));
+    }
+
+    #[test]
+    fn pulse_port_type_matches_pactl_names() {
+        assert_eq!(
+            pulse_port_type("hdmi-output-1", Some("hdmi")).as_deref(),
+            Some("HDMI")
+        );
+        assert_eq!(
+            pulse_port_type("displayport-output-0", Some("displayport")).as_deref(),
+            Some("DisplayPort")
+        );
+        assert_eq!(
+            pulse_port_type("iec958-stereo-input", Some("spdif")).as_deref(),
+            Some("SPDIF")
+        );
+        assert_eq!(
+            pulse_port_type("analog-output-lineout", Some("analog")).as_deref(),
+            Some("Line")
+        );
+        assert_eq!(
+            pulse_port_type("analog-output-headphones", Some("analog")).as_deref(),
+            Some("Headphones")
+        );
+        assert_eq!(
+            pulse_port_type("analog-output-headset", Some("analog")).as_deref(),
+            Some("Headset")
+        );
+        assert_eq!(
+            pulse_port_type("analog-output-speaker", Some("analog")).as_deref(),
+            Some("Speaker")
+        );
+        assert_eq!(
+            pulse_port_type("analog-input-mic", Some("analog")).as_deref(),
+            Some("Mic")
+        );
+        assert_eq!(pulse_port_type("anything", None), None);
     }
 
     #[test]
