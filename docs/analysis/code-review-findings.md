@@ -15,7 +15,7 @@ states the evidence trail; facts are separated from inferences.
   directions on the shipped plugin (kiwi up/down); audio silent-empty path + wpctl live monitor
   fixed 2026-12-03 (`pw-dump --monitor` trigger, no polling). Split docs:
   `docs/todo/live-regression-{wallpaper-toggle,audio-pipewire,vpn-wireguard-toggle}.md` |
-| P2.1 Hardcoded daemon admission list | OPEN — protocol/plugin-manifest API change, needs approval |
+| P2.1 Hardcoded daemon admission list | **FIXED, VERIFIED** — manifest-driven `exclusive_actions` (option A, owner-approved); daemon list deleted; tier2 test exercises the real discovery→cache→admission chain |
 | P2.2 Dual UI paradigm (VDOM) | **FIXED, VERIFIED** — framework deleted; A/B pixel diff 0 differing px |
 | P2.3 Non-atomic config writes | **FIXED, VERIFIED** |
 | P2.4 CLI text parsing as state source | FIXED, VERIFIED — audio: native PipeWire backend (pipewire-rs) replaces pactl/wpctl parsing and is now the default on PipeWire systems; parity enforced by the backend A/B harness (`live_backend_ab_and_action_parity`). CLI parsers remain as fallbacks (owner decision D1). Other plugins still parse CLI text where no native API work was done. |
