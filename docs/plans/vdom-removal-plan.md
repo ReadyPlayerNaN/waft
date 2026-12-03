@@ -2,7 +2,8 @@
 
 ## Status
 
-Stage 1 (pilot) implemented; Stage 2 next.
+**COMPLETE.** All seven stages executed; framework deleted; A/B pixel-verified under the
+real session theme. Remaining optional follow-ups live in the findings doc backlog.
 
 ## Goal
 
@@ -258,21 +259,31 @@ expand flags replicate the reconciler's explicit defaults. Consumer files
 including agenda details with location/attendees/HTML description and four day-cell
 states): 0/813,800 differing pixels; both captures share MD5 `ef00471f…`.**
 
-### Stage 6 — overview toggles and keyed lists (highest risk)
+### Stage 6 — overview toggles and keyed lists — COMPLETE BY SUBSUMPTION
 
-`settings_app_tracker`, `backup`, `tethering`, `bluetooth`, `wired`, `wifi`, `vpn`,
-`brightness_sliders`, `notification_group`, `audio_sliders`, `agenda_card`,
-`calendar/month_grid`. Keyed dynamic lists switch to the `entity_keyed_base` /
-`keyed_widget_list` patterns proven in settings. Do these one toggle at a time; after each,
-run the workspace suite and smoke-check the affected toggle in the overview.
+Every file in this stage's list (`settings_app_tracker`, `backup`, `network/{mod,tethering,
+bluetooth,wired,wifi,vpn}`, `brightness_sliders`, `notification_group`, `audio_sliders`,
+`agenda_card`, `month_grid`) had only one vdom dependency: the `vdom::Component` import
+needed to call `::build`/`.update` on widgets that Stages 1–5 made inherent. Those imports
+were removed as part of the earlier stages (forced by clippy), and a full sweep confirms
+no `RenderFn`/`RenderComponent`/`with_output`/`VNode` usage remains anywhere in overview.
+Keyed list behavior now lives in the converted widgets themselves (`search_result_list`,
+`audio/slider_menu`, `app_result_row`). No user-visible code changes were required in
+this stage.
 
-### Stage 7 — Delete the framework
+### Stage 7 — Delete the framework — DONE
 
-- Promote a minimal trait (only if some container still needs object-safe widgets — the
-  existing `WidgetBase`/`Child`/`Children` in `widget_base.rs` already cover this and are
-  vdom-free).
-- Delete `crates/waft-ui-gtk/src/vdom/` (3,457 lines) and the `pub mod vdom` declaration.
-- Final sweep: `rg "vdom" crates/ plugins/` returns no production hits.
+- Deleted `crates/waft-ui-gtk/src/vdom/` (3,439 lines: reconciler 1,203, tests 1,135,
+  primitives 622, vnode 251, container 103, component 76, render_component 45, mod 22)
+  and the `pub mod vdom` declaration.
+- `ab_capture.rs` no longer imports `vdom::Component`; old-tree copies get the import
+  patched in during the copy step (documented in the harness header).
+- Final sweep: `rg vdom crates/ plugins/` matches only provenance comments in doc headers.
+- Test count 1,429 → 1,428 (the framework's 3 test functions deleted; net count still
+  above the pre-migration 1,427 thanks to the smoke + A/B harnesses and per-widget tests).
+- Workspace tests green, clippy `-D warnings` clean, visual smoke re-run post-deletion
+  (all three captures saved).
+- Findings doc P2.2 marked FIXED, VERIFIED.
 
 ## Per-stage exit criteria (all stages)
 
