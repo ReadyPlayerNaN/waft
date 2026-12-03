@@ -121,10 +121,22 @@ bin keeps the existing `AudioBackend` enum shape (`Native` replaces `Pactl`/`Wpc
    connection "virtual", destroy -> leaves the mirror, no leftovers on the
    session.
    persistence parity.
-6. **Flip**: `native` becomes the default backend when a PipeWire socket is reachable;
+6. **Flip** - DONE: the native backend is selected by default whenever
+   `NativeBackend::start()` connects to the PipeWire socket (fails fast on
+   PulseAudio-only systems, falling back to the CLI chain). `WAFT_AUDIO_
+   BACKEND=pactl|wpctl` skips native; `=native` forces the attempt with a
+   warning-and-fallback on failure. The entity-level A/B gate (backend_ab)
+   was clean on the live session before the flip: parity held on device
+   sets, volumes, mutes, and defaults across the ALSA/USB/Bluetooth/HDMI
+   devices and the virtual sink; enrichment deltas (EDID labels, hdmi vs
+   pci, card-name labels, bluetooth connection where wpctl's inspect is
+   empty) are strictly improvements and reported, not failed. Mutation and
+   action-parity checks pass: a pactl write is observed by both backends,
+   and native/wpctl set-volume land identical linear values verified via
+   pw-dump.
    wpctl/pactl remain selected when it is not (PulseAudio-only systems, native connect
    failure). Entity-level A/B (below) must be clean before the flip.
-7. **Selection hardening**: backend-selection matrix documented in the plugin README
+7. **Selection hardening**: backend-selection matrix documented in the plugin README - DONE: matrix documented in plugins/audio/README.md; CLI parsers retained per D1.
    (native -> wpctl -> pactl); CLI parsers are NOT deleted (owner decision D1) — parsing
    debt remains only where no native API exists.
 
