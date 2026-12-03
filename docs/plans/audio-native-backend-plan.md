@@ -68,9 +68,14 @@ bin keeps the existing `AudioBackend` enum shape (`Native` replaces `Pactl`/`Wpc
    so `channelVolumes` is authoritative (fallback order: channelVolumes -> volume).
    Volumes read from raw SPA pods (header + body), Props param pod type checked as
    `SPA_TYPE_Object` with subtype `SPA_TYPE_OBJECT_Props`.
-2. **Events**: registry/params/metadata change events -> notifier (replaces pw-dump trigger
-   when native active).
-3. **Actions**: set-volume, toggle-mute, set-default (node props + metadata).
+2. **Events** - DONE: `NativeBackend::subscribe_changes()` delivers a coalesced
+   event per change burst (try_send on a bounded channel; drops under pressure -
+   the snapshot mirror is already current when the event fires). Daemon runs
+   `monitor_native_events` (drain burst -> reload_all -> notify), mirroring the
+   wpctl monitor. Live-verified: change event ~50 ms after a volume change on
+   the real session; partial info updates (no media.class) no longer evict
+   known nodes (eviction only via global_remove).
+3. **Actions**: set-volume, toggle-mute, set-default (node props + metadata) - NEXT.
 4. **Cards**: profiles + ports (Device params).
 5. **Virtual devices**: null-sink/source/duplex create/remove + `virtual_device_config.toml`
    persistence parity.
