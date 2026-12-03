@@ -1,6 +1,9 @@
-use waft_ui_gtk::icons::Icon;
-use waft_ui_gtk::vdom::primitives::{VBox, VCustomButton, VIcon, VLabel, VSpinner, VSwitch};
-use waft_ui_gtk::vdom::{RenderCallback, RenderComponent, RenderFn, VNode};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use waft_core::Callback;
+use waft_ui_gtk::icons::{Icon, IconWidget};
 
 #[derive(Clone, PartialEq)]
 pub struct FeatureToggleMenuButtonProps {
@@ -18,59 +21,125 @@ pub enum FeatureToggleMenuButtonOutput {
     Click,
 }
 
-pub(crate) struct FeatureToggleMenuButtonRender;
-
-impl RenderFn for FeatureToggleMenuButtonRender {
-    type Props = FeatureToggleMenuButtonProps;
-    type Output = FeatureToggleMenuButtonOutput;
-
-    fn render(props: &Self::Props, emit: &RenderCallback<Self::Output>) -> VNode {
-        let emit_clone = emit.clone();
-
-        let icon_box = VBox::horizontal(4)
-            .valign(gtk::Align::Center)
-            .child(VNode::icon(
-                VIcon::new(props.primary_icon.clone(), 16).visible(!props.primary_icon.is_empty()),
-            ))
-            .child(VNode::icon(
-                VIcon::new(props.secondary_icon.clone(), 16)
-                    .visible(!props.secondary_icon.is_empty()),
-            ));
-
-        let mut right_box = VBox::horizontal(4).valign(gtk::Align::Center);
-        if let Some(active) = props.switch_active {
-            right_box = right_box.child(VNode::switch(
-                VSwitch::new(active)
-                    .sensitive(false)
-                    .css_class("device-switch"),
-            ));
-        }
-
-        let inner = VBox::horizontal(8)
-            .child(VNode::vbox(icon_box))
-            .child(VNode::label(
-                VLabel::new(&props.name)
-                    .hexpand(true)
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End),
-            ))
-            .child(VNode::spinner(
-                VSpinner::new(props.working).visible(props.working),
-            ))
-            .child(VNode::vbox(right_box));
-
-        VNode::custom_button(
-            VCustomButton::new(VNode::vbox(inner))
-                .css_classes(["flat", "device-row"])
-                .sensitive(!props.disabled && !props.working)
-                .visible(props.visible)
-                .on_click(move || {
-                    if let Some(ref cb) = *emit_clone.borrow() {
-                        cb(FeatureToggleMenuButtonOutput::Click);
-                    }
-                }),
-        )
-    }
+/// Menu row button for feature toggles. Dumb widget: built once, updated in
+/// place from props, events flow up through [`connect_output`](Self::connect_output).
+pub struct FeatureToggleMenuButton {
+    button: gtk::Button,
+    primary_icons: IconWidget,
+    secondary_icons: IconWidget,
+    name_label: gtk::Label,
+    spinner: gtk::Spinner,
+    display_switch: gtk::Switch,
+    output: Callback<FeatureToggleMenuButtonOutput>,
 }
 
-pub type FeatureToggleMenuButton = RenderComponent<FeatureToggleMenuButtonRender>;
+impl FeatureToggleMenuButton {
+    fn apply_icons(widget: &IconWidget, icons: &[Icon]) {
+        widget.update_icon(icons);
+        widget.widget().set_visible(!icons.is_empty());
+    }
+
+    fn apply_props(&self, props: &FeatureToggleMenuButtonProps) {
+        Self::apply_icons(&self.primary_icons, &props.primary_icon);
+        Self::apply_icons(&self.secondary_icons, &props.secondary_icon);
+        self.name_label.set_text(&props.name);
+        self.spinner.set_spinning(props.working);
+        self.spinner.set_visible(props.working);
+        self.display_switch
+            .set_visible(props.switch_active.is_some());
+        if let Some(active) = props.switch_active {
+            self.display_switch.set_active(active);
+        }
+        self.button
+            .set_sensitive(!props.disabled && !props.working);
+        self.button.set_visible(props.visible);
+    }
+
+    pub fn build(props: &FeatureToggleMenuButtonProps) -> Self {
+        let output: Callback<FeatureToggleMenuButtonOutput> = Rc::new(RefCell::new(None));
+
+        let primary_icons = IconWidget::with_fallback(&props.primary_icon, 16, true);
+        primary_icons
+            .widget()
+            .set_visible(!props.primary_icon.is_empty());
+        let secondary_icons = IconWidget::with_fallback(&props.secondary_icon, 16, true);
+        secondary_icons
+            .widget()
+            .set_visible(!props.secondary_icon.is_empty());
+
+        let icon_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        icon_box.set_valign(gtk::Align::Center);
+        icon_box.set_hexpand(false);
+        icon_box.set_vexpand(false);
+        icon_box.append(primary_icons.widget());
+        icon_box.append(secondary_icons.widget());
+
+        let name_label = gtk::Label::new(Some(&props.name));
+        name_label.set_hexpand(true);
+        name_label.set_xalign(0.0);
+        name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+
+        let spinner = gtk::Spinner::new();
+        spinner.set_spinning(props.working);
+        spinner.set_visible(props.working);
+
+        let display_switch = gtk::Switch::new();
+        display_switch.set_sensitive(false);
+        display_switch.add_css_class("device-switch");
+        display_switch.set_visible(props.switch_active.is_some());
+        if let Some(active) = props.switch_active {
+            display_switch.set_active(active);
+        }
+        let right_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        right_box.set_valign(gtk::Align::Center);
+        right_box.set_hexpand(false);
+        right_box.set_vexpand(false);
+        right_box.append(&display_switch);
+
+        let button = gtk::Button::new();
+        button.add_css_class("flat");
+        button.add_css_class("device-row");
+        button.set_hexpand(false);
+        button.set_vexpand(false);
+
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        inner.set_hexpand(false);
+        inner.set_vexpand(false);
+        inner.append(&icon_box);
+        inner.append(&name_label);
+        inner.append(&spinner);
+        inner.append(&right_box);
+        button.set_child(Some(&inner));
+
+        let output_for_click = Rc::clone(&output);
+        button.connect_clicked(move |_| {
+            if let Some(ref cb) = *output_for_click.borrow() {
+                cb(FeatureToggleMenuButtonOutput::Click);
+            }
+        });
+
+        let this = Self {
+            button,
+            primary_icons,
+            secondary_icons,
+            name_label,
+            spinner,
+            display_switch,
+            output,
+        };
+        this.apply_props(props);
+        this
+    }
+
+    pub fn update(&self, props: &FeatureToggleMenuButtonProps) {
+        self.apply_props(props);
+    }
+
+    pub fn widget(&self) -> gtk::Widget {
+        self.button.clone().upcast()
+    }
+
+    pub fn connect_output<F: Fn(FeatureToggleMenuButtonOutput) + 'static>(&self, callback: F) {
+        *self.output.borrow_mut() = Some(Box::new(callback));
+    }
+}

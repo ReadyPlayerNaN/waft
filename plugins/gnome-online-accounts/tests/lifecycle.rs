@@ -1,4 +1,4 @@
-//! Production supervisor/action paths on isolated Unix buses; no environment mutation.
+//! Production supervisor/action paths on hermetic private buses; no host service activation.
 use std::{
     sync::{
         Arc,
@@ -6,11 +6,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{
-    io::AsyncBufReadExt,
-    process::{Child, Command},
-    sync::{Mutex, Notify},
-};
+use tokio::sync::{Mutex, Notify};
 use waft_plugin::{EntityNotifier, Plugin, PluginActionError};
 use waft_plugin_gnome_online_accounts::{
     actions::GoaPlugin,
@@ -21,64 +17,9 @@ use waft_protocol::{
     Urn,
     entity::accounts::{Availability, OnlineAccountsStatus},
 };
+use waft_test_harness::TestBus;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 const ACCOUNT_PATH: &str = "/org/gnome/OnlineAccounts/Accounts/fixture";
-struct Bus {
-    child: Child,
-    address: String,
-    _dir: tempfile::TempDir,
-}
-impl Bus {
-    async fn start() -> Self {
-        let dir = tempfile::tempdir().expect("bus directory");
-        let mut child = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .arg(format!(
-                "--address=unix:path={}",
-                dir.path().join("bus").display()
-            ))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("private bus");
-        let mut lines = tokio::io::BufReader::new(child.stdout.take().expect("bus stdout")).lines();
-        let _announced = lines
-            .next_line()
-            .await
-            .expect("bus address")
-            .expect("address line");
-        let address = format!("unix:path={}", dir.path().join("bus").display());
-        Self {
-            child,
-            address,
-            _dir: dir,
-        }
-    }
-    async fn restart(&mut self) {
-        self.child.kill().await.expect("crash private bus");
-        self.child.wait().await.expect("reap old bus");
-        let mut child = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .arg(format!("--address={}", self.address))
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("replacement bus");
-        let mut lines = tokio::io::BufReader::new(child.stdout.take().expect("stdout")).lines();
-        lines
-            .next_line()
-            .await
-            .expect("address")
-            .expect("replacement listening");
-        self.child = child;
-    }
-    async fn stop(mut self) {
-        self.child.kill().await.expect("stop private bus");
-        self.child.wait().await.expect("reap private bus");
-    }
-}
 #[derive(Clone, Default)]
 struct Objects {
     data: Arc<Mutex<ManagedObjects>>,
@@ -211,7 +152,7 @@ fn account_objects() -> ManagedObjects {
         std::collections::HashMap::from([(dbus::GOA_ACCOUNT_IFACE.into(), props)]),
     )])
 }
-async fn serve(bus: &Bus, objects: Objects, manager: Manager, writes: Writes) -> zbus::Connection {
+async fn serve(bus: &TestBus, objects: Objects, manager: Manager, writes: Writes) -> zbus::Connection {
     zbus::connection::Builder::address(bus.address.as_str())
         .expect("bus address")
         .serve_at(dbus::GOA_OBJECT_PATH, objects.clone())
@@ -238,7 +179,7 @@ async fn until(mut condition: impl FnMut() -> bool) {
 fn status(lifecycle: &GoaLifecycle) -> OnlineAccountsStatus {
     lifecycle.state.lock().expect("state").status.clone()
 }
-fn start(bus: &Bus) -> (GoaLifecycle, tokio::task::JoinHandle<()>) {
+fn start(bus: &TestBus) -> (GoaLifecycle, tokio::task::JoinHandle<()>) {
     let (notifier, _receiver) = EntityNotifier::new_pair();
     let lifecycle = GoaLifecycle::new(notifier);
     let actor = lifecycle.clone();
@@ -271,14 +212,14 @@ async fn props_signal(service: &zbus::Connection) {
         .await
         .expect("properties invalidation");
 }
-async fn stop(task: tokio::task::JoinHandle<()>, bus: Bus) {
+async fn stop(task: tokio::task::JoinHandle<()>, bus: TestBus) {
     task.abort();
     task.await.expect_err("stop supervisor");
     bus.stop().await;
 }
 #[tokio::test]
 async fn late_owner_and_owner_restart_resnapshot_without_restarting_waft() {
-    let bus = Bus::start().await;
+    let bus = TestBus::start().await;
     let (lifecycle, task) = start(&bus);
     until(|| status(&lifecycle).accounts == Availability::Unavailable).await;
     let service = serve(
@@ -321,7 +262,7 @@ async fn late_owner_and_owner_restart_resnapshot_without_restarting_waft() {
 #[tokio::test]
 async fn hundred_owner_cycles_converge_without_accumulating_connections() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let bus = Bus::start().await;
+        let bus = TestBus::start().await;
         let service = serve(
             &bus,
             Objects::account(),
@@ -373,7 +314,7 @@ async fn hundred_owner_cycles_converge_without_accumulating_connections() {
 }
 #[tokio::test]
 async fn provider_failure_retries_without_polling_healthy_accounts() {
-    let bus = Bus::start().await;
+    let bus = TestBus::start().await;
     let objects = Objects::account();
     let manager = Manager::default();
     manager.fail.store(true, Ordering::SeqCst);
@@ -399,7 +340,7 @@ async fn provider_failure_retries_without_polling_healthy_accounts() {
 }
 #[tokio::test]
 async fn provider_readiness_is_independent_of_failed_account_discovery_and_missing_probe_api() {
-    let bus = Bus::start().await;
+    let bus = TestBus::start().await;
     let objects = Objects::account();
     objects.fail.store(true, Ordering::SeqCst);
     let manager = Manager::default();
@@ -437,7 +378,7 @@ async fn provider_readiness_is_independent_of_failed_account_discovery_and_missi
 }
 #[tokio::test]
 async fn bus_restart_reconnects_and_authoritative_empty_snapshot_removes_stale_accounts() {
-    let mut bus = Bus::start().await;
+    let mut bus = TestBus::start().await;
     let service = serve(
         &bus,
         Objects::account(),
@@ -471,7 +412,7 @@ async fn bus_restart_reconnects_and_authoritative_empty_snapshot_removes_stale_a
 }
 #[tokio::test]
 async fn slow_provider_probes_do_not_block_account_property_reconciliation() {
-    let bus = Bus::start().await;
+    let bus = TestBus::start().await;
     let objects = Objects::account();
     let manager = Manager::default();
     manager.hold.store(true, Ordering::SeqCst);
@@ -505,7 +446,7 @@ async fn slow_provider_probes_do_not_block_account_property_reconciliation() {
 }
 #[tokio::test]
 async fn mutations_confirm_state_enforce_locks_and_release_conflicts_on_cancellation() {
-    let bus = Bus::start().await;
+    let bus = TestBus::start().await;
     let objects = Objects::account();
     let writes = Writes::default();
     let service = serve(&bus, objects.clone(), Manager::default(), writes.clone()).await;
@@ -591,7 +532,7 @@ async fn mutations_confirm_state_enforce_locks_and_release_conflicts_on_cancella
 }
 #[tokio::test]
 async fn owner_loss_fences_an_in_flight_write_without_replay() {
-    let bus = Bus::start().await;
+    let bus = TestBus::start().await;
     let objects = Objects::account();
     let writes = Writes::default();
     writes.hold.store(true, Ordering::SeqCst);
@@ -645,7 +586,7 @@ async fn owner_loss_fences_an_in_flight_write_without_replay() {
 }
 #[tokio::test]
 async fn replacement_disappearance_failed_snapshot_and_validation_do_not_authorize_writes() {
-    let bus = Bus::start().await;
+    let bus = TestBus::start().await;
     let objects = Objects::account();
     let writes = Writes::default();
     let service = serve(&bus, objects.clone(), Manager::default(), writes.clone()).await;

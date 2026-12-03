@@ -779,6 +779,7 @@ fn main() -> Result<()> {
         i18n(),
         "plugin-name",
         "plugin-description",
+        &[],
     ) {
         return Ok(());
     }

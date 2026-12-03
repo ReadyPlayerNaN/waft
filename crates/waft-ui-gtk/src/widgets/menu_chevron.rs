@@ -3,9 +3,9 @@
 //! A chevron icon that gains the `expanded` CSS class when expanded,
 //! suitable for menus and expandable content.
 
-use crate::icons::Icon;
-use crate::vdom::primitives::VIcon;
-use crate::vdom::{RenderCallback, RenderComponent, RenderFn, VNode};
+use gtk::prelude::*;
+
+use crate::icons::{Icon, IconWidget};
 
 /// Properties for the menu chevron.
 #[derive(Clone, PartialEq, Debug)]
@@ -13,18 +13,40 @@ pub struct MenuChevronProps {
     pub expanded: bool,
 }
 
-pub struct MenuChevronRender;
+/// Dumb widget: built once, updated in place, no output events.
+pub struct MenuChevronWidget {
+    icon: IconWidget,
+}
 
-impl RenderFn for MenuChevronRender {
-    type Props = MenuChevronProps;
-    type Output = ();
+impl MenuChevronWidget {
+    pub fn build(props: &MenuChevronProps) -> Self {
+        let icon = IconWidget::with_fallback(
+            &[Icon::Themed("pan-down-symbolic".to_string())],
+            16,
+            true,
+        );
+        let this = Self { icon };
+        this.apply(props);
+        this
+    }
 
-    fn render(props: &Self::Props, _emit: &RenderCallback<()>) -> VNode {
-        let icon = VIcon::new(vec![Icon::Themed("pan-down-symbolic".to_string())], 16)
-            .css_class("menu-chevron")
-            .css_classes(props.expanded.then_some("expanded"));
-        VNode::icon(icon)
+    fn apply(&self, props: &MenuChevronProps) {
+        // The reconciler replaces the full class list on every update.
+        if props.expanded {
+            self.icon
+                .widget()
+                .set_css_classes(&["menu-chevron", "expanded"]);
+        } else {
+            self.icon.widget().set_css_classes(&["menu-chevron"]);
+        }
+    }
+
+    pub fn update(&self, props: &MenuChevronProps) {
+        self.apply(props);
+    }
+
+    pub fn widget(&self) -> gtk::Widget {
+        self.icon.widget().clone().upcast()
     }
 }
 
-pub type MenuChevronWidget = RenderComponent<MenuChevronRender>;

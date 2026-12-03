@@ -22,7 +22,6 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use waft_protocol::entity;
-use waft_ui_gtk::vdom::Component;
 use waft_ui_gtk::widgets::feature_toggle::FeatureToggleWidget;
 
 use crate::ui::feature_toggles::menu::FeatureToggleMenuWidget;

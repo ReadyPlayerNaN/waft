@@ -19,7 +19,6 @@ use waft_ui_gtk::audio::slider_menu::{
     AudioSliderDevice, AudioSliderMenu, AudioSliderMenuOutput, AudioSliderMenuProps,
 };
 use waft_ui_gtk::menu_state::{is_menu_open, menu_id_for_widget, toggle_menu};
-use waft_ui_gtk::vdom::Component;
 
 use super::throttled_sender::ThrottledSender;
 use waft_client::{EntityActionCallback, EntityStore};
@@ -197,7 +196,7 @@ impl AudioSlidersComponent {
                             let mut current = props_for_sub.borrow_mut();
                             if current.expanded != open {
                                 current.expanded = open;
-                                menu_for_sub.update(&*current);
+                                menu_for_sub.update(&current);
                             }
                         });
 

@@ -22,32 +22,6 @@ use crate::plugin_discovery::PluginDiscoveryCache;
 use crate::plugin_spawner::PluginSpawner;
 use crate::registry::{AppRegistry, PluginRegistry};
 
-/// Actions whose repeated requests are not meaningful while the same entity is
-/// already transitioning. Independent entities remain concurrent.
-fn action_admission_key(urn: &Urn, action: &str) -> Option<String> {
-    matches!(
-        action,
-        "connect"
-            | "disconnect"
-            | "activate"
-            | "deactivate"
-            | "toggle"
-            | "toggle-connect"
-            | "toggle-power"
-            | "toggle-discoverable"
-            | "pair-device"
-            | "remove-device"
-            | "set-enabled"
-            | "set-profile"
-            | "start"
-            | "stop"
-            | "restart"
-            | "enable"
-            | "disable"
-    )
-    .then(|| format!("{urn}:{action}"))
-}
-
 /// Cached entity data: (urn, entity_type, data).
 struct CachedEntity {
     urn: Urn,
@@ -813,7 +787,17 @@ impl WaftDaemon {
                 }
 
                 if let Some(plugin_conn_id) = plugin_conn_id {
-                    let admission_key = action_admission_key(&urn, &action);
+                    // Admission control is manifest-driven: the plugin
+                    // declares which of its actions are non-reentrant
+                    // (`exclusive_actions`); undeclared actions are always
+                    // admitted. Independent entities remain concurrent.
+                    let exclusive = self
+                            .plugin_registry
+                            .plugin_name_for_connection(plugin_conn_id)
+                            .is_some_and(|name| {
+                                self.plugin_spawner.exclusive_actions(&name).contains(&action)
+                            });
+                    let admission_key = exclusive.then(|| format!("{urn}:{action}"));
                     let accepted = match admission_key {
                         Some(key) => self.action_tracker.track_with_key(
                             action_id,

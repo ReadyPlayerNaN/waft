@@ -69,8 +69,13 @@ pub async fn get_active_vpn_connections(_conn: &Connection) -> Result<HashMap<St
     // Use a fresh system-bus connection here. Reusing the long-lived plugin
     // connection has proven too stale around rapid VPN transitions.
     let conn = Connection::system().await?;
+    get_active_vpn_connections_on(&conn).await
+}
+
+/// Active VPN states read over an explicit connection (injectable for tests).
+async fn get_active_vpn_connections_on(conn: &Connection) -> Result<HashMap<String, VpnState>> {
     let nm = zbus::Proxy::new(
-        &conn,
+        conn,
         "org.freedesktop.NetworkManager",
         "/org/freedesktop/NetworkManager",
         "org.freedesktop.NetworkManager",
@@ -82,7 +87,7 @@ pub async fn get_active_vpn_connections(_conn: &Connection) -> Result<HashMap<St
 
     for path in active_paths {
         let Ok(active) = zbus::Proxy::new(
-            &conn,
+            conn,
             "org.freedesktop.NetworkManager",
             path.clone(),
             "org.freedesktop.NetworkManager.Connection.Active",
@@ -122,7 +127,7 @@ pub async fn get_active_vpn_connections(_conn: &Connection) -> Result<HashMap<St
         // connection state, especially for VPN failures while the wrapper
         // remains activated.
         let vpn_state =
-            match zbus::Proxy::new(&conn, NM_SERVICE, path.clone(), NM_VPN_CONNECTION_INTERFACE)
+            match zbus::Proxy::new(conn, NM_SERVICE, path.clone(), NM_VPN_CONNECTION_INTERFACE)
                 .await
             {
                 Ok(vpn) => vpn
@@ -322,3 +327,7 @@ mod tests {
         assert_eq!(VpnState::from_vpn_state(7), VpnState::Disconnected);
     }
 }
+
+#[cfg(test)]
+#[path = "vpn_refresh_tests.rs"]
+mod vpn_refresh_tests;

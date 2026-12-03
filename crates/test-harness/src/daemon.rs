@@ -22,11 +22,41 @@ impl TestDaemon {
     /// The daemon discovers no plugins (empty `WAFT_DAEMON_DIR`).
     /// The socket is ready for connections immediately after this returns.
     pub async fn start() -> Self {
+        Self::start_inner(None).await
+    }
+
+    /// Start a test daemon with a discovery fixture: a fake plugin binary
+    /// named `waft-{name}-daemon` whose `provides --describe` output is
+    /// `manifest_json`. The fixture is written before the daemon builds its
+    /// discovery cache. Use this when a test exercises daemon behavior that
+    /// depends on manifest metadata (e.g. exclusive actions).
+    pub async fn start_with_plugin_manifest(name: &str, manifest_json: &str) -> Self {
+        let plugin_dir = TempDir::new().expect("failed to create temp dir for plugins");
+        let fixture = plugin_dir.path().join(format!("waft-{name}-daemon"));
+        let script = format!(
+            "#!/bin/sh\nprintf '%s' '{}'\n",
+            manifest_json
+                .replace('\\', "\\\\")
+                .replace('\'', "'\\''")
+        );
+        std::fs::write(&fixture, &script).expect("failed to write plugin fixture");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o755))
+                .expect("failed to chmod plugin fixture");
+        }
+        Self::start_inner(Some(plugin_dir)).await
+    }
+
+    async fn start_inner(fixture_plugin_dir: Option<TempDir>) -> Self {
         let socket_dir = TempDir::new().expect("failed to create temp dir for socket");
         let socket_path = socket_dir.path().join("daemon.sock");
 
-        // Point WAFT_DAEMON_DIR to an empty temp directory so no plugins are discovered.
-        let plugin_dir = TempDir::new().expect("failed to create temp dir for plugins");
+        // Point WAFT_DAEMON_DIR to the (usually empty) temp directory so only
+        // fixture plugins are discovered.
+        let plugin_dir = fixture_plugin_dir
+            .unwrap_or_else(|| TempDir::new().expect("failed to create temp dir for plugins"));
         // SAFETY: Tests run serialized via #[serial] so no concurrent env var mutation.
         #[allow(unsafe_code)]
         unsafe {

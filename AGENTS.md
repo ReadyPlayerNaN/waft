@@ -51,8 +51,8 @@ waft protocol --entity-type clock  # Show single entity type (verbose)
 - **`waft-protocol`** - Entity types (domain-organized), messages (`AppMessage`, `PluginMessage`, `AppNotification`, `PluginCommand`), URN format and parsing, transport (length-prefixed JSON).
 - **`waft-plugin`** - Plugin SDK: `Plugin` trait (Send+Sync), `PluginRuntime`, `EntityNotifier`, manifest handling (`handle_provides`), D-Bus monitoring helpers.
 - **`waft`** - Central daemon: plugin discovery, on-demand spawning, entity routing, action tracking, crash recovery, D-Bus activation (`org.waft.Daemon`). Also provides CLI (`waft plugin ls`, `waft plugin describe`, `waft protocol`) and emits `plugin-status` entities as a meta-plugin.
-- **`waft-overview`** - Main GTK4 overlay application binary. Connects to daemon via `WaftClient`, subscribes to entity types, renders entities via `EntityRenderer` and `WidgetReconciler`.
-- **`waft-ui-gtk`** - GTK4 widget library: `WidgetBase` trait, `Child`/`Children` container types, `WidgetReconciler`, widget implementations (`FeatureToggleWidget`, `SliderWidget`, `IconWidget`, `MenuChevronWidget`).
+- **`waft-overview`** - Main GTK4 overlay application binary. Connects to daemon via `WaftClient`, subscribes to entity types, and renders entities from the `EntityStore` via feature widgets.
+- **`waft-ui-gtk`** - GTK4 widget library: `WidgetBase` trait, `Child`/`Children` container types, dumb widgets (`*Props`/`*Output`/`connect_output`; e.g. `FeatureToggleWidget`, `SliderWidget`, `IconWidget`, `MenuChevronWidget`).
 - **`waft-config`** - Configuration loading from `~/.config/waft/config.toml`
 - **`waft-i18n`** - Fluent localization: `system_locale()` returns BCP47 locale, `I18n` struct for translations with `t()` and `t_args()`.
 - **`waft-launcher`** - Standalone GTK4/libadwaita launcher application. Searches XDG applications and niri compositor windows. Supports fuzzy matching, keyboard navigation, and usage-based ranking. Subscribes to `app` and `window` entity types.
@@ -130,7 +130,7 @@ Plugin (daemon)  <-->  waft (central daemon)  <-->  waft-overview (GTK overlay)
 **Overview app (`waft-overview`):**
 
 - `WaftClient` connects to `$XDG_RUNTIME_DIR/waft/daemon.sock` with retry + D-Bus activation
-- `EntityRenderer` maps entity types to GTK widgets via `WidgetReconciler`
+- Widgets subscribe via `EntityStore` and reconcile from typed snapshots (see EntityStore Subscription Pattern); lists are dumb widgets with keyed row updates
 - Write path: `std::sync::mpsc` + OS thread (GTK->daemon, bypasses tokio)
 - Read path: tokio task -> flume -> `glib::spawn_future_local`
 
@@ -255,6 +255,8 @@ Plugins expose metadata through a two-tier manifest system:
 
 - **Tier 1 (basic)**: `handle_provides(&[entity_types])` or `handle_provides_full(entity_types, name, description)` -- returns `PluginManifest` with entity type list and optional display metadata. Used for `waft plugin ls`.
 - **Tier 2 (described)**: `handle_provides_described(entity_types, name, description, &plugin)` -- when called with `provides --describe`, invokes `Plugin::describe()` to return `PluginManifestDescribed` with full `PluginDescription` (entity type descriptions, properties, actions). Falls back to Tier 1 if the plugin returns `None` from `describe()`. Used for `waft plugin describe <name>`.
+
+Both tiers carry `exclusive_actions`: actions the plugin declares non-reentrant. The daemon rejects further requests for the same (entity, action) pair while one is in flight; undeclared actions are always admitted. Declare via `PluginRunner::exclusive(&[...])`. There is no daemon-side hardcoded admission list.
 
 All three functions live in `waft_plugin::manifest`. Plugins that don't implement `describe()` work with both tiers (Tier 2 gracefully degrades).
 
@@ -398,7 +400,7 @@ See `prevent-silent-hangs` skill: covers `let _ =` on fallible ops, logging asyn
 - `waft-protocol` with entity types, messages, URN, transport, static entity registry, plugin descriptions
 - `waft-plugin` with `Plugin` trait, `PluginRuntime`, `EntityNotifier`, extended manifest (`provides --describe`)
 - `waft` central daemon with discovery, spawning, routing, crash recovery, CLI (clap), plugin-status meta-entities
-- `waft-overview` with `WaftClient`, `EntityRenderer`, socket reconnection, right column tabs (controls/exit), ISO week numbers in calendar, audio device name deduplication
+- `waft-overview` with `WaftClient` + `EntityStore`, socket reconnection, right column tabs (controls/exit), ISO week numbers in calendar, audio device name deduplication
 - `waft-settings` with Bluetooth, WiFi (with network detail sub-page, forget, settings, QR sharing), Wired, Online Accounts (with provider picker for add-account), Appearance (with sub-pages and accent colour), Display (unified brightness + output controls per connector), Wallpaper (with gallery and background colour), Windows (niri layout settings), Audio (with virtual device volume/mute tracking), Notifications (with recording toggle), Sounds, Keyboard, Keyboard Shortcuts, Weather, Plugins, Services, Startup pages
 
 **Legacy crates** (`waft-ipc`, parts of `waft-core`) are still in the workspace but being phased out.

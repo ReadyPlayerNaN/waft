@@ -595,6 +595,7 @@ fn update_state(
 fn main() -> Result<()> {
     PluginRunner::new("providers", &[ENTITY_TYPE, CONFIG_ENTITY_TYPE])
         .meta("AI Providers", "Usage quotas for configured AI providers")
+        .exclusive(&["set-enabled"])
         .run(|notifier| async move {
             let state = Arc::new(Mutex::new(BTreeMap::new()));
             let settings = Arc::new(Mutex::new(ProviderSettings::load()));

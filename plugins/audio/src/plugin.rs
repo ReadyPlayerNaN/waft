@@ -1,20 +1,7 @@
-//! Audio daemon -- volume control with device selection.
-//!
-//! Exposes one entity per audio device (sinks and sources) with volume, mute,
-//! and default status. Monitors PulseAudio/PipeWire events via `pactl subscribe`
-//! and updates entities when audio state changes.
-//!
-//! Actions per device:
-//! - `set-volume` with params `{ "value": 0.75 }`
-//! - `toggle-mute`
-//! - `set-default`
-//! - `refresh-status` (refreshes the plugin's current audio snapshot)
-//!
-//! Configuration (in ~/.config/waft/config.toml):
-//! ```toml
-//! [[plugins]]
-//! id = "audio"
-//! ```
+//! Audio plugin composition: backend selection, state, actions, entity
+//! building, and the per-backend change monitors. Backend implementations
+//! live in the library modules (`pactl`, `wpctl`, `pipewire_backend`).
+
 
 use std::sync::LazyLock;
 
@@ -35,6 +22,7 @@ fn i18n() -> &'static waft_i18n::I18n {
 }
 
 use crate::pactl::{self, AudioEvent, CardInfo, CardPortMap, SinkInfo, SourceInfo};
+use crate::pipewire_backend;
 use crate::virtual_device_config::{self, VirtualDeviceConfig, VirtualDeviceKind};
 use crate::wpctl;
 
@@ -51,6 +39,9 @@ enum AudioBackend {
     #[default]
     Pactl,
     Wpctl,
+    /// Native PipeWire backend (stage 1: snapshot only, opt-in via
+    /// WAFT_AUDIO_BACKEND=native).
+    Native,
 }
 
 #[derive(Clone, Default)]
@@ -71,6 +62,8 @@ struct AudioState {
     card_ports: CardPortMap,
     /// Waft-managed virtual devices.
     virtual_devices: Vec<VirtualDeviceState>,
+    /// Native PipeWire backend handle (only when selected).
+    native: Option<Arc<pipewire_backend::NativeBackend>>,
 }
 
 /// Audio plugin.
@@ -84,6 +77,61 @@ struct AudioPlugin {
 impl AudioPlugin {
     async fn new() -> Result<(Self, Arc<StdMutex<AudioState>>)> {
         let state = Arc::new(StdMutex::new(AudioState::default()));
+
+        // Native PipeWire backend is the default on PipeWire systems (stage
+        // 6 of the audio-native-backend plan): its start() fails fast when
+        // the PipeWire socket is unreachable (PulseAudio-only systems),
+        // falling back to the CLI selection below. WAFT_AUDIO_BACKEND is an
+        // explicit override: "native" forces the attempt and warns on
+        // failure, "pactl"/"wpctl" skip the native backend entirely.
+        let forced = std::env::var("WAFT_AUDIO_BACKEND").ok();
+        let cli_selected = matches!(forced.as_deref(), Some("pactl") | Some("wpctl"));
+        if !cli_selected {
+            match pipewire_backend::NativeBackend::start() {
+                Ok(native) => {
+                    {
+                        let mut s = lock_or_recover(&state);
+                        s.available = true;
+                        s.backend = AudioBackend::Native;
+                        s.native = Some(Arc::new(native));
+                    }
+                    info!("[audio] native PipeWire backend selected; waiting for initial snapshot");
+                    // One-time bounded convergence wait for the initial
+                    // registry round-trip (startup only, not an event loop).
+                    for _ in 0..40 {
+                        let ready = lock_or_recover(&state)
+                            .native
+                            .as_ref()
+                            .is_some_and(|native| native.is_ready());
+                        if ready {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                    if let Err(e) = reload_all(&state).await {
+                        warn!("[audio] native backend initial reload failed: {e}");
+                    }
+                    reconcile_virtual_devices_native(&state);
+                    let ready = lock_or_recover(&state)
+                        .native
+                        .as_ref()
+                        .is_some_and(|native| native.is_ready());
+                    if !ready {
+                        warn!("[audio] native backend did not become ready within 2s; audio panel may be empty until change events arrive");
+                    }
+                    info!("[audio] initial audio state loaded");
+                    return Ok((
+                        Self {
+                            state: state.clone(),
+                        },
+                        state,
+                    ));
+                }
+                Err(e) => {
+                    warn!("[audio] native backend unavailable ({e}); falling back to CLI backends");
+                }
+            }
+        }
 
         // Prefer pactl for full card + virtual-device support, but fall back to
         // wpctl when PipeWire is available without a working PulseAudio compat socket.
@@ -116,6 +164,25 @@ impl AudioPlugin {
         if let Err(e) = reload_all(&state).await {
             warn!("[audio] Failed to load initial state: {e}");
         }
+
+        // A pactl backend that reports zero devices on startup is almost always
+        // a half-broken PulseAudio compat layer (pactl info succeeds, list
+        // fails). wpctl talks to PipeWire natively and is a better fallback
+        // than publishing an empty audio panel.
+        let pactl_produced_no_devices = {
+            let s = lock_or_recover(&state);
+            s.backend == AudioBackend::Pactl
+                && s.output_devices.is_empty()
+                && s.input_devices.is_empty()
+        };
+        if pactl_produced_no_devices && wpctl::is_available().await {
+            warn!("[audio] pactl backend produced no devices; falling back to wpctl");
+            lock_or_recover(&state).backend = AudioBackend::Wpctl;
+            if let Err(e) = reload_all(&state).await {
+                error!("[audio] wpctl fallback reload failed: {e}");
+            }
+        }
+
         info!("[audio] initial audio state loaded");
 
         Ok((
@@ -132,6 +199,21 @@ impl AudioPlugin {
 }
 
 /// Reload all audio state from pactl into the shared state.
+/// Fire a command at the native backend; confirmation arrives through the
+/// param push -> change event -> notify path.
+fn send_native_device_action(
+    state: &Arc<StdMutex<AudioState>>,
+    command: pipewire_backend::NativeCommand,
+) -> Result<()> {
+    let native = lock_or_recover(state)
+        .native
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("[audio] native backend handle missing"))?;
+    native
+        .send_command(command)
+        .map_err(|e| anyhow::anyhow!("[audio] native command failed: {e}"))
+}
+
 async fn reload_all(state: &Arc<StdMutex<AudioState>>) -> Result<()> {
     let backend = lock_or_recover(state).backend;
     match backend {
@@ -142,6 +224,58 @@ async fn reload_all(state: &Arc<StdMutex<AudioState>>) -> Result<()> {
             reload_sinks(state, &card_ports).await;
             reload_sources(state, &card_ports).await;
             reload_cards(state).await;
+        }
+        AudioBackend::Native => {
+            let Some(native) = lock_or_recover(state).native.clone() else {
+                anyhow::bail!("[audio] native backend selected but the handle is missing");
+            };
+            let snapshot = native.snapshot();
+            let mut s = lock_or_recover(state);
+            s.card_ports.clear();
+            s.cards.clear();
+            s.sinks.clear();
+            s.sources.clear();
+            s.default_output = snapshot.default_sink;
+            s.default_input = snapshot.default_source;
+            s.output_devices = snapshot.sinks;
+            s.input_devices = snapshot.sources;
+
+            // PipeWire has no separate registry node for a sink's monitor
+            // (pipewire-pulse synthesizes the pulse-source view). Mirror the
+            // pactl path's parity contract: waft-managed virtual devices with
+            // an input side expose a "Monitor of {label}" source tracking the
+            // sink's volume.
+            let virtual_monitors: Vec<(String, String)> = s
+                .virtual_devices
+                .iter()
+                .filter(|vd| vd.config.kind.exposes_input())
+                .map(|vd| (vd.config.monitor_source_name(), vd.config.label.clone()))
+                .collect();
+            for (monitor_id, label) in virtual_monitors {
+                if s.input_devices.iter().any(|d| d.id == monitor_id) {
+                    continue;
+                }
+                let sink_id = monitor_id
+                    .strip_suffix(".monitor")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| monitor_id.clone());
+                let Some(sink) = s
+                    .output_devices
+                    .iter()
+                    .find(|d| d.id == sink_id)
+                    .map(|d| (d.volume, d.muted))
+                else {
+                    continue;
+                };
+                s.input_devices.push(pactl::AudioDevice {
+                    id: monitor_id,
+                    name: format!("Monitor of {label}"),
+                    device_type: "microphone".to_string(),
+                    connection_type: None,
+                    volume: sink.0,
+                    muted: sink.1,
+                });
+            }
         }
         AudioBackend::Wpctl => {
             let snapshot = wpctl::snapshot().await?;
@@ -189,18 +323,28 @@ async fn reload_sinks(state: &Arc<StdMutex<AudioState>>, card_ports: &CardPortMa
         return;
     }
 
-    if let Ok(default) = pactl::get_default_sink().await {
-        lock_or_recover(state).default_output = Some(default);
+    match pactl::get_default_sink().await {
+        Ok(default) => {
+            lock_or_recover(state).default_output = Some(default);
+        }
+        Err(e) => {
+            warn!("[audio] Failed to read default sink: {e}");
+        }
     }
 
-    if let Ok(sinks) = pactl::get_sinks().await {
-        let devices: Vec<pactl::AudioDevice> = sinks
-            .iter()
-            .map(|s| pactl::AudioDevice::from_sink(s, card_ports))
-            .collect();
-        let mut s = lock_or_recover(state);
-        s.output_devices = devices;
-        s.sinks = sinks;
+    match pactl::get_sinks().await {
+        Ok(sinks) => {
+            let devices: Vec<pactl::AudioDevice> = sinks
+                .iter()
+                .map(|s| pactl::AudioDevice::from_sink(s, card_ports))
+                .collect();
+            let mut s = lock_or_recover(state);
+            s.output_devices = devices;
+            s.sinks = sinks;
+        }
+        Err(e) => {
+            warn!("[audio] Failed to list sinks: {e}");
+        }
     }
 }
 
@@ -225,23 +369,33 @@ async fn reload_sources(state: &Arc<StdMutex<AudioState>>, card_ports: &CardPort
         return;
     }
 
-    if let Ok(default) = pactl::get_default_source().await {
-        lock_or_recover(state).default_input = Some(default);
+    match pactl::get_default_source().await {
+        Ok(default) => {
+            lock_or_recover(state).default_input = Some(default);
+        }
+        Err(e) => {
+            warn!("[audio] Failed to read default source: {e}");
+        }
     }
 
-    if let Ok(sources) = pactl::get_sources().await {
-        let virtual_devices = lock_or_recover(state).virtual_devices.clone();
-        let filtered_sources: Vec<SourceInfo> = sources
-            .into_iter()
-            .filter(|source| source_allowed_in_waft(source, &virtual_devices))
-            .collect();
-        let devices: Vec<pactl::AudioDevice> = filtered_sources
-            .iter()
-            .map(|s| pactl::AudioDevice::from_source(s, card_ports))
-            .collect();
-        let mut s = lock_or_recover(state);
-        s.input_devices = devices;
-        s.sources = filtered_sources;
+    match pactl::get_sources().await {
+        Ok(sources) => {
+            let virtual_devices = lock_or_recover(state).virtual_devices.clone();
+            let filtered_sources: Vec<SourceInfo> = sources
+                .into_iter()
+                .filter(|source| source_allowed_in_waft(source, &virtual_devices))
+                .collect();
+            let devices: Vec<pactl::AudioDevice> = filtered_sources
+                .iter()
+                .map(|s| pactl::AudioDevice::from_source(s, card_ports))
+                .collect();
+            let mut s = lock_or_recover(state);
+            s.input_devices = devices;
+            s.sources = filtered_sources;
+        }
+        Err(e) => {
+            warn!("[audio] Failed to list sources: {e}");
+        }
     }
 }
 
@@ -259,6 +413,50 @@ async fn reload_cards(state: &Arc<StdMutex<AudioState>>) {
         Err(e) => {
             warn!("[audio] Failed to reload cards: {e}");
         }
+    }
+}
+
+/// Reconcile virtual devices for the native backend: create missing null
+/// sinks through the PipeWire connection (nodes are owned by the daemon's
+/// session, not a module index) and track them for entity marking.
+fn reconcile_virtual_devices_native(state: &Arc<StdMutex<AudioState>>) {
+    let Some(native) = lock_or_recover(state).native.clone() else {
+        return;
+    };
+
+    let configs = virtual_device_config::read_virtual_devices();
+    if configs.is_empty() {
+        return;
+    }
+
+    let snapshot = native.snapshot();
+    for config in configs {
+        let present = (config.kind.exposes_output()
+            && snapshot.sinks.iter().any(|d| d.id == config.sink_name))
+            || (config.kind.exposes_input()
+                && snapshot
+                    .sources
+                    .iter()
+                    .any(|d| d.id == config.monitor_source_name()));
+        if !present {
+            info!(
+                "[audio] native: recreating virtual device '{}'",
+                config.sink_name
+            );
+            if let Err(e) = native.send_command(pipewire_backend::NativeCommand::CreateNullSink {
+                node_name: config.sink_name.clone(),
+                description: config.label.clone(),
+            }) {
+                error!(
+                    "[audio] native: failed to recreate virtual device '{}': {e}",
+                    config.sink_name
+                );
+            }
+        }
+        lock_or_recover(state).virtual_devices.push(VirtualDeviceState {
+            config,
+            module_index: None,
+        });
     }
 }
 
@@ -443,6 +641,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_sink_volume(&device_id, volume).await,
                         AudioBackend::Wpctl => wpctl::set_volume(&device_id, volume).await,
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetVolume {
+                                node_name: device_id.clone(),
+                                ui_volume: volume,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to set sink volume: {e}");
@@ -452,6 +657,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_source_volume(&device_id, volume).await,
                         AudioBackend::Wpctl => wpctl::set_volume(&device_id, volume).await,
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetVolume {
+                                node_name: device_id.clone(),
+                                ui_volume: volume,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to set source volume: {e}");
@@ -473,6 +685,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_sink_mute(&device_id, new_muted).await,
                         AudioBackend::Wpctl => wpctl::set_mute(&device_id, new_muted).await,
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetMute {
+                                node_name: device_id.clone(),
+                                muted: new_muted,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to toggle sink mute: {e}");
@@ -489,6 +708,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_source_mute(&device_id, new_muted).await,
                         AudioBackend::Wpctl => wpctl::set_mute(&device_id, new_muted).await,
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetMute {
+                                node_name: device_id.clone(),
+                                muted: new_muted,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to toggle source mute: {e}");
@@ -503,6 +729,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_default_sink(&device_id).await,
                         AudioBackend::Wpctl => wpctl::set_default(&device_id).await,
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetDefault {
+                                node_name: device_id.clone(),
+                                is_output: true,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to set default sink: {e}");
@@ -513,6 +746,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_default_source(&device_id).await,
                         AudioBackend::Wpctl => wpctl::set_default(&device_id).await,
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetDefault {
+                                node_name: device_id.clone(),
+                                is_output: false,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to set default source: {e}");
@@ -586,32 +826,51 @@ impl AudioPlugin {
         let sink_name =
             virtual_device_config::ensure_unique_sink_name(&base_name, &existing_configs);
 
-        let module_index = pactl::load_null_sink(&sink_name, label).await?;
-
         let config = VirtualDeviceConfig {
             kind,
             sink_name: sink_name.clone(),
             label: label.to_string(),
         };
 
+        let backend = lock_or_recover(&self.state).backend;
+        let module_index = match backend {
+            AudioBackend::Native => {
+                let native = lock_or_recover(&self.state)
+                    .native
+                    .clone()
+                    .context("native backend handle missing")?;
+                native
+                    .send_command(pipewire_backend::NativeCommand::CreateNullSink {
+                        node_name: sink_name.clone(),
+                        description: label.to_string(),
+                    })
+                    .map_err(|e| anyhow::anyhow!("[audio] native create failed: {e}"))?;
+                None
+            }
+            _ => Some(pactl::load_null_sink(&sink_name, label).await?),
+        };
+
         {
             let mut state = lock_or_recover(&self.state);
             state.virtual_devices.push(VirtualDeviceState {
                 config: config.clone(),
-                module_index: Some(module_index),
+                module_index,
             });
         }
 
-        // Persist to config and default.pa
+        // Persist to config; the PulseAudio default.pa sync only matters for
+        // the pactl backend (PipeWire never reads it).
         let all_configs = self.collect_virtual_configs();
         if let Err(e) = virtual_device_config::save_virtual_devices(&all_configs) {
             error!("[audio] Failed to save virtual device config: {e}");
         }
-        if let Err(e) = virtual_device_config::sync_default_pa(&all_configs) {
+        if module_index.is_some()
+            && let Err(e) = virtual_device_config::sync_default_pa(&all_configs)
+        {
             error!("[audio] Failed to sync default.pa: {e}");
         }
 
-        info!("[audio] Created virtual device '{sink_name}' (module {module_index})");
+        info!("[audio] Created virtual device '{sink_name}'");
         Ok(())
     }
 
@@ -627,6 +886,25 @@ impl AudioPlugin {
                 })
                 .and_then(|vd| vd.module_index)
         };
+
+        // Native: destroy the sink node (the monitor source dies with it).
+        if lock_or_recover(&self.state).backend == AudioBackend::Native {
+            let native = lock_or_recover(&self.state)
+                .native
+                .clone()
+                .context("native backend handle missing")?;
+            // The action may address the sink or its monitor source; both
+            // resolve to the sink node.
+            let sink_name = name
+                .strip_suffix(".monitor")
+                .map(str::to_string)
+                .unwrap_or_else(|| name.to_string());
+            native
+                .send_command(pipewire_backend::NativeCommand::DestroyNode {
+                    node_name: sink_name,
+                })
+                .map_err(|e| anyhow::anyhow!("[audio] native destroy failed: {e}"))?;
+        }
 
         // Unload the module if we have an index
         if let Some(idx) = module_index
@@ -680,7 +958,15 @@ impl AudioPlugin {
                     .get("profile")
                     .and_then(|v| v.as_str())
                     .context("missing 'profile' parameter")?;
-                if let Err(e) = pactl::set_card_profile(&card_name, profile).await {
+                if lock_or_recover(&self.state).backend == AudioBackend::Native {
+                    send_native_device_action(
+                        &self.state,
+                        pipewire_backend::NativeCommand::SetProfile {
+                            card_name,
+                            profile_name: profile.to_string(),
+                        },
+                    )?;
+                } else if let Err(e) = pactl::set_card_profile(&card_name, profile).await {
                     error!("[audio] Failed to set card profile: {e}");
                     return Err(e);
                 }
@@ -759,7 +1045,15 @@ impl AudioPlugin {
                     .get("port")
                     .and_then(|v| v.as_str())
                     .context("missing 'port' parameter")?;
-                if let Err(e) = pactl::set_sink_port(sink, port).await {
+                if lock_or_recover(&self.state).backend == AudioBackend::Native {
+                    send_native_device_action(
+                        &self.state,
+                        pipewire_backend::NativeCommand::SetPort {
+                            node_name: sink.to_string(),
+                            port: port.to_string(),
+                        },
+                    )?;
+                } else if let Err(e) = pactl::set_sink_port(sink, port).await {
                     error!("[audio] Failed to set sink port: {e}");
                     return Err(e);
                 }
@@ -773,7 +1067,15 @@ impl AudioPlugin {
                     .get("port")
                     .and_then(|v| v.as_str())
                     .context("missing 'port' parameter")?;
-                if let Err(e) = pactl::set_source_port(source, port).await {
+                if lock_or_recover(&self.state).backend == AudioBackend::Native {
+                    send_native_device_action(
+                        &self.state,
+                        pipewire_backend::NativeCommand::SetPort {
+                            node_name: source.to_string(),
+                            port: port.to_string(),
+                        },
+                    )?;
+                } else if let Err(e) = pactl::set_source_port(source, port).await {
                     error!("[audio] Failed to set source port: {e}");
                     return Err(e);
                 }
@@ -989,11 +1291,57 @@ async fn monitor_events(
     warn!("[audio] Event monitor stopped");
 }
 
-pub fn run() -> Result<()> {
+/// Live updates for the wpctl backend. `pw-dump --monitor` emits a burst of
+/// lines per PipeWire change; each burst triggers one authoritative
+/// `wpctl status` re-snapshot. Events carry no state themselves.
+async fn monitor_native_events(
+    mut rx: tokio::sync::mpsc::Receiver<()>,
+    state: Arc<StdMutex<AudioState>>,
+    notifier: EntityNotifier,
+) {
+    while rx.recv().await.is_some() {
+        // Coalesce the rest of the burst. The native snapshot mirror is
+        // already current when the event fires; this only re-reads it into
+        // the plugin state, so coalescing costs nothing in freshness.
+        while rx.try_recv().is_ok() {}
+
+        if let Err(e) = reload_all(&state).await {
+            warn!("[audio] native snapshot after change failed: {e}");
+            continue;
+        }
+        notifier.notify();
+    }
+
+    warn!("[audio] native change monitor stopped");
+}
+
+async fn monitor_wpctl_events(
+    mut rx: tokio::sync::mpsc::Receiver<()>,
+    state: Arc<StdMutex<AudioState>>,
+    notifier: EntityNotifier,
+) {
+    while rx.recv().await.is_some() {
+        // Coalesce the rest of the current burst so a single change triggers
+        // one snapshot, not one per dump line.
+        while rx.try_recv().is_ok() {}
+
+        if let Err(e) = reload_all(&state).await {
+            warn!("[audio] wpctl snapshot after change failed: {e}");
+            continue;
+        }
+        notifier.notify();
+    }
+
+    warn!("[audio] wpctl change monitor stopped");
+}
+
+/// Entry point for the daemon binary.
+pub fn run() -> anyhow::Result<()> {
     PluginRunner::new(
         "audio",
         &[entity::audio::ENTITY_TYPE, entity::audio::CARD_ENTITY_TYPE],
     )
+    .exclusive(&["set-profile"])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         let (plugin, shared_state) = AudioPlugin::new().await?;
@@ -1014,9 +1362,38 @@ pub fn run() -> Result<()> {
                     }
                     Err(e) => warn!("[audio] Failed to start event subscription: {e}"),
                 },
-                AudioBackend::Wpctl => {
-                    warn!("[audio] wpctl backend active: live event subscription unavailable");
+                AudioBackend::Native => {
+                    let native = lock_or_recover(&shared_state).native.clone();
+                    match native.filter(|native| native.is_ready()) {
+                        Some(native) => match native.subscribe_changes() {
+                            Ok(rx) => {
+                                debug!("[audio] started native PipeWire change monitor");
+                                spawn_monitored("native-monitor", async move {
+                                    monitor_native_events(rx, shared_state, notifier).await;
+                                    Ok(())
+                                });
+                            }
+                            Err(e) => warn!("[audio] failed to subscribe native changes: {e}"),
+                        },
+                        None => {
+                            warn!("[audio] native backend not ready; change monitor not started");
+                        }
+                    }
                 }
+                AudioBackend::Wpctl => match wpctl::subscribe_changes() {
+                    Ok(rx) => {
+                        debug!("[audio] Started wpctl change monitor");
+                        spawn_monitored("wpctl-monitor", async move {
+                            monitor_wpctl_events(rx, shared_state, notifier).await;
+                            Ok(())
+                        });
+                    }
+                    Err(e) => {
+                        warn!(
+                            "[audio] wpctl live change monitor unavailable ({e}); state will only refresh on actions"
+                        );
+                    }
+                },
             }
         }
 
@@ -1308,5 +1685,37 @@ mod tests {
         });
 
         assert!(plugin.get_entities().is_empty());
+    }
+
+    // Live integration check: runs only where a working PipeWire session with
+    // wpctl exists; skips elsewhere (CI). Exercises the exact mapping the
+    // wpctl change monitor runs after every observed PipeWire change.
+    #[tokio::test]
+    async fn wpctl_reload_populates_devices_when_pipewire_session_present() {
+        let live = tokio::process::Command::new("wpctl")
+            .arg("status")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .await
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !live {
+            eprintln!("wpctl session unavailable; skipping live reload test");
+            return;
+        }
+
+        let state = Arc::new(StdMutex::new(AudioState {
+            backend: AudioBackend::Wpctl,
+            available: true,
+            ..Default::default()
+        }));
+        reload_all(&state).await.expect("wpctl reload succeeds");
+
+        let s = lock_or_recover(&state);
+        assert!(
+            !s.output_devices.is_empty(),
+            "wpctl snapshot should list output devices"
+        );
     }
 }

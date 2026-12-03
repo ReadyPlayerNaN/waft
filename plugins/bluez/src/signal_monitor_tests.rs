@@ -1,7 +1,6 @@
 //! Exercise the real monitor on a disposable bus, including a burst during GetManagedObjects.
 use super::*;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
 use zbus::zvariant::OwnedObjectPath;
 
 struct SnapshotWithSignals;
@@ -42,18 +41,8 @@ impl SnapshotWithSignals {
 
 #[tokio::test]
 async fn snapshot_replays_signals_received_while_loading_state() {
-    let mut bus = tokio::process::Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--print-address=1"])
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("dbus-daemon required");
-    let mut lines = BufReader::new(bus.stdout.take().expect("stdout")).lines();
-    let address = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
-        .await
-        .expect("bus startup deadline")
-        .expect("read address")
-        .expect("address");
+    let bus = waft_test_harness::TestBus::start().await;
+    let address = bus.address.clone();
     let server = zbus::connection::Builder::address(address.as_str())
         .expect("address")
         .name(BLUEZ_DEST)
@@ -89,6 +78,5 @@ async fn snapshot_replays_signals_received_while_loading_state() {
     .expect("signals during snapshot must be replayed without stalling");
     tasks.shutdown().await;
     drop(server);
-    bus.kill().await.expect("stop bus");
-    bus.wait().await.expect("reap bus");
+    bus.stop().await;
 }

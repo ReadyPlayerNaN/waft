@@ -72,6 +72,7 @@ type UnitTuple = (
     zbus::zvariant::OwnedObjectPath,
 );
 
+
 static I18N: LazyLock<waft_i18n::I18n> = LazyLock::new(|| {
     waft_i18n::I18n::new(&[
         ("en-US", include_str!("../locales/en-US/systemd.ftl")),
@@ -97,6 +98,7 @@ pub fn run() -> anyhow::Result<()> {
             session::USER_TIMER_ENTITY_TYPE,
         ],
     )
+    .exclusive(&["start", "stop", "enable", "disable"])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         let plugin = crate::plugin::SystemdPlugin::new(notifier).await?;

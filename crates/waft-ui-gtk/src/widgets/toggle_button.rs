@@ -3,10 +3,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::icons::Icon;
-use crate::vdom::{
-    Component, RenderCallback, RenderComponent, RenderFn, VIcon, VNode, VToggleButton,
-};
+use gtk::prelude::*;
+
+use crate::icons::{Icon, IconWidget};
+use crate::widget_base::WidgetBase;
 
 /// Properties for the toggle button.
 #[derive(Clone, PartialEq, Debug)]
@@ -17,60 +17,52 @@ pub struct ToggleButtonProps {
 
 pub enum ToggleButtonOutput {}
 
-pub struct ToggleButtonRender;
-
-impl RenderFn for ToggleButtonRender {
-    type Props = ToggleButtonProps;
-    type Output = ToggleButtonOutput;
-
-    fn render(props: &Self::Props, _emit: &RenderCallback<ToggleButtonOutput>) -> VNode {
-        let icon = VIcon::new(vec![Icon::Themed(props.icon.clone())], 24);
-        let toggle_button =
-            VToggleButton::new(props.active, VNode::icon(icon)).css_class("toggle-button");
-        VNode::toggle_button(toggle_button)
-    }
-}
-
-/// Wrapper around RenderComponent<ToggleButtonRender> with state tracking.
-#[derive(Clone)]
+/// Dumb widget: built once, updated in place, no output events.
 pub struct ToggleButtonWidget {
-    inner: Rc<RenderComponent<ToggleButtonRender>>,
+    button: gtk::ToggleButton,
+    icon: IconWidget,
     props: Rc<RefCell<ToggleButtonProps>>,
 }
 
 impl ToggleButtonWidget {
     /// Create a new toggle button widget.
     pub fn new(props: ToggleButtonProps) -> Self {
-        let inner = Rc::new(RenderComponent::<ToggleButtonRender>::build(&props));
+        let button = gtk::ToggleButton::new();
+        button.set_active(props.active);
+        button.set_css_classes(&["toggle-button"]);
+
+        let icon = IconWidget::with_fallback(&[Icon::Themed(props.icon.clone())], 24, true);
+        button.set_child(Some(icon.widget()));
+
         Self {
-            inner,
+            button,
+            icon,
             props: Rc::new(RefCell::new(props)),
         }
     }
 
     /// Set the active state.
     pub fn set_active(&self, active: bool) {
-        let mut props = self.props.borrow_mut();
-        props.active = active;
-        self.inner.update(&*props);
+        self.props.borrow_mut().active = active;
+        self.button.set_active(active);
     }
 
     /// Set the icon.
     pub fn set_icon(&self, icon: &str) {
-        let mut props = self.props.borrow_mut();
-        props.icon = icon.to_string();
-        self.inner.update(&*props);
+        self.props.borrow_mut().icon = icon.to_string();
+        self.icon
+            .update_icon(&[Icon::Themed(icon.to_string())]);
     }
 
     /// Get a reference to the root widget.
     pub fn widget(&self) -> gtk::Widget {
-        self.inner.widget()
+        self.button.clone().upcast()
     }
 }
 
-impl crate::widget_base::WidgetBase for ToggleButtonWidget {
+impl WidgetBase for ToggleButtonWidget {
     fn widget(&self) -> gtk::Widget {
-        self.widget()
+        ToggleButtonWidget::widget(self)
     }
 }
 

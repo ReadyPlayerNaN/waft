@@ -13,6 +13,9 @@ pub enum WpctlDeviceKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WpctlDevice {
     pub id: String,
+    /// Raw node name from `wpctl status --name` (the native backend's id
+    /// space); unlike `name` it survives enrichment.
+    pub node_name: String,
     pub name: String,
     pub volume: f64,
     pub muted: bool,
@@ -173,6 +176,7 @@ fn parse_device_line(line: &str, kind: WpctlDeviceKind) -> Option<WpctlDevice> {
 
     Some(WpctlDevice {
         id,
+        node_name: raw_name.clone(),
         name: raw_name,
         volume,
         muted,
@@ -218,6 +222,39 @@ fn extract_quoted(text: &str, needle: &str) -> Option<String> {
     })
 }
 
+/// Spawn a PipeWire change monitor (`pw-dump --monitor`), sending one event
+/// per observed change. Events are triggers only: authoritative state always
+/// comes from a fresh `wpctl status` snapshot taken by the caller, so the
+/// monitor output is never parsed.
+///
+/// Returns `Err` when `pw-dump` is unavailable; the caller should keep the
+/// one-shot snapshot behavior in that case.
+pub fn subscribe_changes() -> Result<tokio::sync::mpsc::Receiver<()>> {
+    let mut child = std::process::Command::new("pw-dump")
+        .args(["--monitor", "--no-colors"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("Failed to spawn pw-dump --monitor")?;
+
+    let stdout = child.stdout.take().ok_or_else(|| anyhow!("No stdout"))?;
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let reader = std::io::BufReader::new(stdout);
+        for line in reader.lines() {
+            if line.is_err() || tx.blocking_send(()).is_err() {
+                break;
+            }
+        }
+        let _ = child.kill();
+    });
+
+    Ok(rx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +284,29 @@ mod tests {
         assert!(device.default);
         assert!(device.muted);
         assert!((device.volume - 1.0).abs() < 0.001);
+    }
+
+    // Live integration check: runs only where PipeWire tools exist (developer
+    // machines); CI containers skip it. pw-dump --monitor emits the initial
+    // dump immediately, so no state change is needed to observe an event.
+    #[tokio::test]
+    async fn subscribe_changes_delivers_events_when_pipewire_tools_present() {
+        let available = std::process::Command::new("pw-dump")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !available {
+            eprintln!("pw-dump unavailable; skipping live monitor test");
+            return;
+        }
+
+        let mut rx = subscribe_changes().expect("monitor spawns");
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .expect("event deadline");
+        assert!(event.is_some(), "monitor stream closed unexpectedly");
     }
 }

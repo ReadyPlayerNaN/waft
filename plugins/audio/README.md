@@ -4,7 +4,35 @@ Volume control with device selection for PulseAudio and PipeWire systems.
 
 ## Purpose
 
-Exposes audio output (sink) and input (source) devices as entities, allowing the overlay to display volume sliders and device selectors. Monitors PulseAudio/PipeWire events via `pactl subscribe` and pushes updates when audio state changes.
+Exposes audio output (sink) and input (source) devices as entities, allowing the overlay to display volume sliders and device selectors. Monitors audio state changes and pushes updates when state changes.
+
+## Backends
+
+Selection order (stage 6 of the audio-native-backend plan): **native -> pactl -> wpctl**.
+
+1. **native** (default) - used whenever the PipeWire socket is reachable, which is the
+   case on every PipeWire desktop. Speaks PipeWire natively via `pipewire-rs` (see the
+   backend description below). All CLI parsers remain available (owner decision D1);
+   parsing debt exists only where no native API exists.
+2. **pactl** - selected when the PipeWire socket is unreachable (PulseAudio-only
+   systems) or the native backend fails to start. Full card and virtual-device support.
+3. **wpctl** - last resort when `pactl` is unavailable or produces no devices (minimal
+   PipeWire setup without a working PulseAudio compat layer).
+
+`WAFT_AUDIO_BACKEND=native|pactl|wpctl` overrides the order explicitly: `pactl`/`wpctl`
+skip the native backend, `native` forces the attempt (with a warning and CLI fallback on
+failure).
+
+- **native backend**: `pipewire-rs` with a dedicated PipeWire mainloop thread;
+  registry/param/metadata events push state (no polling, no CLI parsing). Volumes use
+  the same cubic scale as wpctl; device labels/types come from card routes (stage 4
+  enrichment: HDMI monitors show their EDID product name, jack vs hdmi vs pci
+  connections); actions write node Props, WirePlumber default metadata, and device
+  params natively; virtual devices are null-sink nodes on the daemon's own connection.
+  Parity with the CLI backends is enforced by the backend A/B harness
+  (`backend_ab`, live test `live_backend_ab_and_action_parity`).
+- **pactl backend**: real-time events via `pactl subscribe`; state from `pactl list`.
+- **wpctl backend**: state from `wpctl status` snapshots; live changes detected via a `pw-dump --monitor` trigger stream (PipeWire-native, no polling). Each change triggers one fresh snapshot. Requires `pw-dump` from the PipeWire tools; without it the plugin warns and keeps one-shot startup state.
 
 ## Entity Types
 
@@ -62,7 +90,9 @@ Uses the `pactl` command-line tool to interact with PulseAudio or PipeWire-Pulse
 
 ## Dependencies
 
-- **pactl** -- PulseAudio command-line tool (also works with PipeWire-Pulse)
+- **pactl** -- PulseAudio command-line tool (also works with PipeWire-Pulse); preferred backend
+- **wpctl** -- WirePlumber CLI; fallback backend for PipeWire-only setups
+- **pw-dump** -- PipeWire tools; change monitoring for the wpctl backend
 
 ## Configuration
 
@@ -93,3 +123,29 @@ On startup, the plugin reads the TOML config and reconciles with currently loade
 Sink names are auto-generated from user labels: lowercase, non-alphanumeric replaced with `_`, consecutive underscores collapsed, prefixed with `waft_`. Uniqueness is ensured by appending `_2`, `_3`, etc.
 
 **PipeWire note:** PipeWire ignores `~/.config/pulse/default.pa`. On PipeWire systems, the TOML config plus waft startup reconciliation handles virtual device restoration.
+
+### Backends
+
+The plugin selects a backend at startup:
+
+1. **native** (opt-in) -- set `WAFT_AUDIO_BACKEND=native` to use the PipeWire-native
+   backend (`pipewire-rs`, dedicated mainloop thread, push-driven state). Stages 1-2 of
+   the audio-native-backend plan (`docs/plans/audio-native-backend-plan.md`): device
+   list, volumes (cubic scale, identical to wpctl), mute, defaults, and live change
+   events (registry/param/metadata pushes, coalesced) are mirrored from PipeWire;
+   device actions (set-volume, toggle-mute, set-default) write node Props and the
+   WirePlumber default metadata natively; card routes (ports) and profiles are
+   mirrored from device params, so labels/type/connection match the pactl path
+   (HDMI monitors get their EDID product name) and `set-profile`/
+   `set-sink-port`/`set-source-port` write device params natively. Virtual
+   devices are created/destroyed as null-sink nodes on the daemon's PipeWire
+   connection (persisted in the same config; recreated at startup if missing)
+   and their monitor sources are synthesized to match the pactl path's input
+   view.
+2. **pactl** -- full feature set (cards, ports, virtual devices) via the PulseAudio
+   compat layer (`pipewire-pulse` on PipeWire systems).
+3. **wpctl** -- fallback when `pactl` is unusable but PipeWire tools are present.
+
+On PulseAudio-only systems the native backend cannot connect (no PipeWire socket) and the
+plugin automatically uses `pactl`. Requires `libpipewire` at runtime (present wherever
+PipeWire is installed) and `libpipewire-0.3` dev headers at build time.

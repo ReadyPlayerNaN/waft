@@ -222,6 +222,7 @@ impl Plugin for CaffeinePlugin {
 
 fn main() -> Result<()> {
     PluginRunner::new("caffeine", &[entity::session::SLEEP_INHIBITOR_ENTITY_TYPE])
+        .exclusive(&["toggle"])
         .i18n(i18n(), "plugin-name", "plugin-description")
         .run(|_notifier| async { CaffeinePlugin::new().await })
 }

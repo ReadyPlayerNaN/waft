@@ -1,6 +1,8 @@
+use waft_core::Callback;
 use waft_ui_gtk::bluetooth::resolve_device_type_icon;
 use waft_ui_gtk::icons::Icon;
-use waft_ui_gtk::vdom::{RenderCallback, RenderComponent, RenderFn, VNode};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use super::menu_button::{FeatureToggleMenuButton, FeatureToggleMenuButtonProps};
 
@@ -19,41 +21,57 @@ pub enum BluetoothDeviceRowOutput {
     ToggleConnect,
 }
 
-pub(crate) struct BluetoothDeviceRowRender;
-
-impl RenderFn for BluetoothDeviceRowRender {
-    type Props = BluetoothDeviceRowProps;
-    type Output = BluetoothDeviceRowOutput;
-
-    fn render(props: &Self::Props, emit: &RenderCallback<Self::Output>) -> VNode {
-        let emit_clone = emit.clone();
-
-        let device_icon = resolve_device_type_icon(&props.device_type);
-        let secondary_icon = props
-            .power
-            .map(|pwr| vec![Icon::parse(resolve_battery_icon_name(pwr))])
-            .unwrap_or_default();
-
-        VNode::with_output::<FeatureToggleMenuButton>(
-            FeatureToggleMenuButtonProps {
-                disabled: false,
-                name: props.name.clone(),
-                working: props.transitioning,
-                primary_icon: vec![Icon::parse(device_icon)],
-                secondary_icon,
-                visible: true,
-                switch_active: Some(props.connected || props.transitioning),
-            },
-            move |_click| {
-                if let Some(ref cb) = *emit_clone.borrow() {
-                    cb(BluetoothDeviceRowOutput::ToggleConnect);
-                }
-            },
-        )
+fn menu_button_props(props: &BluetoothDeviceRowProps) -> FeatureToggleMenuButtonProps {
+    let device_icon = resolve_device_type_icon(&props.device_type);
+    let secondary_icon = props
+        .power
+        .map(|pwr| vec![Icon::parse(resolve_battery_icon_name(pwr))])
+        .unwrap_or_default();
+    FeatureToggleMenuButtonProps {
+        disabled: false,
+        name: props.name.clone(),
+        working: props.transitioning,
+        primary_icon: vec![Icon::parse(device_icon)],
+        secondary_icon,
+        visible: true,
+        switch_active: Some(props.connected || props.transitioning),
     }
 }
 
-pub type BluetoothDeviceRow = RenderComponent<BluetoothDeviceRowRender>;
+/// Bluetooth device row for the feature toggle menu. Dumb widget wrapping
+/// [`FeatureToggleMenuButton`], forwarding clicks as [`BluetoothDeviceRowOutput`].
+pub struct BluetoothDeviceRow {
+    button: FeatureToggleMenuButton,
+    output: Callback<BluetoothDeviceRowOutput>,
+}
+
+impl BluetoothDeviceRow {
+    pub fn build(props: &BluetoothDeviceRowProps) -> Self {
+        let button = FeatureToggleMenuButton::build(&menu_button_props(props));
+        let output: Callback<BluetoothDeviceRowOutput> = Rc::new(RefCell::new(None));
+        button.connect_output({
+            let output = Rc::clone(&output);
+            move |_click| {
+                if let Some(ref cb) = *output.borrow() {
+                    cb(BluetoothDeviceRowOutput::ToggleConnect);
+                }
+            }
+        });
+        Self { button, output }
+    }
+
+    pub fn update(&self, props: &BluetoothDeviceRowProps) {
+        self.button.update(&menu_button_props(props));
+    }
+
+    pub fn widget(&self) -> gtk::Widget {
+        self.button.widget()
+    }
+
+    pub fn connect_output<F: Fn(BluetoothDeviceRowOutput) + 'static>(&self, callback: F) {
+        *self.output.borrow_mut() = Some(Box::new(callback));
+    }
+}
 
 fn resolve_battery_icon_name(pct: u8) -> &'static str {
     match pct {

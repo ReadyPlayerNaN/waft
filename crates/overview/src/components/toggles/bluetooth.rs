@@ -23,7 +23,6 @@ use waft_ui_gtk::widgets::feature_toggle::{
 use crate::components::toggles::settings_app_tracker::SettingsAppTracker;
 use crate::i18n;
 use crate::layout::types::WidgetFeatureToggle;
-use waft_ui_gtk::vdom::Component;
 
 use crate::ui::feature_toggles::bluetooth_device::{
     BluetoothDeviceRow, BluetoothDeviceRowOutput, BluetoothDeviceRowProps,

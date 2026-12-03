@@ -1,9 +1,10 @@
-//! Expanded details content for an agenda event card (RenderFn).
+//! Expanded details content for an agenda event card.
+
+use gtk::prelude::*;
 
 use waft_protocol::entity::calendar::AttendeeStatus;
 
-use waft_ui_gtk::icons::Icon;
-use waft_ui_gtk::vdom::{RenderCallback, RenderComponent, RenderFn, VBox, VIcon, VLabel, VNode};
+use waft_ui_gtk::icons::{Icon, IconWidget};
 
 use super::attendee_list::{AttendeeListComponent, AttendeeListProps};
 use super::format::strip_html_tags;
@@ -16,38 +17,50 @@ pub struct AgendaDetailsProps {
     pub description: Option<String>,
 }
 
-pub(crate) struct AgendaDetailsRender;
+fn section_row(icon_name: &str, text: &str) -> gtk::Box {
+    let icon = IconWidget::with_fallback(&[Icon::parse(icon_name)], 16, true);
+    icon.widget().set_hexpand(false);
 
-impl RenderFn for AgendaDetailsRender {
-    type Props = AgendaDetailsProps;
-    type Output = ();
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.add_css_class("dim-label");
+    label.set_hexpand(false);
 
-    fn render(props: &Self::Props, _emit: &RenderCallback<()>) -> VNode {
-        let mut root = VBox::vertical(4).css_class("agenda-event-details");
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.set_hexpand(false);
+    row.set_vexpand(false);
+    row.append(icon.widget());
+    row.append(&label);
+    row
+}
+
+/// Static dumb widget: built once from props, no updates, no output events.
+pub struct AgendaDetailsComponent {
+    root: gtk::Box,
+}
+
+impl AgendaDetailsComponent {
+    pub fn build(props: &AgendaDetailsProps) -> Self {
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        root.add_css_class("agenda-event-details");
+        root.set_hexpand(false);
+        root.set_vexpand(false);
 
         // Location row
         if let Some(ref location) = props.location {
-            root = root.child(VNode::vbox(
-                VBox::horizontal(8)
-                    .child(VNode::icon(VIcon::new(
-                        vec![Icon::parse("mark-location-symbolic")],
-                        16,
-                    )))
-                    .child(VNode::label(
-                        VLabel::new(location)
-                            .xalign(0.0)
-                            .wrap(true)
-                            .wrap_mode(gtk::pango::WrapMode::WordChar)
-                            .css_class("dim-label"),
-                    )),
-            ));
+            root.append(&section_row("mark-location-symbolic", location));
         }
 
         // Attendees section
         if !props.attendees.is_empty() {
-            root = root.child(VNode::new::<AttendeeListComponent>(AttendeeListProps {
-                attendees: props.attendees.clone(),
-            }));
+            root.append(
+                &AttendeeListComponent::build(&AttendeeListProps {
+                    attendees: props.attendees.clone(),
+                })
+                .widget(),
+            );
         }
 
         // Description - strip HTML if present
@@ -71,24 +84,13 @@ impl RenderFn for AgendaDetailsRender {
                 display_text
             };
 
-            root = root.child(VNode::vbox(
-                VBox::horizontal(8)
-                    .child(VNode::icon(VIcon::new(
-                        vec![Icon::parse("text-x-generic-symbolic")],
-                        16,
-                    )))
-                    .child(VNode::label(
-                        VLabel::new(&truncated)
-                            .xalign(0.0)
-                            .wrap(true)
-                            .wrap_mode(gtk::pango::WrapMode::WordChar)
-                            .css_class("dim-label"),
-                    )),
-            ));
+            root.append(&section_row("text-x-generic-symbolic", &truncated));
         }
 
-        VNode::vbox(root)
+        Self { root }
+    }
+
+    pub fn widget(&self) -> gtk::Widget {
+        self.root.clone().upcast()
     }
 }
-
-pub type AgendaDetailsComponent = RenderComponent<AgendaDetailsRender>;

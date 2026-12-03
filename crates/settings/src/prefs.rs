@@ -48,7 +48,9 @@ impl SettingsPrefs {
 
     /// Save preferences to disk.
     ///
-    /// Creates the parent directory if needed.
+    /// Creates the parent directory if needed. Writes to a temporary file
+    /// and renames it over the target, so an interrupted save cannot leave a
+    /// truncated prefs file.
     pub fn save(&self) -> Result<(), String> {
         let path = prefs_path();
 
@@ -60,7 +62,7 @@ impl SettingsPrefs {
         let content =
             toml::to_string_pretty(self).map_err(|e| format!("Failed to serialize prefs: {e}"))?;
 
-        std::fs::write(&path, content)
+        crate::atomic_file::write(&path, &content)
             .map_err(|e| format!("Failed to write settings-app.toml: {e}"))
     }
 }

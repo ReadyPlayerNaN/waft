@@ -31,10 +31,14 @@ fn i18n() -> &'static waft_i18n::I18n {
 use crate::bluez_discovery::discover_bluez_paired_devices;
 use crate::bluez_signal_monitor::monitor_bluez_signals;
 use crate::dbus_property::{DEVICE_TYPE_ETHERNET, DEVICE_TYPE_WIFI};
-use crate::ethernet::{activate_ethernet_connection, deactivate_ethernet_connection};
+use crate::ethernet::{
+    activate_ethernet_connection, deactivate_ethernet_connection,
+};
 use crate::ip_config::{fetch_public_ip, get_device_ip4_config};
 use crate::nmrs_adapter;
-use crate::signal_monitor::{monitor_nm_signals, refresh_wifi_active_access_point};
+use crate::signal_monitor::{
+    monitor_nm_signals, refresh_wifi_active_access_point,
+};
 use crate::state::{
     CachedIpConfig, EthernetAdapterState, NmState, TetheringConnectionState, VpnState,
     WiFiAdapterState,
@@ -184,9 +188,12 @@ impl NetworkManagerPlugin {
                     // Read active connection UUID for connected adapters
                     if adapter.is_connected() {
                         adapter.active_connection_uuid =
-                            crate::ethernet::get_active_connection_uuid(&conn, &adapter.path)
-                                .await
-                                .unwrap_or(None);
+                            crate::ethernet::get_active_connection_uuid(
+                                &conn,
+                                &adapter.path,
+                            )
+                            .await
+                            .unwrap_or(None);
                     }
                     adapter.profiles = profiles.clone();
                 }
@@ -216,9 +223,9 @@ impl NetworkManagerPlugin {
                                 "[nm] Initial VPN active-state read failed (attempt {}): {error}",
                                 attempt + 1
                             );
-                            tokio::time::sleep(std::time::Duration::from_millis(u64::from(
-                                200 * (attempt + 1),
-                            )))
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                u64::from(200 * (attempt + 1)),
+                            ))
                             .await;
                         }
                         Err(error) => {
@@ -240,14 +247,16 @@ impl NetworkManagerPlugin {
                         profile.name, profile.path, vpn_state
                     );
 
-                    state.vpn_connections.push(crate::state::VpnConnectionInfo {
-                        path: profile.path,
-                        uuid: profile.uuid,
-                        name: profile.name,
-                        conn_type: profile.conn_type,
-                        state: vpn_state,
-                        active_path: None,
-                    });
+                    state.vpn_connections.push(
+                        crate::state::VpnConnectionInfo {
+                            path: profile.path,
+                            uuid: profile.uuid,
+                            name: profile.name,
+                            conn_type: profile.conn_type,
+                            state: vpn_state,
+                            active_path: None,
+                        },
+                    );
                 }
             }
             Err(e) => {
@@ -1772,6 +1781,7 @@ pub fn run() -> Result<()> {
             TETHERING_CONNECTION_ENTITY_TYPE,
         ],
     )
+    .exclusive(&["connect", "disconnect", "activate", "deactivate"])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<()>(4);

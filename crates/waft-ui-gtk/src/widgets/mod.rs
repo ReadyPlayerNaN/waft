@@ -13,6 +13,7 @@ pub mod notification_card;
 pub mod notification_markup;
 pub mod ordered_list;
 pub mod ordered_list_row;
+pub mod progress_bar;
 pub mod search_bar;
 pub mod search_pane;
 pub mod search_result_list;

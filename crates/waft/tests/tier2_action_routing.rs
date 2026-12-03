@@ -226,7 +226,14 @@ async fn action_error_routed_to_app() {
 #[tokio::test]
 #[serial]
 async fn repeated_connect_actions_are_not_fanned_out() {
-    let daemon = TestDaemon::start().await;
+    // Admission control is manifest-driven: the fixture plugin declares
+    // "connect" exclusive in its manifest, so rapid duplicates for the same
+    // entity are rejected by the daemon instead of fanned out.
+    let daemon = TestDaemon::start_with_plugin_manifest(
+        "test-plugin",
+        r#"{"entity_types":["test-entity"],"exclusive_actions":["connect"]}"#,
+    )
+    .await;
 
     let mut plugin = TestPlugin::connect(&daemon.socket_path).await;
     let urn = Urn::new("test-plugin", "test-entity", "vpn-1");
@@ -254,11 +261,17 @@ async fn repeated_connect_actions_are_not_fanned_out() {
         .await;
     }
 
-    let first = plugin
-        .recv_timeout(TIMEOUT)
-        .await
-        .expect("first connect action should reach the plugin");
-    assert!(matches!(first, PluginCommand::TriggerAction { .. }));
+    // Drain control messages (e.g. SubscriberCountChanged) until the first
+    // connect action arrives.
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(remaining > Duration::ZERO, "no connect action reached the plugin");
+        let message = plugin.recv_timeout(remaining).await.expect("plugin message");
+        if matches!(message, PluginCommand::TriggerAction { .. }) {
+            break;
+        }
+    }
 
     assert!(
         plugin
