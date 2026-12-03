@@ -17,9 +17,18 @@ The feature toggles do give feedback in case of failure
 
 # Live regression triage
 
-- waft-overview missing wallpaper toggle despite wallpaper-manager support being wired in.
-- waft-overview missing audio sliders/controls on PipeWire-only setups where `pactl` is unusable.
-- VPN toggle state can still render active WireGuard connections as disabled.
+Each regression is tracked in its own doc with facts, hypotheses, diagnostics, and fix direction:
+
+- Wallpaper toggle missing in overview — **RESOLVED** (fixed in a59e335; entry was stale):
+  [docs/todo/live-regression-wallpaper-toggle.md](docs/todo/live-regression-wallpaper-toggle.md)
+- Audio sliders on PipeWire-only setups — **VISIBILITY RESOLVED** (a59e335); wpctl live-update
+  gap and silent-empty pactl path remain:
+  [docs/todo/live-regression-audio-pipewire.md](docs/todo/live-regression-audio-pipewire.md)
+- VPN toggle for active WireGuard — **RESOLVED, LIVE-VERIFIED 2026-12-03**: connect and
+  disconnect transitions tracked correctly on the shipped plugin (kiwi up → Connected,
+  down → Disconnected in ~1 s); 2026-12-03 hardening for residual edge cases in this
+  worktree:
+  [docs/todo/live-regression-vpn-wireguard-toggle.md](docs/todo/live-regression-vpn-wireguard-toggle.md)
 
 ---
 
