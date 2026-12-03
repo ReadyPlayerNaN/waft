@@ -175,13 +175,29 @@ Verified: workspace tests green, clippy `-D warnings` clean, and a new broadway 
 via `set_title`), slider at 65% with collapsed expand chevron, toggle button, and both
 chevron rotations.
 
-### Stage 4 — waft-ui-gtk composed widgets + rows
+### Stage 4 — waft-ui-gtk composed widgets + rows — DONE
 
-`countdown_bar` (uses `VProgressBar`), `status_cycle_button`, `feature_toggle`,
-`search_result_list`, `search_pane`, `audio/device_row`, `audio/slider_menu`,
-`bluetooth/device_row`, `backup/method_row`. Move `VProgressBar` semantics into a new
-`widgets/progress_bar.rs` dumb widget. After this stage, `waft-ui-gtk` itself no longer
-imports `vdom/` except for the trait.
+All converted to dumb widgets with stored GTK refs and inherent methods:
+`countdown_bar` (timer logic unchanged; visual is the new `widgets/progress_bar.rs` —
+`VProgressBar` semantics rescued out of `vdom/`), `status_cycle_button`, `feature_toggle`,
+`search_result_list` (positional rows updated in place, tail add/remove — the vdom keys
+were `item-{index}`), `search_pane` (already gtk-composed; vdom import dropped),
+`audio/device_row`, `audio/slider_menu` (URN-keyed device rows: in-place update, remove
+absent, order follows props via `insert_child_after`), `bluetooth/device_row`,
+`backup/method_row`. The `Component` shims on `menu_chevron`, `app_result_row`, and
+`slider` are deleted — their last vdom consumers converted here. `waft-ui-gtk` now has
+ZERO vdom code references outside `vdom/` itself; the module stays only for overview's
+stage 5/6 consumers.
+
+Regression repaired from stage 3: `app_result_row`'s shim had made `update()` a no-op,
+but the reconciler previously updated row content when search results changed; it now has
+a real `update()` (badge/icon/name/subtitle refs, subtitle visibility instead of alternate
+tree shapes — visually identical).
+
+Verified: workspace tests green, clippy `-D warnings` clean, broadway capture
+(`stage4_widgets.png`) shows feature toggle (active + details + collapsed chevron), audio
+slider menu at 42% with collapsed device list, search list with row 1 selected, cycle
+button, bluetooth/backup/audio rows, countdown bar.
 
 ### Stage 5 — overview leaf rows
 
