@@ -120,7 +120,13 @@ spinner, icons). Callback fields use the canonical `waft_core::Callback<T>` type
 
 **Result:** implemented. All three files build once and diff in place; consumers
 (`menu.rs`, `bluetooth.rs`, `wired.rs`, `wifi.rs`, `settings_app_tracker.rs`) untouched;
-workspace tests green, clippy clean.
+workspace tests green, clippy clean. **Stage 2 superseded the retained adapter:** the
+`impl Component` blocks are gone; the widgets now expose inherent
+`build`/`update`/`widget`/`connect_output` methods (same signatures), and the four
+consumer files dropped their `use waft_ui_gtk::vdom::Component;`. `menu_info_row` lost its
+unused `update`/stored labels (consumers only ever build info rows; documented here as a
+small deliberate API shrink). Broadway screenshot after conversion is byte-identical to
+the Stage 1 baseline (same PNG size, same layout).
 
 **Visual verification (broadway):** the pilot was rendered headlessly and screenshotted
 (`target/visual-smoke/feature_toggle_menu_rows.png`, viewed and checked): Bluetooth row
@@ -140,10 +146,14 @@ only before the surface's first frame callback, so the harness snapshots after n
 main-context iterations; animated frames are best-effort. Reuse this harness pattern for
 every subsequent stage's smoke check.
 
-### Stage 2 — Finish the feature-toggle menu
+### Stage 2 — Finish the feature-toggle menu — DONE
 
-`bluetooth_device.rs` moves off `VNode::with_output`; the manual `Component` impl on
-`FeatureToggleMenuButton` is removed (nothing needs it anymore); check `menu.rs` wiring.
+`bluetooth_device.rs` converted from `RenderFn`/`VNode::with_output` to a dumb widget
+wrapping `FeatureToggleMenuButton` (props mapping + output remap `Click` →
+`ToggleConnect`, same `BluetoothDeviceRow*` public names). The manual `Component` impl on
+`FeatureToggleMenuButton` was removed; `menu.rs` needed no changes (already vdom-free).
+After this stage the entire `ui/feature_toggles/` directory is vdom-free; overview's
+remaining vdom consumers are the Stage 5/6 files (13 files).
 
 ### Stage 3 — waft-ui-gtk leaf widgets
 
