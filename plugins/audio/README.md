@@ -107,10 +107,11 @@ Sink names are auto-generated from user labels: lowercase, non-alphanumeric repl
 The plugin selects a backend at startup:
 
 1. **native** (opt-in) -- set `WAFT_AUDIO_BACKEND=native` to use the PipeWire-native
-   backend (`pipewire-rs`, dedicated mainloop thread, push-driven state). Stage 1 of the
-   audio-native-backend plan (`docs/plans/audio-native-backend-plan.md`): device list,
-   volumes (cubic scale, identical to wpctl), mute, and defaults are mirrored from the
-   PipeWire registry; device actions and change notifications arrive in later stages.
+   backend (`pipewire-rs`, dedicated mainloop thread, push-driven state). Stages 1-2 of
+   the audio-native-backend plan (`docs/plans/audio-native-backend-plan.md`): device
+   list, volumes (cubic scale, identical to wpctl), mute, defaults, and live change
+   events (registry/param/metadata pushes, coalesced) are mirrored from PipeWire;
+   device actions arrive in a later stage.
 2. **pactl** -- full feature set (cards, ports, virtual devices) via the PulseAudio
    compat layer (`pipewire-pulse` on PipeWire systems).
 3. **wpctl** -- fallback when `pactl` is unusable but PipeWire tools are present.

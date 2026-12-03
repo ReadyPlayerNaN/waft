@@ -203,6 +203,7 @@ pub struct NativeBackend {
     shared: Arc<Mutex<NativeSnapshot>>,
     ready: Arc<Mutex<bool>>,
     failed: Arc<Mutex<bool>>,
+    change_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<()>>>>,
     quit_tx: pw::channel::Sender<()>,
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -217,16 +218,19 @@ impl NativeBackend {
         let shared = Arc::new(Mutex::new(NativeSnapshot::default()));
         let ready = Arc::new(Mutex::new(false));
         let failed = Arc::new(Mutex::new(false));
+        let change_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<()>>>> =
+            Arc::new(Mutex::new(None));
         let (quit_tx, quit_rx) = pw::channel::channel::<()>();
 
         let shared_t = Arc::clone(&shared);
         let ready_t = Arc::clone(&ready);
         let failed_main = Arc::clone(&failed);
+        let change_t = Arc::clone(&change_tx);
         let failed_err = Arc::clone(&failed);
         let join = std::thread::Builder::new()
             .name("waft-audio-pipewire".to_string())
             .spawn(move || {
-                if let Err(e) = run_mainloop(&shared_t, &ready_t, &failed_main, quit_rx) {
+                if let Err(e) = run_mainloop(&shared_t, &ready_t, &failed_main, &change_t, quit_rx) {
                     log::error!("[audio-native] mainloop thread failed: {e:#}");
                     // The thread failed outside the connect error path;
                     // mark it so the selector falls back.
@@ -241,6 +245,7 @@ impl NativeBackend {
             shared,
             ready,
             failed,
+            change_tx,
             quit_tx,
             join: Some(join),
         })
@@ -255,6 +260,25 @@ impl NativeBackend {
     /// True when the backend thread failed (backend unusable; fall back).
     pub fn is_failed(&self) -> bool {
         self.failed.lock().map(|failed| *failed).unwrap_or(false)
+    }
+
+    /// Subscribe to change notifications. One event per change burst; the
+    /// snapshot mirror is already updated before the event is sent, so the
+    /// consumer only needs to re-read `snapshot()` (or re-publish entities)
+    /// and notify. Only the latest subscription receives events.
+    pub fn subscribe_changes(
+        &self,
+    ) -> anyhow::Result<tokio::sync::mpsc::Receiver<()>> {
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let mut slot = self
+            .change_tx
+            .lock()
+            .map_err(|poisoned| anyhow!("change sender state poisoned: {poisoned}"))?;
+        if slot.is_some() {
+            log::warn!("[audio-native] replacing an existing change subscription");
+        }
+        *slot = Some(tx);
+        Ok(rx)
     }
 
     /// Read the mirrored snapshot. Empty until [`Self::is_ready`].
@@ -281,11 +305,13 @@ impl Drop for NativeBackend {
     }
 }
 
-/// Rebuild the shared snapshot from the thread-local node map.
+/// Rebuild the shared snapshot from the thread-local node map and emit a
+/// coalesced change event.
 fn publish(
     shared: &Mutex<NativeSnapshot>,
     nodes: &HashMap<u32, NodeState>,
     defaults: &Defaults,
+    change_tx: &Mutex<Option<tokio::sync::mpsc::Sender<()>>>,
 ) {
     let mut sinks: Vec<AudioDevice> = nodes
         .values()
@@ -312,18 +338,37 @@ fn publish(
             log::error!("[audio-native] snapshot state poisoned: {poisoned}");
         }
     }
+    emit_change(change_tx);
 }
 
-/// Update identity fields from node props; false when the node is not an
-/// audio sink/source.
+/// Send one change event; drops it when the consumer has not caught up yet
+/// (the snapshot mirror is already current, so a dropped event only means
+/// the consumer observes the latest state on the next delivered event).
+fn emit_change(change_tx: &Mutex<Option<tokio::sync::mpsc::Sender<()>>>) {
+    let Ok(slot) = change_tx.lock() else {
+        return;
+    };
+    let Some(tx) = slot.as_ref() else {
+        return;
+    };
+    if let Err(e) = tx.try_send(()) {
+        match e {
+            tokio::sync::mpsc::error::TrySendError::Full(()) => {}
+            tokio::sync::mpsc::error::TrySendError::Closed(()) => {
+                log::warn!("[audio-native] change channel closed; consumer gone");
+            }
+        }
+    }
+}
+
+/// Update identity fields from node props. `is_output` comes from a
+/// present `media.class`; the caller decides eviction, not this function.
 fn apply_identity(
     state: &mut NodeState,
+    is_output: bool,
     props: &pw::spa::utils::dict::DictRef,
     global_id: u32,
-) -> bool {
-    let Some(is_output) = classify_media_class(props.get("media.class")) else {
-        return false;
-    };
+) {
     let name = props
         .get("node.name")
         .map(str::to_string)
@@ -359,7 +404,6 @@ fn apply_identity(
     state.device.name = label;
     state.device.device_type = device_type;
     state.device.connection_type = connection_type;
-    true
 }
 
 
@@ -368,12 +412,14 @@ fn run_mainloop(
     shared: &Arc<Mutex<NativeSnapshot>>,
     ready: &Arc<Mutex<bool>>,
     failed: &Arc<Mutex<bool>>,
+    change_tx: &Arc<Mutex<Option<tokio::sync::mpsc::Sender<()>>>>,
     quit_rx: pw::channel::Receiver<()>,
 ) -> anyhow::Result<()> {
     // Owned handles: the event closures require 'static captures.
     let shared = Arc::clone(shared);
     let ready = Arc::clone(ready);
     let failed = Arc::clone(failed);
+    let change_tx = Arc::clone(change_tx);
     let main_loop = pw::main_loop::MainLoopRc::new(None)
         .map_err(|e| anyhow!("pipewire: main loop unavailable: {e}"))?;
     let context = pw::context::ContextRc::new(&main_loop, None)
@@ -407,94 +453,103 @@ fn run_mainloop(
                 let nodes = Rc::clone(&nodes);
                 let shared = Arc::clone(&shared);
                 let defaults = Rc::clone(&defaults);
+                let change_tx = Arc::clone(&change_tx);
                 move |global| {
-                if global.type_ != ObjectType::Node {
-                    return;
-                }
-                let Ok(node) = registry_bind.bind::<Node, _>(global) else {
-                    log::warn!("[audio-native] failed to bind node {}", global.id);
-                    return;
-                };
-                let global_id = global.id;
-                let nodes_info = Rc::clone(&nodes);
-                let shared_info = Arc::clone(&shared);
-                let defaults_info = Rc::clone(&defaults);
-                let nodes_param = Rc::clone(&nodes);
-                let shared_param = Arc::clone(&shared);
-                let defaults_param = Rc::clone(&defaults);
-                let listener = node
-                    .add_listener_local()
-                    .info(move |info| {
-                        let Some(props) = info.props() else {
-                            return;
-                        };
-                        let nodes = &nodes_info;
-                        let shared = shared_info.as_ref();
-                        let defaults = &defaults_info;
-                        let mut guard = nodes.borrow_mut();
-                        let state = guard
-                            .entry(global_id)
-                            .or_insert_with(|| NodeState {
-                                name: String::new(),
-                                is_output: false,
-                                device: AudioDevice {
-                                    id: String::new(),
+                    if global.type_ != ObjectType::Node {
+                        return;
+                    }
+                    let Ok(node) = registry_bind.bind::<Node, _>(global) else {
+                        log::warn!("[audio-native] failed to bind node {}", global.id);
+                        return;
+                    };
+                    let global_id = global.id;
+                    let nodes_info = Rc::clone(&nodes);
+                    let shared_info = Arc::clone(&shared);
+                    let defaults_info = Rc::clone(&defaults);
+                    let change_info = Arc::clone(&change_tx);
+                    let nodes_param = Rc::clone(&nodes);
+                    let shared_param = Arc::clone(&shared);
+                    let defaults_param = Rc::clone(&defaults);
+                    let change_param = Arc::clone(&change_tx);
+                    let listener = node
+                        .add_listener_local()
+                        .info(move |info| {
+                            let Some(props) = info.props() else {
+                                return;
+                            };
+                            let nodes = &nodes_info;
+                            let shared = shared_info.as_ref();
+                            let defaults = &defaults_info;
+                            let change_tx = change_info.as_ref();
+                            let mut guard = nodes.borrow_mut();
+                            // Some info updates omit props entirely or carry
+                            // no media.class (partial updates after param
+                            // changes); they must never evict a known audio
+                            // node - nodes leave only via global_remove.
+                            let Some(is_output) =
+                                classify_media_class(props.get("media.class"))
+                            else {
+                                return;
+                            };
+                            let state = guard
+                                .entry(global_id)
+                                .or_insert_with(|| NodeState {
                                     name: String::new(),
-                                    device_type: String::new(),
-                                    connection_type: None,
-                                    volume: 0.0,
-                                    muted: false,
-                                },
-                            });
-                        if !apply_identity(state, props, global_id) {
-                            // Not an audio sink/source; drop partial state.
-                            guard.remove(&global_id);
+                                    is_output: false,
+                                    device: AudioDevice {
+                                        id: String::new(),
+                                        name: String::new(),
+                                        device_type: String::new(),
+                                        connection_type: None,
+                                        volume: 0.0,
+                                        muted: false,
+                                    },
+                                });
+                            apply_identity(state, is_output, props, global_id);
+                            let name = state.name.clone();
+                            state.device.id = name;
                             drop(guard);
-                            publish(shared, &nodes.borrow(), &defaults.borrow());
-                            return;
-                        }
-                        let name = state.name.clone();
-                        state.device.id = name;
-                        drop(guard);
-                        publish(shared, &nodes.borrow(), &defaults.borrow());
-                    })
-                    .param(move |_seq, id, _index, _next, param| {
-                        if id != ParamType::Props {
-                            return;
-                        }
-                        let Some(param) = param else { return };
-                        let parsed = parse_props_pod(param);
-                        let nodes = &nodes_param;
-                        let shared = shared_param.as_ref();
-                        let defaults = &defaults_param;
-                        let mut guard = nodes.borrow_mut();
-                        let Some(state) = guard.get_mut(&global_id) else {
-                            return;
-                        };
-                        if let Some(linear) = parsed.linear_volume {
-                            state.device.volume = ui_volume_from_linear(linear);
-                        }
-                        if let Some(muted) = parsed.muted {
-                            state.device.muted = muted;
-                        }
-                        drop(guard);
-                        publish(shared, &nodes.borrow(), &defaults.borrow());
-                    })
-                    .register();
-                node_listeners.borrow_mut().push(listener);
-                // Initial params, then server-pushed changes.
-                node.subscribe_params(&[ParamType::Props]);
-                node.enum_params(1, Some(ParamType::Props), 0, u32::MAX);
-                proxies.borrow_mut().insert(global.id, node);
+                            publish(shared, &nodes.borrow(), &defaults.borrow(), change_tx);
+                        })
+                        .param(move |_seq, id, _index, _next, param| {
+                            if id != ParamType::Props {
+                                return;
+                            }
+                            let Some(param) = param else { return };
+                            let parsed = parse_props_pod(param);
+                            let nodes = &nodes_param;
+                            let shared = shared_param.as_ref();
+                            let defaults = &defaults_param;
+                            let change_tx = change_param.as_ref();
+                            let mut guard = nodes.borrow_mut();
+                            let Some(state) = guard.get_mut(&global_id) else {
+                                return;
+                            };
+                            if let Some(linear) = parsed.linear_volume {
+                                state.device.volume = ui_volume_from_linear(linear);
+                            }
+                            if let Some(muted) = parsed.muted {
+                                state.device.muted = muted;
+                            }
+                            drop(guard);
+                            publish(shared, &nodes.borrow(), &defaults.borrow(), change_tx);
+                        })
+                        .register();
+                    node_listeners.borrow_mut().push(listener);
+                    // Initial params, then server-pushed changes.
+                    node.subscribe_params(&[ParamType::Props]);
+                    node.enum_params(1, Some(ParamType::Props), 0, u32::MAX);
+                    proxies.borrow_mut().insert(global.id, node);
                 }
             })
             .global_remove({
                 let nodes = Rc::clone(&nodes);
                 let shared = Arc::clone(&shared);
                 let defaults = Rc::clone(&defaults);
+                let change_tx = Arc::clone(&change_tx);
                 move |id| {
                     if nodes.borrow_mut().remove(&id).is_some() {
-                        publish(&shared, &nodes.borrow(), &defaults.borrow());
+                        publish(&shared, &nodes.borrow(), &defaults.borrow(), &change_tx);
                     }
                 }
             })
@@ -510,54 +565,58 @@ fn run_mainloop(
             .global({
                 let shared = Arc::clone(&shared);
                 let nodes = Rc::clone(&nodes);
+                let change_tx = Arc::clone(&change_tx);
                 move |global| {
-                if global.type_ != ObjectType::Metadata || metadata_seen.get() {
-                    return;
-                }
-                // Only the WirePlumber default metadata carries the
-                // default.audio.sink/source keys.
-                let Some(props) = global.props.as_ref() else {
-                    return;
-                };
-                if props.get("metadata.name") != Some("default") {
-                    return;
-                }
-                let Ok(metadata) = registry_bind.bind::<Metadata, _>(global) else {
-                    log::warn!("[audio-native] failed to bind default metadata");
-                    return;
-                };
-                metadata_seen.set(true);
-                let shared = Arc::clone(&shared);
-                let nodes = Rc::clone(&nodes);
-                let defaults = Rc::clone(&defaults);
-                let listener = metadata
-                    .add_listener_local()
-                    .property(move |_subject, key, _type, value| {
-                        let Some(key) = key else { return 0 };
-                        match key {
-                            "default.audio.sink" => {
-                                defaults.borrow_mut().sink =
-                                    value.and_then(default_value_name);
+                    if global.type_ != ObjectType::Metadata || metadata_seen.get() {
+                        return;
+                    }
+                    // Only the WirePlumber default metadata carries the
+                    // default.audio.sink/source keys.
+                    let Some(props) = global.props.as_ref() else {
+                        return;
+                    };
+                    if props.get("metadata.name") != Some("default") {
+                        return;
+                    }
+                    let Ok(metadata) = registry_bind.bind::<Metadata, _>(global) else {
+                        log::warn!("[audio-native] failed to bind default metadata");
+                        return;
+                    };
+                    metadata_seen.set(true);
+                    let shared = Arc::clone(&shared);
+                    let nodes = Rc::clone(&nodes);
+                    let defaults = Rc::clone(&defaults);
+                    let change_tx = Arc::clone(&change_tx);
+                    let listener = metadata
+                        .add_listener_local()
+                        .property(move |_subject, key, _type, value| {
+                            let Some(key) = key else { return 0 };
+                            match key {
+                                "default.audio.sink" => {
+                                    defaults.borrow_mut().sink =
+                                        value.and_then(default_value_name);
+                                }
+                                "default.audio.source" => {
+                                    defaults.borrow_mut().source =
+                                        value.and_then(default_value_name);
+                                }
+                                _ => return 0,
                             }
-                            "default.audio.source" => {
-                                defaults.borrow_mut().source =
-                                    value.and_then(default_value_name);
-                            }
-                            _ => return 0,
-                        }
-                        publish(&shared, &nodes.borrow(), &defaults.borrow());
-                        0
-                    })
-                    .register();
-                metadata_listeners.borrow_mut().push(listener);
-                metadata_proxies.borrow_mut().push(metadata);
+                            publish(&shared, &nodes.borrow(), &defaults.borrow(), &change_tx);
+                            0
+                        })
+                        .register();
+                    metadata_listeners.borrow_mut().push(listener);
+                    metadata_proxies.borrow_mut().push(metadata);
                 }
             })
             .register()
     };
 
     // Readiness: sync the core after every listener is registered; the done
-    // event for our sequence proves the initial registry dump completed.
+    // event carrying the sync's own AsyncSeq proves the initial registry
+    // dump completed. The done event echoes PipeWire's internal sequence,
+    // so compare against the raw value `sync()` returned.
     let pending_seq: Rc<Cell<i32>> = Rc::new(Cell::new(0));
     let core_listeners = {
         let ready = Arc::clone(&ready);
@@ -574,8 +633,6 @@ fn run_mainloop(
                 }
             })
             .done(move |id, seq| {
-                // The done event echoes PipeWire's internal sequence, so
-                // compare against the raw value `sync()` returned.
                 if id == 0 && seq.raw() == pending_seq.get()
                     && let Ok(mut is_ready) = ready.lock()
                 {
@@ -686,6 +743,72 @@ mod tests {
         assert!(
             !snapshot.sinks.is_empty() || !snapshot.sources.is_empty(),
             "live PipeWire session has audio devices"
+        );
+
+        // Change-event verification: bump the leftover `waft_test` sink's
+        // volume (a null sink, safe to mutate), expect a change event and a
+        // refreshed snapshot, then restore the original volume. The guard
+        // restores even when an assertion fails.
+        let Some(test_sink) = snapshot.sinks.iter().find(|d| d.id == "waft_test") else {
+            eprintln!("skipping change-event check: no waft_test sink on this session");
+            drop(backend);
+            return;
+        };
+        let original = test_sink.volume;
+        struct RestoreVolume<'a>(&'a str, f64);
+        impl Drop for RestoreVolume<'_> {
+            fn drop(&mut self) {
+                let percent = (self.1 * 100.0).round().clamp(0.0, 150.0) as u32;
+                let _ = std::process::Command::new("pactl")
+                    .args(["set-sink-volume", self.0, &format!("{percent}%")])
+                    .spawn()
+                    .expect("pactl restore spawn")
+                    .wait();
+            }
+        }
+        let _restore = RestoreVolume("waft_test", original);
+
+        let mut rx = backend
+            .subscribe_changes()
+            .expect("subscribe to change events");
+
+        let mut change = std::process::Command::new("pactl")
+            .args(["set-sink-volume", "waft_test", "30%"])
+            .spawn()
+            .expect("pactl set-sink-volume spawn");
+        let _ = change.wait();
+
+        let expected = 0.3_f64;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut received = false;
+        let mut matched = false;
+        while std::time::Instant::now() < deadline {
+            match rx.blocking_recv() {
+                Some(()) => {
+                    received = true;
+                    let volume = backend
+                        .snapshot()
+                        .sinks
+                        .iter()
+                        .find(|d| d.id == "waft_test")
+                        .map(|d| d.volume);
+                    if volume.is_some_and(|volume| (volume - expected).abs() < 0.005) {
+                        matched = true;
+                        break;
+                    }
+                    // Keep waiting: coalesced events may lag the mirror by a
+                    // few param pushes.
+                }
+                None => break,
+            }
+        }
+        assert!(received, "change event delivered after volume change");
+        let final_ids: Vec<_> = backend.snapshot().sinks.iter().map(|d| d.id.clone()).collect();
+        eprintln!("[diag] final sink ids: {final_ids:?}");
+        assert!(
+            matched,
+            "snapshot reflected the new volume; got {:?}",
+            backend.snapshot().sinks.iter().find(|d| d.id == "waft_test").map(|d| d.volume)
         );
         drop(backend);
     }

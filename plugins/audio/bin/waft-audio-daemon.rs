@@ -1134,6 +1134,27 @@ async fn monitor_events(
 /// Live updates for the wpctl backend. `pw-dump --monitor` emits a burst of
 /// lines per PipeWire change; each burst triggers one authoritative
 /// `wpctl status` re-snapshot. Events carry no state themselves.
+async fn monitor_native_events(
+    mut rx: tokio::sync::mpsc::Receiver<()>,
+    state: Arc<StdMutex<AudioState>>,
+    notifier: EntityNotifier,
+) {
+    while rx.recv().await.is_some() {
+        // Coalesce the rest of the burst. The native snapshot mirror is
+        // already current when the event fires; this only re-reads it into
+        // the plugin state, so coalescing costs nothing in freshness.
+        while rx.try_recv().is_ok() {}
+
+        if let Err(e) = reload_all(&state).await {
+            warn!("[audio] native snapshot after change failed: {e}");
+            continue;
+        }
+        notifier.notify();
+    }
+
+    warn!("[audio] native change monitor stopped");
+}
+
 async fn monitor_wpctl_events(
     mut rx: tokio::sync::mpsc::Receiver<()>,
     state: Arc<StdMutex<AudioState>>,
@@ -1180,9 +1201,22 @@ fn main() -> Result<()> {
                     Err(e) => warn!("[audio] Failed to start event subscription: {e}"),
                 },
                 AudioBackend::Native => {
-                    // Stage 2 of the audio-native-backend plan pushes change
-                    // events from the registry/metadata listeners.
-                    info!("[audio] native backend change events arrive in stage 2; state refreshes on reloads");
+                    let native = lock_or_recover(&shared_state).native.clone();
+                    match native.filter(|native| native.is_ready()) {
+                        Some(native) => match native.subscribe_changes() {
+                            Ok(rx) => {
+                                debug!("[audio] started native PipeWire change monitor");
+                                spawn_monitored("native-monitor", async move {
+                                    monitor_native_events(rx, shared_state, notifier).await;
+                                    Ok(())
+                                });
+                            }
+                            Err(e) => warn!("[audio] failed to subscribe native changes: {e}"),
+                        },
+                        None => {
+                            warn!("[audio] native backend not ready; change monitor not started");
+                        }
+                    }
                 }
                 AudioBackend::Wpctl => match wpctl::subscribe_changes() {
                     Ok(rx) => {
