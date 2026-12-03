@@ -88,8 +88,23 @@ bin keeps the existing `AudioBackend` enum shape (`Native` replaces `Pactl`/`Wpc
    metadata write). Note: this stage introduced the module's `unsafe_code`
    allow - libspa pod builders/readers are FFI; confined to this module with
    round-trip tests on both directions.
-4. **Cards**: profiles + ports (Device params).
-5. **Virtual devices**: null-sink/source/duplex create/remove + `virtual_device_config.toml`
+4. **Cards**: profiles + ports (Device params) - DONE: card devices are bound
+   and their `EnumRoute`/`Route`/`EnumProfile`/`Profile` params parsed into a
+   `DeviceState` mirror. A `refresh_derived` pass recomputes every node's
+   route-derived fields (active port, pulse-style port type via
+   `pulse_port_type`, HDMI monitor product-name labels, port args for
+   `compute_device_type`/`compute_connection_type`) before each publish -
+   the pactl-quality enrichment the plan called for; the wpctl path never
+   had it (`wpctl inspect` enrichment passes `None` port types), so the HDMI
+   sink now labels as the monitor's EDID product name and reports
+   connection `hdmi`. Card actions dispatch natively: `set-profile` writes
+   the Profile param, `set-sink-port`/`set-source-port` write the Route
+   param (index/device/devices/save, ground-truthed from pw-dump); pactl
+   stays for CLI backends. Round-trip unit tests cover the parsers and
+   write pods; live test asserts HDMI label "LS49AG95" + connection "hdmi",
+   analog jack, no-op Route write accepted (3/3 passes). Set-profile is not
+   exercised live (profile switches reroute session audio).
+5. **Virtual devices**: null-sink/source/duplex create/remove + `virtual_device_config.toml` - NEXT.
    persistence parity.
 6. **Flip**: `native` becomes the default backend when a PipeWire socket is reachable;
    wpctl/pactl remain selected when it is not (PulseAudio-only systems, native connect
