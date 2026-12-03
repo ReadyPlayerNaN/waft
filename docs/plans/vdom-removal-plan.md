@@ -199,6 +199,39 @@ Verified: workspace tests green, clippy `-D warnings` clean, broadway capture
 slider menu at 42% with collapsed device list, search list with row 1 selected, cycle
 button, bluetooth/backup/audio rows, countdown bar.
 
+### Stage 4 A/B pixel-diff verification — DONE
+
+Before proceeding further, all 19 converted widgets were verified against the original
+vdom renders by A/B pixel diffing: the identical capture harness
+(`crates/overview/src/ui/feature_toggles/ab_capture.rs`, 24 widgets/states) ran in a
+temporary worktree at the pre-conversion commit (`9c632ff`, vdom widgets) and in the
+current tree (dumb widgets), both under `gtk4-broadwayd`. Determinism rules: state via
+build props only (no post-build revealer/chevron changes), countdown never started,
+frozen-clock snapshot path. Same gtk4 0.11.3/libadwaita 0.9.1 in both trees.
+
+**Result: 0/650,520 differing pixels; old capture, new capture, and a re-run share one
+MD5 (`322b9cb6…`) — byte-identical PNG files.**
+
+The diff caught two real conversion bugs, both fixed:
+
+1. `app_result_row` never set the badge text (empty label vs "A"/"W"/">"), shifting
+   every search row left by the badge width. Fixed; plus the no-subtitle/subtitle tree
+   shapes are now replicated exactly (name directly in the row vs a text column), with
+   `update()` reparenting the name across that boundary — a wrap-label width-negotiation
+   difference inside the extra column caused a ~2px glyph shift otherwise.
+2. `menu_info_row` lost the reconciler's explicit expand flags. The reconciler sets
+   `hexpand=false`/`vexpand=false` on every box, button, and label (builder defaults);
+   explicit false blocks GTK's expansion propagation, so the value label's
+   `hexpand(true)` stopped at `value_box` and the value sat right after the label.
+   Without the flags it propagated to the row and the value jumped to the far edge.
+
+Systemic fix applied to all converted widgets: explicit `hexpand`/`vexpand` flags now
+replicate the old builder values (false unless the old render chained `.hexpand(true)`),
+so expansion semantics match in any parent context, not just the harness column.
+
+Reruns are gated: `WAFT_AB_CAPTURE=1` for capture; the old tree can be recreated with
+`git worktree add <path> 9c632ff` + copying `ab_capture.rs` (one-line `mod` registration).
+
 ### Stage 5 — overview leaf rows
 
 `agenda/attendee_row`, `agenda/attendee_list`, `agenda/agenda_details`,
