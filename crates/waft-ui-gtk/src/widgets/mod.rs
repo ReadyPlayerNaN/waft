@@ -19,3 +19,4 @@ pub mod search_result_list;
 pub mod slider;
 pub mod status_cycle_button;
 pub mod toggle_button;
+pub mod wifi_network_row;

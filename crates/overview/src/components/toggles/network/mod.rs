@@ -29,6 +29,7 @@ use crate::ui::feature_toggles::menu::FeatureToggleMenuWidget;
 use crate::ui::feature_toggles::menu_info_row::FeatureToggleMenuInfoRow;
 use crate::ui::feature_toggles::menu_settings::FeatureToggleMenuSettingsButton;
 use waft_ui_gtk::widgets::connection_row::ConnectionRow;
+use waft_ui_gtk::widgets::wifi_network_row::WifiNetworkRow;
 
 /// A tracked toggle entry for a network adapter or VPN.
 pub(super) struct ToggleEntry {
@@ -46,15 +47,16 @@ pub(super) struct ToggleEntry {
     settings_button_label: Option<String>,
 }
 
-/// A single network row in the menu -- either a plain box (WiFi/Ethernet)
-/// or a ConnectionRow widget (VPN/Tethering).
+/// A single network row in the menu.
 pub(super) enum NetworkRow {
-    /// WiFi/Ethernet rows using plain gtk::Box layout.
-    Plain {
+    /// WiFi rows using the reusable WiFi network widget.
+    WifiNetwork {
         urn_str: String,
-        root: gtk::Box,
+        row: Rc<WifiNetworkRow>,
         connected: Rc<Cell<bool>>,
     },
+    /// Ethernet rows using a plain gtk::Box layout.
+    Plain { urn_str: String, root: gtk::Box },
     /// VPN/Tethering rows using the extracted ConnectionRow widget.
     Connection {
         urn_str: String,
@@ -65,6 +67,7 @@ pub(super) enum NetworkRow {
 impl NetworkRow {
     fn urn_str(&self) -> &str {
         match self {
+            NetworkRow::WifiNetwork { urn_str, .. } => urn_str,
             NetworkRow::Plain { urn_str, .. } => urn_str,
             NetworkRow::Connection { urn_str, .. } => urn_str,
         }
@@ -72,6 +75,7 @@ impl NetworkRow {
 
     fn remove_from(&self, parent: &gtk::Box) {
         match self {
+            NetworkRow::WifiNetwork { row, .. } => parent.remove(&row.widget()),
             NetworkRow::Plain { root, .. } => parent.remove(root),
             NetworkRow::Connection { row, .. } => parent.remove(&row.widget()),
         }

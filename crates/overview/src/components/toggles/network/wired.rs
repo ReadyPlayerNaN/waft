@@ -354,7 +354,6 @@ fn update_ethernet_menus(
             network_rows.push(NetworkRow::Plain {
                 urn_str: conn_urn_str,
                 root: row_box,
-                connected: Rc::new(Cell::new(conn.active)),
             });
         }
 
