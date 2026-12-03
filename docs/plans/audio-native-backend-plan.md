@@ -2,7 +2,10 @@
 
 ## Status
 
-PROPOSED — awaiting owner decisions D1/D2, then staged execution.
+APPROVED (2026-12-03). D1 resolved: **all three backends stay** — native is preferred on
+PipeWire systems, wpctl/pactl remain for PulseAudio-only systems (where no native API
+exists) and as fallbacks. D2 resolved: libpipewire-0.3 dev headers accepted (present:
+1.6.11).
 
 ## Goal
 
@@ -66,10 +69,12 @@ bin keeps the existing `AudioBackend` enum shape (`Native` replaces `Pactl`/`Wpc
 4. **Cards**: profiles + ports (Device params).
 5. **Virtual devices**: null-sink/source/duplex create/remove + `virtual_device_config.toml`
    persistence parity.
-6. **Flip**: `native` becomes default when available; CLI backends kept for one burn-in
-   release window; entity-level A/B (below) must be clean.
-7. **Delete**: `pactl.rs`, `wpctl.rs`, their tests, the backend-selection logic, README
-   updates. (Owner sign-off per D1.)
+6. **Flip**: `native` becomes the default backend when a PipeWire socket is reachable;
+   wpctl/pactl remain selected when it is not (PulseAudio-only systems, native connect
+   failure). Entity-level A/B (below) must be clean before the flip.
+7. **Selection hardening**: backend-selection matrix documented in the plugin README
+   (native -> wpctl -> pactl); CLI parsers are NOT deleted (owner decision D1) — parsing
+   debt remains only where no native API exists.
 
 ## Verification (per stage + overall)
 
@@ -99,6 +104,7 @@ bin keeps the existing `AudioBackend` enum shape (`Native` replaces `Pactl`/`Wpc
 
 ## Owner decisions requested
 
-- **D1 — Delete the CLI backends** after stage-6 burn-in (recommended; that is the debt
-  being paid), or keep `wpctl` as a permanent fallback?
-- **D2 — Native build dep** (`libpipewire-0.3` dev headers in CI + packaging deps) acceptable?
+- ~~D1~~ RESOLVED: keep all backends. Rationale: PulseAudio-only systems have no PipeWire
+  socket, so the native backend is impossible there; pactl is the only path. The CLI
+  parsers stay as fallbacks and for PulseAudio.
+- ~~D2~~ RESOLVED: dev headers accepted (installed: 1.6.11).
