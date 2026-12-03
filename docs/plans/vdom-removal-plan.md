@@ -232,6 +232,19 @@ so expansion semantics match in any parent context, not just the harness column.
 Reruns are gated: `WAFT_AB_CAPTURE=1` for capture; the old tree can be recreated with
 `git worktree add <path> 9c632ff` + copying `ab_capture.rs` (one-line `mod` registration).
 
+**Theme validity of the result:** the captures were rendered under the user's real theme,
+not a synthetic one. The capture processes inherit the live session bus, so libadwaita's
+appearance portal answered with the session's actual `color-scheme=prefer-dark` and
+`accent-color=red`; the PNGs carry that palette (accent ≈ RGB(230,40,60) on switches/
+sliders, dark cards ≈ RGB(45,45,58)). Since style rendering is a pure function of
+(widget tree, CSS classes, theme CSS), and the trees are pixel-proven identical with
+verbatim class lists and unchanged app CSS (`main_window.rs` has no diff since `9c632ff`
+and contains no structural selectors), any theme renders both trees identically. The
+only theoretical exception — third-party themes using structural selectors — does not
+apply: libadwaita apps ignore `gtk-theme-name` (session uses Adwaita-dark + portal
+accent), and the app CSS has no such selectors. If a custom theme is ever forced via
+`GTK_THEME` on adw apps, rerun the A/B harness with the same variable to re-verify.
+
 ### Stage 5 — overview leaf rows
 
 `agenda/attendee_row`, `agenda/attendee_list`, `agenda/agenda_details`,
