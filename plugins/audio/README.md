@@ -101,3 +101,20 @@ On startup, the plugin reads the TOML config and reconciles with currently loade
 Sink names are auto-generated from user labels: lowercase, non-alphanumeric replaced with `_`, consecutive underscores collapsed, prefixed with `waft_`. Uniqueness is ensured by appending `_2`, `_3`, etc.
 
 **PipeWire note:** PipeWire ignores `~/.config/pulse/default.pa`. On PipeWire systems, the TOML config plus waft startup reconciliation handles virtual device restoration.
+
+### Backends
+
+The plugin selects a backend at startup:
+
+1. **native** (opt-in) -- set `WAFT_AUDIO_BACKEND=native` to use the PipeWire-native
+   backend (`pipewire-rs`, dedicated mainloop thread, push-driven state). Stage 1 of the
+   audio-native-backend plan (`docs/plans/audio-native-backend-plan.md`): device list,
+   volumes (cubic scale, identical to wpctl), mute, and defaults are mirrored from the
+   PipeWire registry; device actions and change notifications arrive in later stages.
+2. **pactl** -- full feature set (cards, ports, virtual devices) via the PulseAudio
+   compat layer (`pipewire-pulse` on PipeWire systems).
+3. **wpctl** -- fallback when `pactl` is unusable but PipeWire tools are present.
+
+On PulseAudio-only systems the native backend cannot connect (no PipeWire socket) and the
+plugin automatically uses `pactl`. Requires `libpipewire` at runtime (present wherever
+PipeWire is installed) and `libpipewire-0.3` dev headers at build time.

@@ -21,7 +21,7 @@ jobs:
           pacman -Syu --noconfirm --needed \
             cargo git rust pkgconf \
             gtk4 libadwaita gtk4-layer-shell \
-            glib2 dbus libsoup3 cairo pango gdk-pixbuf2 graphene
+            glib2 dbus libsoup3 cairo pango gdk-pixbuf2 graphene pipewire
 
       - uses: actions/checkout@v4
 
@@ -42,7 +42,7 @@ jobs:
           pacman -Syu --noconfirm --needed \
             cargo git rust pkgconf \
             gtk4 libadwaita gtk4-layer-shell \
-            glib2 dbus libsoup3 cairo pango gdk-pixbuf2 graphene
+            glib2 dbus libsoup3 cairo pango gdk-pixbuf2 graphene pipewire
 
       - uses: actions/checkout@v4
 
