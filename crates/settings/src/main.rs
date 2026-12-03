@@ -1,6 +1,7 @@
 //! waft-settings - Standalone settings application for Waft.
 
 mod app;
+mod atomic_file;
 mod audio;
 mod bluetooth;
 mod display;

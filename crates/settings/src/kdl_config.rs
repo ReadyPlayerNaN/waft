@@ -65,7 +65,9 @@ impl KdlConfigFile {
     /// 3. Validate by re-parsing the output -- abort without writing if invalid
     /// 4. Create a `.bak` backup if the original file exists
     /// 5. Ensure the parent directory exists
-    /// 6. Write the validated output to disk
+    /// 6. Write to a temporary file in the same directory, then rename over
+    ///    the target. The rename is atomic, so a crash mid-write can never
+    ///    truncate the live config; the previous content stays intact.
     pub fn save(&mut self) -> Result<(), String> {
         self.doc.ensure_v1();
 
@@ -93,9 +95,10 @@ impl KdlConfigFile {
             return Err(format!("Failed to create config directory: {e}"));
         }
 
-        std::fs::write(&self.path, output).map_err(|e| format!("Failed to write config: {e}"))?;
-
-        Ok(())
+        // Write to a sibling temporary file, then atomically rename over the
+        // target (see `atomic_file`).
+        crate::atomic_file::write(&self.path, &output)
+            .map_err(|e| format!("Failed to write config: {e}"))
     }
 }
 
@@ -176,6 +179,35 @@ mod tests {
         assert!(backup.exists());
         let backup_content = std::fs::read_to_string(&backup).expect("expected value");
         assert!(backup_content.contains("original"));
+    }
+
+    #[test]
+    fn save_replaces_file_atomically_without_temp_leftovers() {
+        let dir = tempfile::tempdir().expect("expected value");
+        let path = dir.path().join("config.kdl");
+        std::fs::write(&path, "original\n").expect("expected value");
+
+        let mut config = KdlConfigFile::load(&path).expect("expected value");
+        config
+            .doc_mut()
+            .nodes_mut()
+            .push(kdl::KdlNode::new("added-node"));
+        config.save().expect("expected value");
+
+        // Target contains the new content, not a truncated mix.
+        let content = std::fs::read_to_string(&path).expect("expected value");
+        assert!(content.contains("added-node"));
+        assert!(content.contains("original"));
+
+        // No staging file is left behind next to the config.
+        let staging = std::fs::read_dir(dir.path()).expect("expected value");
+        for entry in staging {
+            let name = entry.expect("expected value").file_name();
+            assert!(
+                !name.to_string_lossy().contains(".tmp-"),
+                "temp file leftover: {name:?}"
+            );
+        }
     }
 
     #[test]
