@@ -143,25 +143,23 @@ From `TODO.md` ("Live regression triage"):
 
 ## P3 — Known declared debt & minor findings
 
-Declared (documented in AGENTS.md / TODO.md):
+Status after the P3 processing pass (2026-12-04):
 
-- `vrr_supported`/`vrr_enabled` boolean naming violation in `entity::display::DisplayOutput`.
-- Legacy crates `waft-ipc`, parts of `waft-core` still in workspace, being phased out
-  (`waft-ipc` still used by overview for single-instance IPC).
-- Notifications persistence in-memory only; no `.desktop` icon resolution (documented limitations).
-- Plugin auto-discovery falls back to cwd-relative `./target/{debug,release}` — development
-  convenience, documented; relies on `XDG_RUNTIME_DIR` permissions for the daemon socket.
-
-New minor findings (pass 2):
-
-- Boolean naming convention violations: `is_day` (`plugins/weather/src/values.rs:75`),
-  `is_focused` (`plugins/niri/src/event_stream.rs:36`), `is_preferred`
-  (`plugins/niri/src/display.rs:47`), `is_default` (`plugins/audio/src/pactl.rs:46,65`) —
-  convention says state names, not questions.
-- One declared stub: icon parsing from bytes unimplemented
-  (`crates/waft-ui-gtk/src/icons/icon.rs:139`).
-- `gtk4-layer-shell` CSS/main-thread tests are `#[ignore]`d and only run manually
-  (`crates/waft-ui-gtk/src/css.rs`) — fine, but they overlap with the missing-CI problem above.
+- DONE: `vrr_supported`/`vrr_enabled` renamed to `vrr_support`/`vrr` across protocol,
+  niri plugin, and settings (wire keys updated in-repo; niri outputs fixture updated).
+- DONE: boolean naming violations fixed — `is_day` → `day` (weather; Open-Meteo wire
+  key untouched), `is_focused` → `focused` and `is_preferred` → `preferred` (niri;
+  serde renames keep niri's wire keys), `is_default` → `default` (audio pactl).
+- DONE: icon parsing from bytes implemented (`gdk::Texture::from_bytes`).
+- DONE: `waft-ipc` removed — absorbed into overview `src/ipc/` (its only consumer).
+  REMAINS: parts of `waft-core` (`Callback`, `DbusHandle`) are still in active use
+  across crates; full removal is a separate refactor, still declared.
+- REMAINS (declared limitations): notifications persistence in-memory only; no
+  `.desktop` icon resolution (explicit non-goal).
+- REMAINS (declared): plugin auto-discovery cwd-relative `./target/{debug,release}`
+  fallback; relies on `XDG_RUNTIME_DIR` permissions for the daemon socket.
+- REMAINS (accepted): `gtk4-layer-shell` CSS/main-thread tests stay `#[ignore]`d and
+  manual — CI now runs the full workspace suite, which does not include ignored tests.
 
 ## Verified-clean areas (so the priorities above are honest)
 

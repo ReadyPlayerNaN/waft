@@ -58,7 +58,6 @@ waft protocol --entity-type clock  # Show single entity type (verbose)
 - **`waft-launcher`** - Standalone GTK4/libadwaita launcher application. Searches XDG applications and niri compositor windows. Supports fuzzy matching, keyboard navigation, and usage-based ranking. Subscribes to `app` and `window` entity types.
 - **`waft-settings`** - Standalone GTK4/libadwaita settings application. `AdwNavigationSplitView` with categorized sidebar, `gtk::Stack` for page switching, and `adw::NavigationView` for sub-page drill-down. Pages: Bluetooth, WiFi, Wired, Online Accounts (Connectivity); Appearance, Display, Windows, Wallpaper (Visual); Audio, Notifications, Sounds (Feedback); Keyboard, Keyboard Shortcuts (Inputs); Weather (Info); Power, Plugins, Services, Startup (System). Uses same `WaftClient` + `EntityStore` pattern as overview. Startup, Keyboard Shortcuts, and Windows pages use direct KDL config file editing (niri config) rather than entity-based approach. Appearance page has sub-pages for dark mode automation and night light configuration. Settings-app-specific preferences stored in `~/.config/waft/settings-app.toml`.
 - **`waft-core`** - Common types: `Callback<T>`, `VoidCallback`, `DbusHandle` (zbus wrapper). Re-exports `waft-config`.
-- **`waft-ipc`** - Legacy widget protocol types (being phased out).
 
 ### Plugins
 
@@ -169,7 +168,6 @@ crates/
             fuzzy.rs              # Fuzzy string matching algorithm
             usage.rs              # Launch frequency tracking (XDG data dir)
             window.rs             # LauncherWindow, layer-shell setup, animations
-    ipc/                          # waft-ipc: legacy widget protocol (being phased out)
 plugins/
     clock/          bin/          # Entity types: clock
     darkman/        bin/          # Entity types: dark-mode
@@ -274,10 +272,6 @@ There are two distinct sources of entity type documentation:
 ---
 
 ## Critical Rules
-
-### Known Tech Debt
-
-**`vrr_supported`/`vrr_enabled` in `DisplayOutput`**: These boolean fields in `entity::display::DisplayOutput` violate the project's boolean naming convention (state names, not questions). Should be renamed to `vrr_support`/`vrr` or similar. Deferred because it requires coordinated changes across protocol, niri plugin, and display settings page.
 
 ### Coding Conventions (MUST follow)
 
@@ -403,7 +397,7 @@ See `prevent-silent-hangs` skill: covers `let _ =` on fallible ops, logging asyn
 - `waft-overview` with `WaftClient` + `EntityStore`, socket reconnection, right column tabs (controls/exit), ISO week numbers in calendar, audio device name deduplication
 - `waft-settings` with Bluetooth, WiFi (with network detail sub-page, forget, settings, QR sharing), Wired, Online Accounts (with provider picker for add-account), Appearance (with sub-pages and accent colour), Display (unified brightness + output controls per connector), Wallpaper (with gallery and background colour), Windows (niri layout settings), Audio (with virtual device volume/mute tracking), Notifications (with recording toggle), Sounds, Keyboard, Keyboard Shortcuts, Weather, Plugins, Services, Startup pages
 
-**Legacy crates** (`waft-ipc`, parts of `waft-core`) are still in the workspace but being phased out.
+**Legacy code**: parts of `waft-core` (`Callback`, `DbusHandle`) are still in the workspace and in active use; full phase-out is deferred.
 **Active Branch:** `larger-larger-picture`
 
 ---
