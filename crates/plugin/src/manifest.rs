@@ -20,6 +20,13 @@ pub struct PluginManifest {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Actions that must not run concurrently against the same entity: while
+    /// one is in flight, the daemon rejects further requests for the same
+    /// (entity, action) pair instead of queueing them. Undeclared actions are
+    /// always admitted. Declared by the plugin because only it knows which of
+    /// its actions are non-reentrant; the daemon holds no hardcoded list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusive_actions: Vec<String>,
 }
 
 /// Extended manifest with full plugin description, returned by `provides --describe`.
@@ -30,6 +37,9 @@ pub struct PluginManifestDescribed {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// See [`PluginManifest::exclusive_actions`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusive_actions: Vec<String>,
     /// Full plugin description with per-entity-type detail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginDescription>,
@@ -58,6 +68,7 @@ pub struct PluginManifestDescribed {
 ///         i18n(),
 ///         "plugin-name",
 ///         "plugin-description",
+///         &[],
 ///     ) {
 ///         return Ok(());
 ///     }
@@ -70,20 +81,27 @@ pub fn handle_provides_i18n(
     i18n: &waft_i18n::I18n,
     name_key: &str,
     description_key: &str,
+    exclusive_actions: &[&str],
 ) -> bool {
     let name = i18n.t(name_key);
     let description = i18n.t(description_key);
-    handle_provides_full(entity_types, &name, &description)
+    handle_provides_full(entity_types, &name, &description, exclusive_actions)
 }
 
 /// Like [`handle_provides_i18n`], but accepts pre-resolved strings.
-pub fn handle_provides_full(entity_types: &[&str], name: &str, description: &str) -> bool {
+pub fn handle_provides_full(
+    entity_types: &[&str],
+    name: &str,
+    description: &str,
+    exclusive_actions: &[&str],
+) -> bool {
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 2 && args[1] == "provides" {
         let manifest = PluginManifest {
             entity_types: entity_types.iter().map(ToString::to_string).collect(),
             name: name.to_string(),
             description: description.to_string(),
+            exclusive_actions: exclusive_actions.iter().map(ToString::to_string).collect(),
         };
         match serde_json::to_string_pretty(&manifest) {
             Ok(json) => println!("{json}"),
@@ -105,6 +123,7 @@ pub fn handle_manifest(
     entity_types: &[&str],
     name: &str,
     description: &str,
+    exclusive_actions: &[String],
     describe_fn: Option<fn() -> Option<PluginDescription>>,
 ) -> bool {
     let args: Vec<String> = std::env::args().collect();
@@ -117,6 +136,7 @@ pub fn handle_manifest(
                     entity_types: entity_types.iter().map(ToString::to_string).collect(),
                     name: name.to_string(),
                     description: description.to_string(),
+                    exclusive_actions: exclusive_actions.to_vec(),
                     plugin: f(),
                 };
                 match serde_json::to_string_pretty(&manifest) {
@@ -124,21 +144,27 @@ pub fn handle_manifest(
                     Err(e) => log::error!("failed to serialize described manifest: {e}"),
                 }
             } else {
-                print_basic_manifest(entity_types, name, description);
+                print_basic_manifest(entity_types, name, description, exclusive_actions);
             }
         } else {
-            print_basic_manifest(entity_types, name, description);
+            print_basic_manifest(entity_types, name, description, exclusive_actions);
         }
         return true;
     }
     false
 }
 
-fn print_basic_manifest(entity_types: &[&str], name: &str, description: &str) {
+fn print_basic_manifest(
+    entity_types: &[&str],
+    name: &str,
+    description: &str,
+    exclusive_actions: &[String],
+) {
     let manifest = PluginManifest {
         entity_types: entity_types.iter().map(ToString::to_string).collect(),
         name: name.to_string(),
         description: description.to_string(),
+        exclusive_actions: exclusive_actions.to_vec(),
     };
     match serde_json::to_string_pretty(&manifest) {
         Ok(json) => println!("{json}"),
@@ -168,6 +194,7 @@ fn print_basic_manifest(entity_types: &[&str], name: &str, description: &str) {
 ///         &["my-entity"],
 ///         "My Plugin",
 ///         "Does things",
+///         &[],
 ///         &plugin,
 ///     ) {
 ///         return Ok(());
@@ -180,6 +207,7 @@ pub fn handle_provides_described<P: Plugin>(
     entity_types: &[&str],
     name: &str,
     description: &str,
+    exclusive_actions: &[&str],
     plugin: &P,
 ) -> bool {
     let args: Vec<String> = std::env::args().collect();
@@ -192,6 +220,7 @@ pub fn handle_provides_described<P: Plugin>(
                 entity_types: entity_types.iter().map(ToString::to_string).collect(),
                 name: name.to_string(),
                 description: description.to_string(),
+                exclusive_actions: exclusive_actions.iter().map(ToString::to_string).collect(),
                 plugin: plugin_desc,
             };
             match serde_json::to_string_pretty(&manifest) {
@@ -203,6 +232,7 @@ pub fn handle_provides_described<P: Plugin>(
                 entity_types: entity_types.iter().map(ToString::to_string).collect(),
                 name: name.to_string(),
                 description: description.to_string(),
+                exclusive_actions: exclusive_actions.iter().map(ToString::to_string).collect(),
             };
             match serde_json::to_string_pretty(&manifest) {
                 Ok(json) => println!("{json}"),
@@ -225,12 +255,32 @@ mod tests {
             entity_types: vec!["clock".to_string(), "dark-mode".to_string()],
             name: "Clock".to_string(),
             description: "Time display".to_string(),
+            exclusive_actions: vec!["toggle".to_string()],
         };
         let json = serde_json::to_string(&manifest).expect("expected value");
         let decoded: PluginManifest = serde_json::from_str(&json).expect("expected value");
         assert_eq!(decoded.entity_types, manifest.entity_types);
         assert_eq!(decoded.name, "Clock");
         assert_eq!(decoded.description, "Time display");
+        assert_eq!(decoded.exclusive_actions, manifest.exclusive_actions);
+    }
+
+    #[test]
+    fn manifest_without_exclusive_actions_deserializes() {
+        // Manifests from plugins built before the field existed.
+        let json = r#"{"entity_types":["clock"],"name":"Clock","description":"Time"}"#;
+        let decoded: PluginManifest = serde_json::from_str(json).expect("expected value");
+        assert!(decoded.exclusive_actions.is_empty());
+
+        // Empty lists are skipped so manifests stay compact.
+        let manifest = PluginManifest {
+            entity_types: vec!["clock".to_string()],
+            name: String::new(),
+            description: String::new(),
+            exclusive_actions: Vec::new(),
+        };
+        let json = serde_json::to_string(&manifest).expect("expected value");
+        assert!(!json.contains("exclusive_actions"));
     }
 
     #[test]
@@ -239,6 +289,7 @@ mod tests {
             entity_types: vec!["night-light".to_string()],
             name: "Sunsetr".to_string(),
             description: "Night light control via sunsetr".to_string(),
+            exclusive_actions: Vec::new(),
         };
         let json = serde_json::to_string(&manifest).expect("expected value");
         let decoded: PluginManifest = serde_json::from_str(&json).expect("expected value");
@@ -275,6 +326,7 @@ mod tests {
             entity_types: vec!["audio-device".to_string()],
             name: "Audio Control".to_string(),
             description: "Volume control".to_string(),
+            exclusive_actions: Vec::new(),
             plugin: Some(desc.clone()),
         };
 
@@ -290,6 +342,7 @@ mod tests {
             entity_types: vec!["clock".to_string()],
             name: "Clock".to_string(),
             description: String::new(),
+            exclusive_actions: Vec::new(),
             plugin: None,
         };
 

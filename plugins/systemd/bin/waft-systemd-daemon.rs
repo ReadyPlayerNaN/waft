@@ -2002,6 +2002,7 @@ fn main() -> Result<()> {
             entity::session::USER_TIMER_ENTITY_TYPE,
         ],
     )
+    .exclusive(&["start", "stop", "enable", "disable"])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         let plugin = SystemdPlugin::new(notifier).await?;

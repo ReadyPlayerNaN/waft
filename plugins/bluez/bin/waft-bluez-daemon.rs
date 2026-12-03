@@ -519,6 +519,15 @@ fn main() -> Result<()> {
         "bluez",
         &[BluetoothAdapter::ENTITY_TYPE, BluetoothDevice::ENTITY_TYPE],
     )
+    .exclusive(&[
+        "connect",
+        "disconnect",
+        "toggle-connect",
+        "toggle-power",
+        "toggle-discoverable",
+        "pair-device",
+        "remove-device",
+    ])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         let plugin = BluezPlugin::new(notifier.clone()).await?;

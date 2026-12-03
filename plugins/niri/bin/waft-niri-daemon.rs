@@ -572,6 +572,7 @@ fn main() -> Result<()> {
             entity::window::ENTITY_TYPE,
         ],
     )
+    .exclusive(&["set-enabled"])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         // Verify NIRI_SOCKET is set

@@ -46,6 +46,7 @@ pub struct PluginRunner<'a> {
     i18n: Option<(&'a waft_i18n::I18n, &'a str, &'a str)>,
     plain_meta: Option<(&'a str, &'a str)>,
     describe_fn: Option<fn() -> Option<PluginDescription>>,
+    exclusive_actions: Vec<String>,
 }
 
 impl<'a> PluginRunner<'a> {
@@ -57,7 +58,17 @@ impl<'a> PluginRunner<'a> {
             i18n: None,
             plain_meta: None,
             describe_fn: None,
+            exclusive_actions: Vec::new(),
         }
+    }
+
+    /// Declare actions that must not run concurrently against the same
+    /// entity. While one is in flight, the daemon rejects further requests
+    /// for the same (entity, action) pair instead of queueing them.
+    /// Undeclared actions are always admitted.
+    pub fn exclusive(mut self, actions: &'a [&'a str]) -> Self {
+        self.exclusive_actions = actions.iter().map(ToString::to_string).collect();
+        self
     }
 
     /// Set i18n-based manifest metadata (most plugins use this).
@@ -116,6 +127,7 @@ impl<'a> PluginRunner<'a> {
             self.entity_types,
             &resolved_name,
             &resolved_desc,
+            &self.exclusive_actions,
             self.describe_fn,
         ) {
             return Ok(());

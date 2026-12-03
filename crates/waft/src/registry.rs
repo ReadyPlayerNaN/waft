@@ -34,6 +34,14 @@ impl PluginRegistry {
     }
 
     /// Return all registered plugin names.
+    /// Reverse lookup: which plugin owns a connection.
+    pub fn plugin_name_for_connection(&self, conn_id: Uuid) -> Option<String> {
+        self.plugins
+            .iter()
+            .find(|(_, id)| **id == conn_id)
+            .map(|(name, _)| name.clone())
+    }
+
     pub fn all_plugin_names(&self) -> Vec<String> {
         self.plugins.keys().cloned().collect()
     }

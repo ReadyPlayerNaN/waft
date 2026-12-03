@@ -141,6 +141,11 @@ impl PluginSpawner {
         self.discovery_cache.get_description(plugin_name)
     }
 
+    /// Actions the plugin declared exclusive in its manifest.
+    pub fn exclusive_actions(&self, plugin_name: &str) -> &[String] {
+        self.discovery_cache.exclusive_actions(plugin_name)
+    }
+
     /// Get all cached plugin descriptions.
     pub fn all_descriptions(&self) -> Vec<&PluginDescription> {
         self.discovery_cache.all_descriptions()

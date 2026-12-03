@@ -1347,6 +1347,7 @@ fn main() -> Result<()> {
         "audio",
         &[entity::audio::ENTITY_TYPE, entity::audio::CARD_ENTITY_TYPE],
     )
+    .exclusive(&["set-profile"])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         let (plugin, shared_state) = AudioPlugin::new().await?;

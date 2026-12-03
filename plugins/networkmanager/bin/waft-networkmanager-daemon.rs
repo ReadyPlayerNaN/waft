@@ -1786,6 +1786,7 @@ fn main() -> Result<()> {
             TETHERING_CONNECTION_ENTITY_TYPE,
         ],
     )
+    .exclusive(&["connect", "disconnect", "activate", "deactivate"])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<()>(4);

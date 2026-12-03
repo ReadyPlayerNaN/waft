@@ -256,6 +256,8 @@ Plugins expose metadata through a two-tier manifest system:
 - **Tier 1 (basic)**: `handle_provides(&[entity_types])` or `handle_provides_full(entity_types, name, description)` -- returns `PluginManifest` with entity type list and optional display metadata. Used for `waft plugin ls`.
 - **Tier 2 (described)**: `handle_provides_described(entity_types, name, description, &plugin)` -- when called with `provides --describe`, invokes `Plugin::describe()` to return `PluginManifestDescribed` with full `PluginDescription` (entity type descriptions, properties, actions). Falls back to Tier 1 if the plugin returns `None` from `describe()`. Used for `waft plugin describe <name>`.
 
+Both tiers carry `exclusive_actions`: actions the plugin declares non-reentrant. The daemon rejects further requests for the same (entity, action) pair while one is in flight; undeclared actions are always admitted. Declare via `PluginRunner::exclusive(&[...])`. There is no daemon-side hardcoded admission list.
+
 All three functions live in `waft_plugin::manifest`. Plugins that don't implement `describe()` work with both tiers (Tier 2 gracefully degrades).
 
 **Daemon as Meta-Plugin (plugin-status entities):**

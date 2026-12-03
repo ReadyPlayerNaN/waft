@@ -19,6 +19,8 @@ struct PluginManifestDescribed {
     #[serde(default)]
     description: String,
     #[serde(default)]
+    exclusive_actions: Vec<String>,
+    #[serde(default)]
     plugin: Option<PluginDescription>,
 }
 
@@ -29,6 +31,7 @@ struct DiscoveredPlugin {
     entity_types: Vec<String>,
     binary_path: PathBuf,
     plugin_description: Option<PluginDescription>,
+    exclusive_actions: Vec<String>,
 }
 
 /// JSON-serializable representation for `waft plugin ls --json`.
@@ -48,6 +51,11 @@ pub struct PluginDiscoveryCache {
     type_to_binaries: HashMap<String, Vec<(String, PathBuf)>>,
     /// plugin_name -> PluginDescription (only for plugins that support --describe)
     descriptions: HashMap<String, PluginDescription>,
+    /// plugin_name -> actions declared exclusive in the plugin manifest.
+    /// Only the plugin knows which of its actions are non-reentrant; the
+    /// daemon derives admission control from this instead of a hardcoded
+    /// name list. Undeclared actions are always admitted.
+    exclusive_actions: HashMap<String, Vec<String>>,
 }
 
 impl PluginDiscoveryCache {
@@ -63,6 +71,7 @@ impl PluginDiscoveryCache {
 
         let mut type_to_binaries: HashMap<String, Vec<(String, PathBuf)>> = HashMap::new();
         let mut descriptions = HashMap::new();
+        let mut exclusive_actions: HashMap<String, Vec<String>> = HashMap::new();
 
         for plugin in &plugins {
             for entity_type in &plugin.entity_types {
@@ -73,6 +82,9 @@ impl PluginDiscoveryCache {
             }
             if let Some(ref desc) = plugin.plugin_description {
                 descriptions.insert(plugin.id.clone(), desc.clone());
+            }
+            if !plugin.exclusive_actions.is_empty() {
+                exclusive_actions.insert(plugin.id.clone(), plugin.exclusive_actions.clone());
             }
         }
 
@@ -86,6 +98,7 @@ impl PluginDiscoveryCache {
         PluginDiscoveryCache {
             type_to_binaries,
             descriptions,
+            exclusive_actions,
         }
     }
 
@@ -103,6 +116,15 @@ impl PluginDiscoveryCache {
     /// Get the cached description for a specific plugin.
     pub fn get_description(&self, plugin_name: &str) -> Option<&PluginDescription> {
         self.descriptions.get(plugin_name)
+    }
+
+    /// Actions the plugin declared exclusive in its manifest; empty when the
+    /// plugin declares none (all actions admitted).
+    pub fn exclusive_actions(&self, plugin_name: &str) -> &[String] {
+        self.exclusive_actions
+            .get(plugin_name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     /// Get all cached plugin descriptions.
@@ -514,6 +536,7 @@ fn discover_plugins(dir: &PathBuf) -> Vec<DiscoveredPlugin> {
                     id,
                     entity_types: manifest.entity_types,
                     binary_path: path,
+                    exclusive_actions: manifest.exclusive_actions,
                 })
             })
         })
@@ -654,6 +677,7 @@ mod tests {
             entity_types: vec!["night-light".to_string()],
             binary_path: PathBuf::from("/usr/bin/waft-sunsetr-daemon"),
             plugin_description: None,
+            exclusive_actions: Vec::new(),
         }];
 
         let entries: Vec<PluginListEntry> = plugins
@@ -761,6 +785,7 @@ mod tests {
             description: "Time display".to_string(),
             entity_types: vec!["clock".to_string()],
             binary_path: PathBuf::from("/usr/bin/waft-clock-daemon"),
+            exclusive_actions: Vec::new(),
             plugin_description: Some(PluginDescription {
                 name: "clock".to_string(),
                 display_name: "Clock".to_string(),
@@ -821,6 +846,7 @@ mod tests {
             entity_types: vec!["night-light".to_string()],
             binary_path: PathBuf::from("/usr/bin/waft-sunsetr-daemon"),
             plugin_description: None,
+            exclusive_actions: Vec::new(),
         };
 
         let output = build_describe_output(&plugin);
@@ -858,6 +884,7 @@ mod tests {
             description: String::new(),
             entity_types: vec!["audio-device".to_string()],
             binary_path: PathBuf::from("/usr/bin/waft-audio-daemon"),
+            exclusive_actions: Vec::new(),
             plugin_description: Some(PluginDescription {
                 name: "audio".to_string(),
                 display_name: "Audio".to_string(),
@@ -898,9 +925,25 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_actions_parse_into_cache() {
+        // Manifest with the field (new plugin).
+        let json = r#"{"entity_types":["test-entity"],"exclusive_actions":["connect","toggle"]}"#;
+        let manifest: PluginManifestDescribed =
+            serde_json::from_str(json).expect("expected value");
+        assert_eq!(manifest.exclusive_actions, vec!["connect", "toggle"]);
+
+        // Manifest from a plugin built before the field existed.
+        let json = r#"{"entity_types":["test-entity"]}"#;
+        let manifest: PluginManifestDescribed =
+            serde_json::from_str(json).expect("expected value");
+        assert!(manifest.exclusive_actions.is_empty());
+    }
+
+    #[test]
     fn discovery_cache_description_methods() {
         let cache = PluginDiscoveryCache {
             type_to_binaries: HashMap::new(),
+            exclusive_actions: HashMap::new(),
             descriptions: {
                 let mut m = HashMap::new();
                 m.insert(
