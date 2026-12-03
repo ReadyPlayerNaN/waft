@@ -120,7 +120,25 @@ spinner, icons). Callback fields use the canonical `waft_core::Callback<T>` type
 
 **Result:** implemented. All three files build once and diff in place; consumers
 (`menu.rs`, `bluetooth.rs`, `wired.rs`, `wifi.rs`, `settings_app_tracker.rs`) untouched;
-workspace 1,427 tests green, clippy clean.
+workspace tests green, clippy clean.
+
+**Visual verification (broadway):** the pilot was rendered headlessly and screenshotted
+(`target/visual-smoke/feature_toggle_menu_rows.png`, viewed and checked): Bluetooth row
+with primary+secondary icons and switch ON; disabled Wi-Fi row dimmed with spinner and
+switch OFF; hidden row absent; info row with `dim-label` left / right-aligned value;
+settings button with `preferences-system-symbolic` icon. The repeatable harness is
+`crates/overview/src/ui/feature_toggles/visual_smoke.rs` (gated behind `WAFT_VISUAL_SMOKE=1`):
+
+```sh
+XDG_RUNTIME_DIR=target/visual-smoke/xdg gtk4-broadwayd :5 &   # GTK4 server; NOT gtk3's broadwayd
+GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 WAFT_VISUAL_SMOKE=1 \
+    cargo test -p waft-overview visual_smoke -- --nocapture
+```
+
+Capture notes: `WidgetPaintable` + `gtk::Snapshot` -> `gsk` texture -> PNG works reliably
+only before the surface's first frame callback, so the harness snapshots after non-blocking
+main-context iterations; animated frames are best-effort. Reuse this harness pattern for
+every subsequent stage's smoke check.
 
 ### Stage 2 — Finish the feature-toggle menu
 
