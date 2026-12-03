@@ -61,8 +61,13 @@ bin keeps the existing `AudioBackend` enum shape (`Native` replaces `Pactl`/`Wpc
 
 ## Stages
 
-1. **Skeleton**: mainloop thread + registry scan -> snapshot -> `AudioDevice` vec.
-   `AudioBackend::Native` added as opt-in (`WAFT_AUDIO_BACKEND=native`).
+1. **Skeleton** - DONE (this commit): mainloop thread + registry scan -> snapshot ->
+   `AudioDevice` vec; `AudioBackend::Native` opt-in via `WAFT_AUDIO_BACKEND=native`.
+   Live-verified against the session PipeWire: device names, cubic volumes (0.25/0.39
+   matching wpctl), mute flags, and defaults all exact; ALSA `volume` scalar stays 1.0
+   so `channelVolumes` is authoritative (fallback order: channelVolumes -> volume).
+   Volumes read from raw SPA pods (header + body), Props param pod type checked as
+   `SPA_TYPE_Object` with subtype `SPA_TYPE_OBJECT_Props`.
 2. **Events**: registry/params/metadata change events -> notifier (replaces pw-dump trigger
    when native active).
 3. **Actions**: set-volume, toggle-mute, set-default (node props + metadata).
