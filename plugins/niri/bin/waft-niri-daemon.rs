@@ -665,7 +665,7 @@ fn main() -> Result<()> {
                         title: w.title,
                         app_id: w.app_id,
                         workspace_id: w.workspace_id,
-                        focused: w.is_focused,
+                        focused: w.focused,
                     })
                     .collect();
                 let mut s = state.lock_or_recover();
@@ -714,7 +714,7 @@ fn main() -> Result<()> {
                                     title: w.title,
                                     app_id: w.app_id,
                                     workspace_id: w.workspace_id,
-                                    focused: w.is_focused,
+                                    focused: w.focused,
                                 })
                                 .collect();
                         }

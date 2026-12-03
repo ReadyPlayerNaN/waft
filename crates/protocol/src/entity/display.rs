@@ -67,9 +67,9 @@ pub struct DisplayOutput {
     /// All available display modes.
     pub available_modes: Vec<DisplayMode>,
     /// Whether variable refresh rate is supported by the hardware.
-    pub vrr_supported: bool,
+    pub vrr_support: bool,
     /// Whether variable refresh rate is currently enabled.
-    pub vrr_enabled: bool,
+    pub vrr: bool,
     /// Whether the output is currently enabled (active).
     pub enabled: bool,
     /// Current scale factor (e.g. 1.0, 1.5, 2.0).
@@ -465,8 +465,8 @@ mod tests {
                     preferred: false,
                 },
             ],
-            vrr_supported: true,
-            vrr_enabled: false,
+            vrr_support: true,
+            vrr: false,
             enabled: true,
             scale: 1.5,
             transform: DisplayTransform::Rotate90,
@@ -491,8 +491,8 @@ mod tests {
                 preferred: true,
             },
             available_modes: vec![],
-            vrr_supported: false,
-            vrr_enabled: false,
+            vrr_support: false,
+            vrr: false,
             enabled: false,
             scale: 1.0,
             transform: DisplayTransform::Normal,

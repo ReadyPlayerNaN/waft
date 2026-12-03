@@ -79,7 +79,7 @@ impl Plugin for WeatherPlugin {
                 let weather = entity::weather::Weather {
                     temperature: weather_data.temperature,
                     condition: to_protocol_condition(weather_data.condition),
-                    day: weather_data.is_day,
+                    day: weather_data.day,
                 };
                 vec![Entity::new(
                     Urn::new("weather", entity::weather::ENTITY_TYPE, "default"),

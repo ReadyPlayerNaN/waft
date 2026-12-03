@@ -797,8 +797,8 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                 prop("model", "string", "Model name"),
                 prop("current_mode", "object", "Currently active display mode"),
                 prop("available_modes", "array", "All available display modes"),
-                prop("vrr_supported", "bool", "Whether VRR is supported"),
-                prop("vrr_enabled", "bool", "Whether VRR is enabled"),
+                prop("vrr_support", "bool", "Whether VRR is supported"),
+                prop("vrr", "bool", "Whether VRR is enabled"),
             ],
             actions: &[
                 action_p(

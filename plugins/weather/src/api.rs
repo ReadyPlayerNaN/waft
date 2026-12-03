@@ -43,6 +43,6 @@ pub async fn fetch_weather(lat: f64, lon: f64, units: TemperatureUnit) -> Result
     Ok(WeatherData {
         temperature: current.temperature_2m,
         condition: WeatherCondition::from_wmo_code(current.weather_code),
-        is_day: current.is_day != 0,
+        day: current.is_day != 0,
     })
 }

@@ -99,7 +99,7 @@ fn test_audio_device_from_sink() {
         description: "Built-in Audio Analog Stereo".to_string(),
         volume_percent: 0.75,
         muted: false,
-        is_default: true,
+        default: true,
         icon_name: Some("audio-card".to_string()),
         bus: Some("pci".to_string()),
         node_nick: Some("Speakers".to_string()),
@@ -125,7 +125,7 @@ fn test_audio_device_from_source() {
         description: "Built-in Audio Analog Stereo".to_string(),
         volume_percent: 0.5,
         muted: false,
-        is_default: true,
+        default: true,
         icon_name: None,
         bus: None,
         node_nick: None,
@@ -208,7 +208,7 @@ fn test_parse_sinks_all_devices_get_icon_name_and_active_port() {
 
     // Default sink -- speaker port
     assert_eq!(sinks[0].name, "alsa_output.pci-0000_00_1f.3.analog-stereo");
-    assert!(sinks[0].is_default);
+    assert!(sinks[0].default);
     assert_eq!(sinks[0].icon_name.as_deref(), Some("audio-card"));
     assert_eq!(
         sinks[0].active_port.as_deref(),
@@ -217,14 +217,14 @@ fn test_parse_sinks_all_devices_get_icon_name_and_active_port() {
 
     // Non-default bluetooth headphones
     assert_eq!(sinks[1].name, "bluez_output.AA_BB_CC_DD_EE_FF.1");
-    assert!(!sinks[1].is_default);
+    assert!(!sinks[1].default);
     assert_eq!(sinks[1].icon_name.as_deref(), Some("audio-headphones"));
     assert_eq!(sinks[1].active_port.as_deref(), Some("headset-output"));
     assert_eq!(sinks[1].bus.as_deref(), Some("bluetooth"));
 
     // Non-default HDMI output
     assert_eq!(sinks[2].name, "alsa_output.pci-0000_01_00.1.hdmi-stereo");
-    assert!(!sinks[2].is_default);
+    assert!(!sinks[2].default);
     assert_eq!(sinks[2].icon_name.as_deref(), Some("video-display"));
     assert_eq!(sinks[2].active_port.as_deref(), Some("[Out] HDMI1"));
 }
@@ -266,13 +266,13 @@ fn test_non_default_sink_icons_after_switching_default() {
 
     // Previously-default speaker is now non-default -- card/jack type unchanged
     let speaker_device = AudioDevice::from_sink(&sinks[0], &card_ports);
-    assert!(!sinks[0].is_default);
+    assert!(!sinks[0].default);
     assert_eq!(speaker_device.device_type, "card");
     assert_eq!(speaker_device.connection_type, Some("jack".to_string()));
 
     // New default bluetooth headphones
     let bt_device = AudioDevice::from_sink(&sinks[1], &card_ports);
-    assert!(sinks[1].is_default);
+    assert!(sinks[1].default);
     assert_eq!(bt_device.device_type, "card");
     assert_eq!(bt_device.connection_type, Some("bluetooth".to_string()));
 }
@@ -336,12 +336,12 @@ fn test_parse_sources_all_devices_get_icon_name_and_active_port() {
 
     // Default source -- internal mic
     assert_eq!(sources[0].name, "alsa_input.pci-0000_00_1f.3.analog-stereo");
-    assert!(sources[0].is_default);
+    assert!(sources[0].default);
     assert_eq!(sources[0].icon_name.as_deref(), Some("audio-card"));
 
     // Non-default bluetooth headset
     assert_eq!(sources[1].name, "bluez_input.AA_BB_CC_DD_EE_FF.0");
-    assert!(!sources[1].is_default);
+    assert!(!sources[1].default);
     assert_eq!(sources[1].icon_name.as_deref(), Some("audio-headset"));
     assert_eq!(sources[1].bus.as_deref(), Some("bluetooth"));
 
@@ -350,7 +350,7 @@ fn test_parse_sources_all_devices_get_icon_name_and_active_port() {
         sources[2].name,
         "alsa_input.usb-Webcam_C920-02.analog-stereo"
     );
-    assert!(!sources[2].is_default);
+    assert!(!sources[2].default);
     assert_eq!(sources[2].icon_name.as_deref(), Some("camera-web"));
 }
 

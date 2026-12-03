@@ -34,8 +34,8 @@ impl WeatherCondition {
     }
 
     /// Get the GTK icon name for this condition.
-    pub fn icon_name(&self, is_day: bool) -> &'static str {
-        match (self, is_day) {
+    pub fn icon_name(&self, day: bool) -> &'static str {
+        match (self, day) {
             (Self::Clear, true) => "weather-clear-symbolic",
             (Self::Clear, false) => "weather-clear-night-symbolic",
             (Self::PartlyCloudy, true) => "weather-few-clouds-symbolic",
@@ -72,7 +72,7 @@ impl WeatherCondition {
 pub struct WeatherData {
     pub temperature: f64,
     pub condition: WeatherCondition,
-    pub is_day: bool,
+    pub day: bool,
 }
 
 /// Temperature unit for display.

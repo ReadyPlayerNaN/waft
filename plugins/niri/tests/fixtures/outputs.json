@@ -216,8 +216,8 @@
         ],
         "current_mode": 0,
         "is_custom_mode": false,
-        "vrr_supported": true,
-        "vrr_enabled": false,
+        "vrr_support": true,
+        "vrr": false,
         "logical": {
             "x": 0,
             "y": 0,

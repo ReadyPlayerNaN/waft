@@ -32,8 +32,8 @@ pub struct WindowInfo {
     pub app_id: String,
     #[serde(default)]
     pub workspace_id: u64,
-    #[serde(default)]
-    pub is_focused: bool,
+    #[serde(default, rename = "is_focused")]
+    pub focused: bool,
 }
 
 /// Raw event from `niri msg --json event-stream`.
@@ -219,9 +219,9 @@ mod tests {
         assert_eq!(payload.windows[0].title, "Claude Code");
         assert_eq!(payload.windows[0].app_id, "Alacritty");
         assert_eq!(payload.windows[0].workspace_id, 1);
-        assert!(payload.windows[0].is_focused);
+        assert!(payload.windows[0].focused);
         assert_eq!(payload.windows[1].id, 2);
-        assert!(!payload.windows[1].is_focused);
+        assert!(!payload.windows[1].focused);
     }
 
     #[test]

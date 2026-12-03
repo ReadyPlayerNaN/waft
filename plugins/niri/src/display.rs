@@ -24,8 +24,8 @@ pub struct NiriOutputInfo {
     pub model: String,
     pub modes: Vec<NiriModeInfo>,
     pub current_mode: Option<usize>,
-    pub vrr_supported: bool,
-    pub vrr_enabled: bool,
+    pub vrr_support: bool,
+    pub vrr: bool,
     pub physical_size: Option<[u32; 2]>,
     pub logical: Option<NiriLogicalOutput>,
 }
@@ -44,7 +44,8 @@ pub struct NiriModeInfo {
     pub height: u32,
     /// Refresh rate in millihertz.
     pub refresh_rate: u32,
-    pub is_preferred: bool,
+    #[serde(rename = "is_preferred")]
+    pub preferred: bool,
 }
 
 /// Query all display outputs from Niri.
@@ -104,13 +105,13 @@ pub fn response_to_states(response: &NiriOutputsResponse) -> HashMap<String, Dis
                         width: m.width,
                         height: m.height,
                         refresh_rate_mhz: m.refresh_rate,
-                        preferred: m.is_preferred,
+                        preferred: m.preferred,
                     })
                     .collect(),
                 current_mode_idx: info.current_mode.unwrap_or(0),
                 custom_mode: false,
-                vrr_supported: info.vrr_supported,
-                vrr_enabled: info.vrr_enabled,
+                vrr_support: info.vrr_support,
+                vrr: info.vrr,
                 enabled,
                 scale,
                 transform,
@@ -206,8 +207,8 @@ pub fn to_entity(state: &DisplayOutputState) -> DisplayOutput {
         model: state.model.clone(),
         current_mode,
         available_modes,
-        vrr_supported: state.vrr_supported,
-        vrr_enabled: state.vrr_enabled,
+        vrr_support: state.vrr_support,
+        vrr: state.vrr,
         enabled: state.enabled,
         scale: state.scale,
         transform: parse_niri_transform(&state.transform),
@@ -242,7 +243,7 @@ pub async fn handle_action(
             set_mode(output_name, mode_idx).await
         }
         "toggle-vrr" => {
-            let new_state = !state.vrr_enabled;
+            let new_state = !state.vrr;
             toggle_vrr(output_name, new_state).await
         }
         "set-scale" => {
@@ -302,8 +303,8 @@ mod tests {
         assert_eq!(dp3.make, "Samsung Electric Company");
         assert_eq!(dp3.model, "LS49AG95");
         assert_eq!(dp3.current_mode, Some(0));
-        assert!(dp3.vrr_supported);
-        assert!(!dp3.vrr_enabled);
+        assert!(dp3.vrr_support);
+        assert!(!dp3.vrr);
         assert!(!dp3.modes.is_empty());
     }
 
@@ -318,7 +319,7 @@ mod tests {
         assert_eq!(first_mode.width, 5120);
         assert_eq!(first_mode.height, 1440);
         assert_eq!(first_mode.refresh_rate, 239761);
-        assert!(first_mode.is_preferred);
+        assert!(first_mode.preferred);
     }
 
     #[test]
@@ -331,8 +332,8 @@ mod tests {
         let dp3 = &states["DP-3"];
         assert_eq!(dp3.name, "DP-3");
         assert_eq!(dp3.current_mode_idx, 0);
-        assert!(dp3.vrr_supported);
-        assert!(!dp3.vrr_enabled);
+        assert!(dp3.vrr_support);
+        assert!(!dp3.vrr);
     }
 
     #[test]
@@ -350,8 +351,8 @@ mod tests {
         assert_eq!(entity.current_mode.height, 1440);
         assert!((entity.current_mode.refresh_rate - 239.761).abs() < 0.001);
         assert!(entity.current_mode.preferred);
-        assert!(entity.vrr_supported);
-        assert!(!entity.vrr_enabled);
+        assert!(entity.vrr_support);
+        assert!(!entity.vrr);
         assert!(!entity.available_modes.is_empty());
     }
 
@@ -364,8 +365,8 @@ mod tests {
             modes: vec![],
             current_mode_idx: 0,
             custom_mode: false,
-            vrr_supported: false,
-            vrr_enabled: false,
+            vrr_support: false,
+            vrr: false,
             enabled: true,
             scale: 1.0,
             transform: "Normal".to_string(),
@@ -389,8 +390,8 @@ mod tests {
                 "modes": [{"width": 2560, "height": 1440, "refresh_rate": 60000, "is_preferred": true}],
                 "current_mode": 0,
                 "is_custom_mode": false,
-                "vrr_supported": true,
-                "vrr_enabled": false,
+                "vrr_support": true,
+                "vrr": false,
                 "logical": {"x": 0, "y": 0, "width": 2560, "height": 1440, "scale": 1.0, "transform": "Normal"}
             },
             "eDP-1": {
@@ -402,8 +403,8 @@ mod tests {
                 "modes": [{"width": 1920, "height": 1080, "refresh_rate": 60002, "is_preferred": true}],
                 "current_mode": 0,
                 "is_custom_mode": false,
-                "vrr_supported": false,
-                "vrr_enabled": false,
+                "vrr_support": false,
+                "vrr": false,
                 "logical": {"x": 2560, "y": 0, "width": 1920, "height": 1080, "scale": 1.0, "transform": "Normal"}
             }
         }"#;
@@ -426,8 +427,8 @@ mod tests {
             modes: vec![],
             current_mode_idx: 0,
             custom_mode: false,
-            vrr_supported: false,
-            vrr_enabled: false,
+            vrr_support: false,
+            vrr: false,
             enabled: true,
             scale: 1.0,
             transform: "Normal".to_string(),
@@ -471,8 +472,8 @@ mod tests {
                 "modes": [{"width": 2560, "height": 1440, "refresh_rate": 60000, "is_preferred": true}],
                 "current_mode": 0,
                 "is_custom_mode": false,
-                "vrr_supported": true,
-                "vrr_enabled": false,
+                "vrr_support": true,
+                "vrr": false,
                 "logical": null
             }
         }"#;
@@ -561,8 +562,8 @@ mod tests {
             modes: vec![],
             current_mode_idx: 0,
             custom_mode: false,
-            vrr_supported: false,
-            vrr_enabled: false,
+            vrr_support: false,
+            vrr: false,
             enabled: true,
             scale: 1.0,
             transform: "Normal".to_string(),

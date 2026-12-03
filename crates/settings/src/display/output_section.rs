@@ -272,9 +272,9 @@ pub(crate) fn update_output_group(
     }
 
     // VRR
-    widgets.vrr_row.set_visible(output.vrr_supported);
+    widgets.vrr_row.set_visible(output.vrr_support);
     if pending.and_then(|p| p.vrr).is_none() {
-        widgets.vrr_row.set_active(output.vrr_enabled);
+        widgets.vrr_row.set_active(output.vrr);
     }
 
     widgets.updating.set(false);
@@ -617,8 +617,8 @@ pub(crate) fn create_output_rows(
     // --- VRR ---
     let vrr_row = adw::SwitchRow::builder()
         .title(t("display-vrr"))
-        .visible(output.vrr_supported)
-        .active(output.vrr_enabled)
+        .visible(output.vrr_support)
+        .active(output.vrr)
         .build();
     group.add(&vrr_row);
 
@@ -797,8 +797,8 @@ mod tests {
                 preferred: true,
             },
             available_modes: vec![],
-            vrr_supported: false,
-            vrr_enabled: false,
+            vrr_support: false,
+            vrr: false,
             enabled: true,
             scale: 1.0,
             transform: DisplayTransform::Normal,
@@ -821,8 +821,8 @@ mod tests {
                 preferred: false,
             },
             available_modes: vec![],
-            vrr_supported: false,
-            vrr_enabled: false,
+            vrr_support: false,
+            vrr: false,
             enabled: true,
             scale: 1.0,
             transform: DisplayTransform::Normal,
@@ -845,8 +845,8 @@ mod tests {
                 preferred: false,
             },
             available_modes: vec![],
-            vrr_supported: false,
-            vrr_enabled: false,
+            vrr_support: false,
+            vrr: false,
             enabled: true,
             scale: 1.0,
             transform: DisplayTransform::Normal,
@@ -950,8 +950,8 @@ mod tests {
                 preferred: false,
             },
             available_modes: vec![],
-            vrr_supported: false,
-            vrr_enabled: false,
+            vrr_support: false,
+            vrr: false,
             enabled: true,
             scale: 1.0,
             transform: DisplayTransform::Normal,

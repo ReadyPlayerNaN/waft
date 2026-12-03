@@ -48,9 +48,9 @@ pub struct DisplayOutputState {
     /// Whether the current mode is a custom (user-specified) mode.
     pub custom_mode: bool,
     /// Whether VRR is supported by the hardware.
-    pub vrr_supported: bool,
+    pub vrr_support: bool,
     /// Whether VRR is currently enabled.
-    pub vrr_enabled: bool,
+    pub vrr: bool,
     /// Whether the output is currently enabled (logical is Some in niri).
     pub enabled: bool,
     /// Current scale factor.

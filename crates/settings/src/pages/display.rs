@@ -607,7 +607,7 @@ impl DisplayPage {
             }
 
             if let Some(vrr) = changes.vrr {
-                let current_vrr = current_output.map(|o| o.vrr_enabled).unwrap_or(false);
+                let current_vrr = current_output.map(|o| o.vrr).unwrap_or(false);
                 if vrr != current_vrr {
                     action_callback(
                         urn.clone(),

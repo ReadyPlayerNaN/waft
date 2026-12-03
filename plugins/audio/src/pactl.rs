@@ -43,7 +43,7 @@ pub struct SinkInfo {
     pub description: String,
     pub volume_percent: f64,
     pub muted: bool,
-    pub is_default: bool,
+    pub default: bool,
     pub icon_name: Option<String>,
     pub bus: Option<String>,
     pub node_nick: Option<String>,
@@ -62,7 +62,7 @@ pub struct SourceInfo {
     pub description: String,
     pub volume_percent: f64,
     pub muted: bool,
-    pub is_default: bool,
+    pub default: bool,
     pub icon_name: Option<String>,
     pub bus: Option<String>,
     pub node_nick: Option<String>,
@@ -147,7 +147,7 @@ pub async fn get_sinks() -> Result<Vec<SinkInfo>> {
     let mut sinks = parse_sinks(&stdout, default_sink.as_deref())?;
 
     // Filter out devices where the active port is unavailable (but keep the default)
-    sinks.retain(|s| s.is_default || s.active_port_available != Some(false));
+    sinks.retain(|s| s.default || s.active_port_available != Some(false));
 
     Ok(sinks)
 }
@@ -169,7 +169,7 @@ pub async fn get_sources() -> Result<Vec<SourceInfo>> {
     let mut sources = parse_sources(&stdout, default_source.as_deref())?;
 
     // Filter out devices where the active port is unavailable (but keep the default)
-    sources.retain(|s| s.is_default || s.active_port_available != Some(false));
+    sources.retain(|s| s.default || s.active_port_available != Some(false));
 
     Ok(sources)
 }
@@ -618,7 +618,7 @@ pub fn parse_sinks(output: &str, default_sink: Option<&str>) -> Result<Vec<SinkI
             description: desc,
             volume_percent: volume,
             muted,
-            is_default,
+            default: is_default,
             icon_name,
             bus,
             node_nick,
@@ -778,7 +778,7 @@ pub fn parse_sources(output: &str, default_source: Option<&str>) -> Result<Vec<S
             description: desc,
             volume_percent: volume,
             muted,
-            is_default,
+            default: is_default,
             icon_name,
             bus,
             node_nick,
