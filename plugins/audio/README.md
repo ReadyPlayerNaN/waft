@@ -8,8 +8,29 @@ Exposes audio output (sink) and input (source) devices as entities, allowing the
 
 ## Backends
 
-The plugin prefers `pactl` (PulseAudio/PipeWire-Pulse) for full card and virtual-device support. When `pactl` is unavailable or produces no devices (for example a minimal PipeWire setup without a working PulseAudio compat layer), it falls back to `wpctl` (WirePlumber):
+Selection order (stage 6 of the audio-native-backend plan): **native -> pactl -> wpctl**.
 
+1. **native** (default) - used whenever the PipeWire socket is reachable, which is the
+   case on every PipeWire desktop. Speaks PipeWire natively via `pipewire-rs` (see the
+   backend description below). All CLI parsers remain available (owner decision D1);
+   parsing debt exists only where no native API exists.
+2. **pactl** - selected when the PipeWire socket is unreachable (PulseAudio-only
+   systems) or the native backend fails to start. Full card and virtual-device support.
+3. **wpctl** - last resort when `pactl` is unavailable or produces no devices (minimal
+   PipeWire setup without a working PulseAudio compat layer).
+
+`WAFT_AUDIO_BACKEND=native|pactl|wpctl` overrides the order explicitly: `pactl`/`wpctl`
+skip the native backend, `native` forces the attempt (with a warning and CLI fallback on
+failure).
+
+- **native backend**: `pipewire-rs` with a dedicated PipeWire mainloop thread;
+  registry/param/metadata events push state (no polling, no CLI parsing). Volumes use
+  the same cubic scale as wpctl; device labels/types come from card routes (stage 4
+  enrichment: HDMI monitors show their EDID product name, jack vs hdmi vs pci
+  connections); actions write node Props, WirePlumber default metadata, and device
+  params natively; virtual devices are null-sink nodes on the daemon's own connection.
+  Parity with the CLI backends is enforced by the backend A/B harness
+  (`backend_ab`, live test `live_backend_ab_and_action_parity`).
 - **pactl backend**: real-time events via `pactl subscribe`; state from `pactl list`.
 - **wpctl backend**: state from `wpctl status` snapshots; live changes detected via a `pw-dump --monitor` trigger stream (PipeWire-native, no polling). Each change triggers one fresh snapshot. Requires `pw-dump` from the PipeWire tools; without it the plugin warns and keeps one-shot startup state.
 

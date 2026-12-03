@@ -1201,18 +1201,15 @@ fn run_mainloop(
                             let Some(props) = info.props() else {
                                 return;
                             };
-                            if let Some(name) = props.get("device.name") {
-                                if let Some(card) =
-                                    devices_info.borrow_mut().get_mut(&global_id)
-                                {
-                                    card.name = name.to_string();
-                                }
-                            }
-                            if let Some(bus) = props.get("device.bus") {
-                                if let Some(card) =
-                                    devices_info.borrow_mut().get_mut(&global_id)
-                                {
-                                    card.bus = Some(bus.to_string());
+                            {
+                                let mut guard = devices_info.borrow_mut();
+                                if let Some(card) = guard.get_mut(&global_id) {
+                                    if let Some(name) = props.get("device.name") {
+                                        card.name = name.to_string();
+                                    }
+                                    if let Some(bus) = props.get("device.bus") {
+                                        card.bus = Some(bus.to_string());
+                                    }
                                 }
                             }
                             sync_info(&nodes_info, &devices_info, &shared_info, &change_info);

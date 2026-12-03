@@ -90,11 +90,15 @@ impl AudioPlugin {
     async fn new() -> Result<(Self, Arc<StdMutex<AudioState>>)> {
         let state = Arc::new(StdMutex::new(AudioState::default()));
 
-        // Opt-in native PipeWire backend (stage 1 of the
-        // audio-native-backend plan): WAFT_AUDIO_BACKEND=native. Falls back
-        // to the CLI selection below when the PipeWire socket is not
-        // reachable.
-        if std::env::var("WAFT_AUDIO_BACKEND").as_deref() == Ok("native") {
+        // Native PipeWire backend is the default on PipeWire systems (stage
+        // 6 of the audio-native-backend plan): its start() fails fast when
+        // the PipeWire socket is unreachable (PulseAudio-only systems),
+        // falling back to the CLI selection below. WAFT_AUDIO_BACKEND is an
+        // explicit override: "native" forces the attempt and warns on
+        // failure, "pactl"/"wpctl" skip the native backend entirely.
+        let forced = std::env::var("WAFT_AUDIO_BACKEND").ok();
+        let cli_selected = matches!(forced.as_deref(), Some("pactl") | Some("wpctl"));
+        if !cli_selected {
             match pipewire_backend::NativeBackend::start() {
                 Ok(native) => {
                     {
@@ -125,7 +129,7 @@ impl AudioPlugin {
                         .as_ref()
                         .is_some_and(|native| native.is_ready());
                     if !ready {
-                        warn!("[audio] native backend did not become ready within 2s; audio panel may be empty until stage 2 change events");
+                        warn!("[audio] native backend did not become ready within 2s; audio panel may be empty until change events arrive");
                     }
                     info!("[audio] initial audio state loaded");
                     return Ok((

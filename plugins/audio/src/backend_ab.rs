@@ -157,7 +157,7 @@ pub fn compare(native: &NativeSnapshot, wpctl: &WpctlSnapshot) -> AbReport {
                 }
             }
         }
-        for (node_name, _wp) in wpctl_devices {
+        for node_name in wpctl_devices.keys() {
             if !native_devices.iter().any(|d| d.id == *node_name) {
                 report.differences.push(AbDifference::MissingDevice {
                     node_name: (*node_name).to_string(),
@@ -399,7 +399,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_backend_ab_and_action_parity() {
-        let mut native = crate::pipewire_backend::NativeBackend::start()
+        let native = crate::pipewire_backend::NativeBackend::start()
             .expect("native backend started");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !native.is_ready() && std::time::Instant::now() < deadline {
