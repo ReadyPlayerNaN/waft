@@ -497,7 +497,7 @@ impl EdsPlugin {
             while let Some(result) = stream.next().await {
                 let message = result?;
                 let header = message.header();
-                if !header.sender().is_some_and(|s| s.as_str() == owner) {
+                if header.sender().is_none_or(|s| s.as_str() != owner) {
                     continue;
                 }
                 let mut online = None;
@@ -644,7 +644,7 @@ impl EdsPlugin {
                 break;
             }
             let header = message.header();
-            if !header.sender().is_some_and(|s| s.as_str() == owner) {
+            if header.sender().is_none_or(|s| s.as_str() != owner) {
                 continue;
             }
             if header
@@ -810,7 +810,7 @@ async fn create_view(
                 break;
             };
             let header = message.header();
-            if !header.sender().is_some_and(|s| s.as_str() == owner) {
+            if header.sender().is_none_or(|s| s.as_str() != owner) {
                 continue;
             }
             if header.member().is_some_and(|m| {

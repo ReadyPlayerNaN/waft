@@ -327,10 +327,10 @@ impl GoaLifecycle {
         let accounts = dbus::parse_snapshot(objects, &mut capabilities)?;
         {
             let mut st = self.state.lock_or_recover();
-            if !st
+            if st
                 .session
                 .as_ref()
-                .is_some_and(|s| s.generation == session.generation)
+                .is_none_or(|s| s.generation != session.generation)
                 || st.revision != revision
             {
                 return Err(SnapshotInvalidated.into());

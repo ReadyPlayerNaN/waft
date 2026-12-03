@@ -91,10 +91,10 @@ fn invalidate(message: &zbus::Message, state: &Arc<Mutex<GoaState>>) -> bool {
         st.dependency_lost();
         return true;
     }
-    if !st
+    if st
         .session
         .as_ref()
-        .is_some_and(|s| sender == Some(s.owner.as_str()))
+        .is_none_or(|s| sender != Some(s.owner.as_str()))
     {
         return false;
     }

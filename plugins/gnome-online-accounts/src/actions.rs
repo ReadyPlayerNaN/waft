@@ -140,10 +140,10 @@ impl Plugin for GoaPlugin {
             }
             {
                 let mut st = self.lifecycle.state.lock_or_recover();
-                if !st
+                if st
                     .session
                     .as_ref()
-                    .is_some_and(|s| s.generation == session.generation)
+                    .is_none_or(|s| s.generation != session.generation)
                     || st.incarnations.get(&id).copied().unwrap_or(0) != incarnation
                 {
                     return Err(failure(
@@ -213,10 +213,10 @@ impl Plugin for GoaPlugin {
                 .find(|(account_id, _, _)| account_id == &id);
             {
                 let st = self.lifecycle.state.lock_or_recover();
-                if !st
+                if st
                     .session
                     .as_ref()
-                    .is_some_and(|s| s.generation == session.generation)
+                    .is_none_or(|s| s.generation != session.generation)
                     || st.replacements.get(&id).copied().unwrap_or(0) != replacement
                 {
                     return Err(failure(
