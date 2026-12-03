@@ -10,6 +10,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  clippy:
+    name: clippy (-D warnings)
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:base-devel
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            cargo git rust pkgconf \
+            gtk4 libadwaita gtk4-layer-shell \
+            glib2 dbus libsoup3 cairo pango gdk-pixbuf2 graphene
+
+      - uses: actions/checkout@v4
+
+      - name: Fetch dependencies
+        run: cargo fetch --locked
+
+      - name: Lint the whole workspace
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
   test:
     name: cargo test
     runs-on: ubuntu-latest
@@ -28,18 +49,9 @@ jobs:
       - name: Fetch dependencies
         run: cargo fetch --locked
 
-      - name: Test protocol/config/plugin crates
-        run: cargo test --locked -p waft-protocol -p waft-config -p waft-plugin -p waft-plugin-power
-
-      - name: Test GTK applications
-        run: cargo test --locked -p waft-overview -p waft-settings -p waft-launcher
-
-      - name: Test waft library
-        run: cargo test --locked -p waft --lib
-
-      - name: Test waft integration suites
-        run: |
-          cargo test --locked -p waft --test tier1_entity_routing
-          cargo test --locked -p waft --test tier2_action_routing
-          cargo test --locked -p waft --test tier2_multi_subscriber
-          cargo test --locked -p waft --test tier3_protocol_hardening
+      # Full workspace: every crate, including all plugin daemons, the UI
+      # widget library, and the client stack. Plugin D-Bus tests are hermetic:
+      # they spawn private dbus-daemon instances (from the `dbus` package)
+      # that cannot activate host services.
+      - name: Test the whole workspace
+        run: cargo test --locked --workspace
