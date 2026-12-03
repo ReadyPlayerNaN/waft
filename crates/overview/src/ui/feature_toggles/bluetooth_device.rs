@@ -1,8 +1,8 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use waft_core::Callback;
 use waft_ui_gtk::bluetooth::resolve_device_type_icon;
 use waft_ui_gtk::icons::Icon;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 use super::menu_button::{FeatureToggleMenuButton, FeatureToggleMenuButtonProps};
 

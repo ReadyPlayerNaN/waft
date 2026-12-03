@@ -11,7 +11,6 @@ use gtk::glib;
 use waft_client::{EntityActionCallback, EntityStore};
 use waft_protocol::{Urn, entity};
 
-
 use crate::ui::feature_toggles::menu_settings::{
     FeatureToggleMenuSettingsButton, FeatureToggleMenuSettingsButtonProps,
 };

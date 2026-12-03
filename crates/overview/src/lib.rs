@@ -6,5 +6,6 @@
 //! we only expose the minimal shared types.
 
 pub mod common;
+pub mod ipc;
 pub mod menu_state;
 pub mod store;

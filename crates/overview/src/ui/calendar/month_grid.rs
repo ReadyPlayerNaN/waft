@@ -11,7 +11,6 @@ use std::rc::Rc;
 use chrono::{Datelike, Duration, NaiveDate};
 use gtk::prelude::*;
 
-
 use super::day_cell::{DayCellComponent, DayCellOutput, DayCellProps};
 
 /// Type alias for output callback to reduce complexity.

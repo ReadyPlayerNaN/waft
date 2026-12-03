@@ -50,8 +50,7 @@ impl FeatureToggleMenuButton {
         if let Some(active) = props.switch_active {
             self.display_switch.set_active(active);
         }
-        self.button
-            .set_sensitive(!props.disabled && !props.working);
+        self.button.set_sensitive(!props.disabled && !props.working);
         self.button.set_visible(props.visible);
     }
 

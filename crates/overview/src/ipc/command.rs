@@ -6,7 +6,7 @@
 //! - Socket path computation (Wayland-only by project design)
 //! - Error types for IPC operations
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// IPC command understood by the app.
 ///
@@ -182,11 +182,6 @@ pub fn command_from_args(args: &[String]) -> Result<Option<IpcCommand>, IpcError
     let token = joined.split_whitespace().next().unwrap_or("");
     let cmd = parse_command_word(token).ok_or_else(|| IpcError::UnknownCommand(token.into()))?;
     Ok(Some(cmd))
-}
-
-/// Convenience: does the IPC socket path currently exist?
-pub fn socket_exists(socket: &Path) -> bool {
-    socket.exists()
 }
 
 #[cfg(test)]

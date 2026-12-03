@@ -22,9 +22,7 @@ use waft_ui_gtk::icons::Icon;
 
 use super::menu_button::{FeatureToggleMenuButton, FeatureToggleMenuButtonProps};
 use super::menu_info_row::{FeatureToggleMenuInfoRow, FeatureToggleMenuInfoRowProps};
-use super::menu_settings::{
-    FeatureToggleMenuSettingsButton, FeatureToggleMenuSettingsButtonProps,
-};
+use super::menu_settings::{FeatureToggleMenuSettingsButton, FeatureToggleMenuSettingsButtonProps};
 
 fn output_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/visual-smoke")
@@ -49,16 +47,13 @@ fn init_adw() -> bool {
 fn pump(duration_ms: u64) {
     let ctx = glib::MainContext::default();
     let done = Rc::new(Cell::new(false));
-    glib::timeout_add_local(
-        std::time::Duration::from_millis(duration_ms),
-        {
-            let done = Rc::clone(&done);
-            move || {
-                done.set(true);
-                glib::ControlFlow::Break
-            }
-        },
-    );
+    glib::timeout_add_local(std::time::Duration::from_millis(duration_ms), {
+        let done = Rc::clone(&done);
+        move || {
+            done.set(true);
+            glib::ControlFlow::Break
+        }
+    });
     while !done.get() {
         ctx.iteration(true);
     }
@@ -107,7 +102,11 @@ fn find_spinner(widget: &gtk::Widget) -> Option<gtk::Spinner> {
     let Ok(container) = widget.clone().downcast::<gtk::Box>() else {
         return None;
     };
-    for child in container.observe_children().iter::<glib::Object>().flatten() {
+    for child in container
+        .observe_children()
+        .iter::<glib::Object>()
+        .flatten()
+    {
         let Some(child_widget) = child.downcast::<gtk::Widget>().ok() else {
             continue;
         };
@@ -176,12 +175,10 @@ fn smoke_menu_rows() {
         value: "headphones-ctl".to_string(),
     });
 
-    let settings = FeatureToggleMenuSettingsButton::build(
-        &FeatureToggleMenuSettingsButtonProps {
-            label: "Settings".to_string(),
-            visible: true,
-        },
-    );
+    let settings = FeatureToggleMenuSettingsButton::build(&FeatureToggleMenuSettingsButtonProps {
+        label: "Settings".to_string(),
+        visible: true,
+    });
 
     let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
     column.set_margin_top(12);
@@ -373,7 +370,9 @@ fn smoke_stage4_widgets() {
 
     use waft_protocol::Urn;
     use waft_protocol::entity::audio::AudioDeviceKind;
-    use waft_ui_gtk::audio::device_row::{AudioDeviceRow, AudioDeviceRowOutput, AudioDeviceRowProps};
+    use waft_ui_gtk::audio::device_row::{
+        AudioDeviceRow, AudioDeviceRowOutput, AudioDeviceRowProps,
+    };
     use waft_ui_gtk::audio::slider_menu::{
         AudioSliderDevice, AudioSliderMenu, AudioSliderMenuOutput, AudioSliderMenuProps,
     };
@@ -383,12 +382,14 @@ fn smoke_stage4_widgets() {
     use waft_ui_gtk::bluetooth::device_row::{
         BluetoothDeviceRow, BluetoothDeviceRowOutput, BluetoothDeviceRowProps,
     };
+    use waft_ui_gtk::widgets::app_result_row::{AppResultRowProps, ResultKind};
     use waft_ui_gtk::widgets::countdown_bar::CountdownBarWidget;
-    use waft_ui_gtk::widgets::feature_toggle::{FeatureToggleOutput, FeatureToggleProps, FeatureToggleWidget};
+    use waft_ui_gtk::widgets::feature_toggle::{
+        FeatureToggleOutput, FeatureToggleProps, FeatureToggleWidget,
+    };
     use waft_ui_gtk::widgets::search_result_list::{
         SearchResultListOutput, SearchResultListProps, SearchResultListWidget,
     };
-    use waft_ui_gtk::widgets::app_result_row::{AppResultRowProps, ResultKind};
     use waft_ui_gtk::widgets::status_cycle_button::{StatusCycleButtonWidget, StatusOption};
 
     fn app_item(name: &str) -> AppResultRowProps {
@@ -451,11 +452,7 @@ fn smoke_stage4_widgets() {
 
     // Search result list with three rows, second selected.
     let list = SearchResultListWidget::build(&SearchResultListProps {
-        items: vec![
-            app_item("Firefox"),
-            app_item("Files"),
-            app_item("Terminal"),
-        ],
+        items: vec![app_item("Firefox"), app_item("Files"), app_item("Terminal")],
         selected: 1,
     });
     list.connect_output(|_out: SearchResultListOutput| {});
@@ -464,9 +461,18 @@ fn smoke_stage4_widgets() {
         "us",
         "input-keyboard-symbolic",
         &[
-            StatusOption { id: "us".to_string(), label: "US".to_string() },
-            StatusOption { id: "de".to_string(), label: "DE".to_string() },
-            StatusOption { id: "cs".to_string(), label: "CS".to_string() },
+            StatusOption {
+                id: "us".to_string(),
+                label: "US".to_string(),
+            },
+            StatusOption {
+                id: "de".to_string(),
+                label: "DE".to_string(),
+            },
+            StatusOption {
+                id: "cs".to_string(),
+                label: "CS".to_string(),
+            },
         ],
     );
     cycle.connect_output(|_out| {});

@@ -4857,14 +4857,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "waft-ipc"
-version = "0.1.0"
-dependencies = [
- "log",
- "tokio",
-]
-
-[[package]]
 name = "waft-launcher"
 version = "0.1.0"
 dependencies = [
@@ -4923,7 +4915,6 @@ dependencies = [
  "waft-client",
  "waft-config",
  "waft-core",
- "waft-ipc",
  "waft-protocol",
  "waft-ui-gtk",
  "wayland-client",

@@ -8,6 +8,7 @@ mod components;
 mod dbus;
 mod features;
 mod i18n;
+mod ipc;
 mod layout;
 mod menu_state;
 pub mod store;

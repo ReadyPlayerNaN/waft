@@ -109,9 +109,7 @@ fn ab_capture_all() {
     use waft_ui_gtk::widgets::feature_toggle::{FeatureToggleProps, FeatureToggleWidget};
     use waft_ui_gtk::widgets::info_card::InfoCardWidget;
     use waft_ui_gtk::widgets::menu_chevron::{MenuChevronProps, MenuChevronWidget};
-    use waft_ui_gtk::widgets::search_result_list::{
-        SearchResultListProps, SearchResultListWidget,
-    };
+    use waft_ui_gtk::widgets::search_result_list::{SearchResultListProps, SearchResultListWidget};
     use waft_ui_gtk::widgets::slider::{SliderRenderProps, SliderWidget};
     use waft_ui_gtk::widgets::status_cycle_button::{StatusCycleButtonWidget, StatusOption};
     use waft_ui_gtk::widgets::toggle_button::{ToggleButtonProps, ToggleButtonWidget};
@@ -253,21 +251,25 @@ fn ab_capture_all() {
         "us",
         "input-keyboard-symbolic",
         &[
-            StatusOption { id: "us".to_string(), label: "US".to_string() },
-            StatusOption { id: "de".to_string(), label: "DE".to_string() },
+            StatusOption {
+                id: "us".to_string(),
+                label: "US".to_string(),
+            },
+            StatusOption {
+                id: "de".to_string(),
+                label: "DE".to_string(),
+            },
         ],
     );
 
     let countdown = CountdownBarWidget::new(10_000);
 
-    let app_item = |name: &str| {
-        waft_ui_gtk::widgets::app_result_row::AppResultRowProps {
-            name: name.to_string(),
-            icon: "application-x-executable-symbolic".to_string(),
-            kind: waft_ui_gtk::widgets::app_result_row::ResultKind::App,
-            highlight_markup: None,
-            subtitle: None,
-        }
+    let app_item = |name: &str| waft_ui_gtk::widgets::app_result_row::AppResultRowProps {
+        name: name.to_string(),
+        icon: "application-x-executable-symbolic".to_string(),
+        kind: waft_ui_gtk::widgets::app_result_row::ResultKind::App,
+        highlight_markup: None,
+        subtitle: None,
     };
     let list = SearchResultListWidget::build(&SearchResultListProps {
         items: vec![
@@ -315,9 +317,7 @@ fn ab_capture_all() {
     let bt_row = BluetoothDeviceRow::build(&BluetoothDeviceRowProps {
         device_type: "headphones".to_string(),
         name: "WH-1000XM4".to_string(),
-        battery_icon: Some(
-            waft_ui_gtk::bluetooth::device_row::battery_icon_name(80).to_string(),
-        ),
+        battery_icon: Some(waft_ui_gtk::bluetooth::device_row::battery_icon_name(80).to_string()),
         connected: true,
         transitioning: false,
     });
@@ -361,10 +361,34 @@ fn ab_capture_all() {
         description: None,
     });
     let day_cells: Vec<_> = [
-        DayCellProps { day: 3, current_month: true, today: true, selected: true, event_count: 2 },
-        DayCellProps { day: 4, current_month: false, today: false, selected: false, event_count: 0 },
-        DayCellProps { day: 17, current_month: true, today: false, selected: false, event_count: 5 },
-        DayCellProps { day: 28, current_month: true, today: false, selected: false, event_count: 0 },
+        DayCellProps {
+            day: 3,
+            current_month: true,
+            today: true,
+            selected: true,
+            event_count: 2,
+        },
+        DayCellProps {
+            day: 4,
+            current_month: false,
+            today: false,
+            selected: false,
+            event_count: 0,
+        },
+        DayCellProps {
+            day: 17,
+            current_month: true,
+            today: false,
+            selected: false,
+            event_count: 5,
+        },
+        DayCellProps {
+            day: 28,
+            current_month: true,
+            today: false,
+            selected: false,
+            event_count: 0,
+        },
     ]
     .iter()
     .map(|props| {
@@ -477,8 +501,14 @@ fn ab_capture_all() {
             "us",
             "input-keyboard-symbolic",
             &[
-                StatusOption { id: "us".to_string(), label: "US".to_string() },
-                StatusOption { id: "de".to_string(), label: "DE".to_string() },
+                StatusOption {
+                    id: "us".to_string(),
+                    label: "US".to_string(),
+                },
+                StatusOption {
+                    id: "de".to_string(),
+                    label: "DE".to_string(),
+                },
             ],
         )
         .widget(),

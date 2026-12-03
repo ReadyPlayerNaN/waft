@@ -16,12 +16,12 @@
 //!
 //! NOTE: This module intentionally does not depend on GTK/Relm4.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
-use crate::{IpcCommand, IpcError, command_to_json_line, parse_command_from_json};
+use super::command::{IpcCommand, IpcError, command_to_json_line, parse_command_from_json};
 
 /// IPC runtime error.
 #[derive(Debug)]
@@ -87,21 +87,6 @@ pub async fn send_command(socket: &Path, cmd: IpcCommand) -> Result<String, IpcN
 
     let req = command_to_json_line(cmd);
     stream.write_all(req.as_bytes()).await?;
-    stream.shutdown().await?;
-
-    let mut buf = Vec::new();
-    let _ = stream.read_to_end(&mut buf).await?;
-    Ok(String::from_utf8_lossy(&buf).trim().to_string())
-}
-
-/// Like `send_command`, but send an arbitrary JSON payload (legacy-compatible).
-pub async fn send_raw_json(socket: &Path, json: &str) -> Result<String, IpcNetError> {
-    let mut stream = UnixStream::connect(socket).await.map_err(map_connect_err)?;
-
-    stream.write_all(json.as_bytes()).await?;
-    if !json.ends_with('\n') {
-        stream.write_all(b"\n").await?;
-    }
     stream.shutdown().await?;
 
     let mut buf = Vec::new();
@@ -217,33 +202,6 @@ where
     let _ = stream.write_all(b"\n").await;
     let _ = stream.shutdown().await;
     Ok(())
-}
-
-/// Helper for cleaning up the socket file on graceful shutdown.
-///
-/// This is optional; stale sockets are handled by `try_become_server` anyway.
-pub fn cleanup_socket_file(socket: &Path) {
-    let _ = std::fs::remove_file(socket);
-}
-
-/// Convenience: create parent directory for a socket path if needed.
-///
-/// Typically not required for XDG_RUNTIME_DIR sockets, but useful if you change policy.
-pub fn ensure_parent_dir(socket: &Path) -> Result<(), std::io::Error> {
-    if let Some(parent) = socket.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    Ok(())
-}
-
-/// Convenience: convert a `PathBuf` to a best-effort owned path string for logs.
-pub fn socket_display(socket: &Path) -> String {
-    socket.to_string_lossy().to_string()
-}
-
-/// Convenience: normalized socket path for tests/logging (no filesystem interaction).
-pub fn normalize_socket_path(socket: &Path) -> PathBuf {
-    socket.to_path_buf()
 }
 
 #[cfg(test)]
