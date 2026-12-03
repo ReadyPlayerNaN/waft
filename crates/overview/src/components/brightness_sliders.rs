@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use waft_protocol::entity;
-use waft_ui_gtk::vdom::Component;
 use waft_ui_gtk::widgets::slider::{SliderRenderOutput, SliderRenderProps, SliderWidget};
 
 use super::entity_keyed_base::{ContainerEntry, EntityKeyedContainer};

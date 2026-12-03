@@ -3,9 +3,13 @@
 //! A horizontal button row showing a connection name and a spinner/switch
 //! indicator for connection state. Reusable for VPN, ethernet profiles, etc.
 
-use crate::icons::Icon;
-use crate::vdom::primitives::{VBox, VCustomButton, VIcon, VLabel, VSpinner, VSwitch};
-use crate::vdom::{RenderCallback, RenderComponent, RenderFn, VNode};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use waft_core::Callback;
+
+use crate::icons::{Icon, IconWidget};
 
 /// Properties for initializing a connection row.
 #[derive(Clone, PartialEq)]
@@ -22,61 +26,105 @@ pub enum ConnectionRowOutput {
     Toggle,
 }
 
-pub struct ConnectionRowRender;
-
-impl RenderFn for ConnectionRowRender {
-    type Props = ConnectionRowProps;
-    type Output = ConnectionRowOutput;
-
-    fn render(props: &Self::Props, emit: &RenderCallback<Self::Output>) -> VNode {
-        let emit = emit.clone();
-
-        let icon_box = VBox::horizontal(4)
-            .valign(gtk::Align::Center)
-            .child(VNode::icon(
-                VIcon::new(
-                    props
-                        .icon
-                        .as_ref()
-                        .map(|name| vec![Icon::Themed(name.clone())])
-                        .unwrap_or_default(),
-                    16,
-                )
-                .visible(props.icon.is_some()),
-            ));
-
-        let right_box = VBox::horizontal(4)
-            .valign(gtk::Align::Center)
-            .child(VNode::spinner(
-                VSpinner::new(props.transitioning).visible(props.transitioning),
-            ))
-            .child(VNode::switch(
-                VSwitch::new(props.active)
-                    .sensitive(false)
-                    .css_class("device-switch"),
-            ));
-
-        let inner = VBox::horizontal(8)
-            .child(VNode::vbox(icon_box))
-            .child(VNode::label(
-                VLabel::new(&props.name)
-                    .hexpand(true)
-                    .xalign(0.0)
-                    .ellipsize(gtk::pango::EllipsizeMode::End),
-            ))
-            .child(VNode::vbox(right_box));
-
-        VNode::custom_button(
-            VCustomButton::new(VNode::vbox(inner))
-                .css_classes(["flat", "device-row"])
-                .sensitive(!props.transitioning)
-                .on_click(move || {
-                    if let Some(ref cb) = *emit.borrow() {
-                        cb(ConnectionRowOutput::Toggle);
-                    }
-                }),
-        )
-    }
+/// Dumb widget: built once, updated in place, emits [`ConnectionRowOutput::Toggle`].
+pub struct ConnectionRow {
+    button: gtk::Button,
+    icon: IconWidget,
+    name_label: gtk::Label,
+    spinner: gtk::Spinner,
+    display_switch: gtk::Switch,
+    output: Callback<ConnectionRowOutput>,
 }
 
-pub type ConnectionRow = RenderComponent<ConnectionRowRender>;
+impl ConnectionRow {
+    fn apply_props(&self, props: &ConnectionRowProps) {
+        let hints: Vec<Icon> = props
+            .icon
+            .as_ref()
+            .map(|name| vec![Icon::Themed(name.clone())])
+            .unwrap_or_default();
+        self.icon.update_icon(&hints);
+        self.icon.widget().set_visible(props.icon.is_some());
+        self.name_label.set_text(&props.name);
+        self.spinner.set_spinning(props.transitioning);
+        self.spinner.set_visible(props.transitioning);
+        self.display_switch.set_active(props.active);
+        self.button.set_sensitive(!props.transitioning);
+    }
+
+    pub fn build(props: &ConnectionRowProps) -> Self {
+        let output: Callback<ConnectionRowOutput> = Rc::new(RefCell::new(None));
+
+        let icon = IconWidget::with_fallback(
+            &props
+                .icon
+                .as_ref()
+                .map(|name| vec![Icon::Themed(name.clone())])
+                .unwrap_or_default(),
+            16,
+            true,
+        );
+        icon.widget().set_visible(props.icon.is_some());
+        let icon_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        icon_box.set_valign(gtk::Align::Center);
+        icon_box.append(icon.widget());
+
+        let name_label = gtk::Label::new(Some(&props.name));
+        name_label.set_hexpand(true);
+        name_label.set_xalign(0.0);
+        name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+
+        let spinner = gtk::Spinner::new();
+        spinner.set_spinning(props.transitioning);
+        spinner.set_visible(props.transitioning);
+
+        let display_switch = gtk::Switch::new();
+        display_switch.set_active(props.active);
+        display_switch.set_sensitive(false);
+        display_switch.set_css_classes(&["device-switch"]);
+
+        let right_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        right_box.set_valign(gtk::Align::Center);
+        right_box.append(&spinner);
+        right_box.append(&display_switch);
+
+        let button = gtk::Button::new();
+        button.set_css_classes(&["flat", "device-row"]);
+
+        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        inner.append(&icon_box);
+        inner.append(&name_label);
+        inner.append(&right_box);
+        button.set_child(Some(&inner));
+
+        let output_for_click = Rc::clone(&output);
+        button.connect_clicked(move |_| {
+            if let Some(ref cb) = *output_for_click.borrow() {
+                cb(ConnectionRowOutput::Toggle);
+            }
+        });
+
+        let this = Self {
+            button,
+            icon,
+            name_label,
+            spinner,
+            display_switch,
+            output,
+        };
+        this.apply_props(props);
+        this
+    }
+
+    pub fn update(&self, props: &ConnectionRowProps) {
+        self.apply_props(props);
+    }
+
+    pub fn widget(&self) -> gtk::Widget {
+        self.button.clone().upcast()
+    }
+
+    pub fn connect_output<F: Fn(ConnectionRowOutput) + 'static>(&self, callback: F) {
+        *self.output.borrow_mut() = Some(Box::new(callback));
+    }
+}

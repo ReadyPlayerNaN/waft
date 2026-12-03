@@ -6,8 +6,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::vdom::primitives::VBox;
-use crate::vdom::{Component, RenderCallback, RenderComponent, RenderFn, VNode};
+use gtk::prelude::*;
+
 use crate::widget_base::WidgetBase;
 
 /// Properties for the drop zone.
@@ -23,39 +23,11 @@ pub struct DropZoneProps {
 
 pub enum DropZoneOutput {}
 
-/// Pure render function for the drop zone visual.
-pub struct DropZoneRender;
-
-impl RenderFn for DropZoneRender {
-    type Props = DropZoneProps;
-    type Output = DropZoneOutput;
-
-    fn render(props: &Self::Props, _emit: &RenderCallback<Self::Output>) -> VNode {
-        let mut vbox = VBox::horizontal(0).css_class("drop-zone");
-
-        if props.visible {
-            vbox = vbox.css_class("visible");
-        }
-
-        if props.hover {
-            vbox = vbox.css_class("hover");
-        }
-
-        VNode::vbox(vbox)
-    }
-}
-
-/// Type alias for the drop zone component.
-pub type DropZoneComponent = RenderComponent<DropZoneRender>;
-
-/// Backward-compatible wrapper for DropZone.
-///
-/// Provides a stateful interface that tracks index, visible, and hover states
-/// and updates the render component accordingly.
+/// Dumb widget: a thin box whose CSS classes reflect visible/hover state.
 #[derive(Clone)]
 pub struct DropZone {
     pub root: gtk::Widget,
-    inner: Rc<DropZoneComponent>,
+    box_: gtk::Box,
     index: Rc<RefCell<usize>>,
     visible: Rc<RefCell<bool>>,
     hover: Rc<RefCell<bool>>,
@@ -64,16 +36,30 @@ pub struct DropZone {
 impl DropZone {
     /// Create a new drop zone.
     pub fn new(props: &DropZoneProps) -> Self {
-        let inner = Rc::new(DropZoneComponent::build(props));
-        let root = inner.widget();
+        let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let root = box_.clone().upcast::<gtk::Widget>();
 
-        Self {
+        let this = Self {
             root,
-            inner,
+            box_,
             index: Rc::new(RefCell::new(props.index)),
             visible: Rc::new(RefCell::new(props.visible)),
             hover: Rc::new(RefCell::new(props.hover)),
+        };
+        this.apply_classes();
+        this
+    }
+
+    fn apply_classes(&self) {
+        // The reconciler replaces the full class list on every update.
+        let mut classes = vec!["drop-zone"];
+        if *self.visible.borrow() {
+            classes.push("visible");
         }
+        if *self.hover.borrow() {
+            classes.push("hover");
+        }
+        self.box_.set_css_classes(&classes);
     }
 
     /// Get the insert index for this drop zone.
@@ -89,22 +75,13 @@ impl DropZone {
     /// Show or hide the drop zone.
     pub fn set_visible(&self, visible: bool) {
         *self.visible.borrow_mut() = visible;
-        self.update_render();
+        self.apply_classes();
     }
 
     /// Set hover state (highlighted when true).
     pub fn set_hover(&self, hover: bool) {
         *self.hover.borrow_mut() = hover;
-        self.update_render();
-    }
-
-    fn update_render(&self) {
-        let props = DropZoneProps {
-            index: *self.index.borrow(),
-            visible: *self.visible.borrow(),
-            hover: *self.hover.borrow(),
-        };
-        self.inner.update(&props);
+        self.apply_classes();
     }
 }
 

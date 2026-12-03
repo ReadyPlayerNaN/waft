@@ -1,4 +1,4 @@
-//! Declarative info card widget.
+//! Info card widget.
 //!
 //! A card with icon, title, and optional description.
 //! Layout: `[Icon 32x32] [Title (bold) / Description (dim)]`
@@ -6,9 +6,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::icons::Icon;
-use crate::vdom::primitives::{VBox, VIcon, VLabel};
-use crate::vdom::{Component, RenderCallback, RenderComponent, RenderFn, VNode};
+use gtk::prelude::*;
+
+use crate::icons::{Icon, IconWidget};
+use crate::widget_base::WidgetBase;
 
 /// Properties for the info card.
 #[derive(Clone, PartialEq, Debug)]
@@ -18,53 +19,74 @@ pub struct InfoCardProps {
     pub description: Option<String>,
 }
 
-pub struct InfoCardRender;
+/// Dumb widget internals: built once, updated in place.
+struct InfoCardInner {
+    root: gtk::Box,
+    icon: IconWidget,
+    title: gtk::Label,
+    description: gtk::Label,
+}
 
-impl RenderFn for InfoCardRender {
-    type Props = InfoCardProps;
-    type Output = ();
+impl InfoCardInner {
+    fn build(props: &InfoCardProps) -> Self {
+        let icon = IconWidget::with_fallback(&[Icon::parse(&props.icon)], 32, true);
 
-    fn render(props: &Self::Props, _emit: &RenderCallback<()>) -> VNode {
-        let icon = VIcon::new(vec![Icon::parse(&props.icon)], 32);
+        let title = gtk::Label::new(Some(&props.title));
+        title.add_css_class("title-3");
+        title.set_xalign(0.0);
 
-        let title = VLabel::new(&props.title).css_class("title-3").xalign(0.0);
+        // Always created; visibility tracks `description` so updates can
+        // toggle it in place (the keyed reconciler added/removed it before).
+        let description = gtk::Label::new(
+            Some(props.description.as_deref().unwrap_or_default()),
+        );
+        description.add_css_class("dim-label");
+        description.set_xalign(0.0);
+        description.set_visible(props.description.is_some());
 
-        let mut labels_box = VBox::vertical(0)
-            .valign(gtk::Align::Center)
-            .child(VNode::label(title));
+        let labels_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        labels_box.set_valign(gtk::Align::Center);
+        labels_box.append(&title);
+        labels_box.append(&description);
 
-        // Add description label only if Some
-        if let Some(desc) = &props.description {
-            let description = VLabel::new(desc).css_class("dim-label").xalign(0.0);
-            labels_box = labels_box.child(VNode::label(description));
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        root.append(icon.widget());
+        root.append(&labels_box);
+
+        Self {
+            root,
+            icon,
+            title,
+            description,
         }
+    }
 
-        let content_box = VBox::horizontal(8)
-            .child(VNode::icon(icon))
-            .child(VNode::vbox(labels_box));
-
-        VNode::vbox(content_box)
+    fn apply(&self, props: &InfoCardProps) {
+        self.icon.update_icon(&[Icon::parse(&props.icon)]);
+        self.title.set_text(&props.title);
+        self.description
+            .set_text(props.description.as_deref().unwrap_or_default());
+        self.description.set_visible(props.description.is_some());
     }
 }
 
-/// Wrapper around RenderComponent<InfoCardRender> with state tracking.
+/// Wrapper providing the stateful interface over [`InfoCardInner`].
 #[derive(Clone)]
 pub struct InfoCardWidget {
-    inner: Rc<RenderComponent<InfoCardRender>>,
+    inner: Rc<InfoCardInner>,
     props: Rc<RefCell<InfoCardProps>>,
 }
 
 impl InfoCardWidget {
-    /// Create a new info card widget (backward-compatible factory).
+    /// Create a new info card widget.
     pub fn new(icon: &str, title: &str, description: Option<&str>) -> Self {
         let props = InfoCardProps {
             icon: icon.to_string(),
             title: title.to_string(),
             description: description.map(std::string::ToString::to_string),
         };
-        let inner = Rc::new(RenderComponent::<InfoCardRender>::build(&props));
         Self {
-            inner,
+            inner: Rc::new(InfoCardInner::build(&props)),
             props: Rc::new(RefCell::new(props)),
         }
     }
@@ -73,31 +95,31 @@ impl InfoCardWidget {
     pub fn set_icon(&self, icon: &str) {
         let mut props = self.props.borrow_mut();
         props.icon = icon.to_string();
-        self.inner.update(&*props);
+        self.inner.apply(&props);
     }
 
     /// Update the title text.
     pub fn set_title(&self, title: &str) {
         let mut props = self.props.borrow_mut();
         props.title = title.to_string();
-        self.inner.update(&*props);
+        self.inner.apply(&props);
     }
 
     /// Update the description text and visibility.
     pub fn set_description(&self, description: Option<&str>) {
         let mut props = self.props.borrow_mut();
         props.description = description.map(std::string::ToString::to_string);
-        self.inner.update(&*props);
+        self.inner.apply(&props);
     }
 
     /// Get a reference to the root widget.
     pub fn widget(&self) -> gtk::Widget {
-        self.inner.widget()
+        self.inner.root.clone().upcast()
     }
 }
 
-impl crate::widget_base::WidgetBase for InfoCardWidget {
+impl WidgetBase for InfoCardWidget {
     fn widget(&self) -> gtk::Widget {
-        self.widget()
+        InfoCardWidget::widget(self)
     }
 }

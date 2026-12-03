@@ -118,8 +118,7 @@ fn find_spinner(widget: &gtk::Widget) -> Option<gtk::Spinner> {
     None
 }
 
-#[test]
-fn visual_smoke_menu_rows() {
+fn smoke_menu_rows() {
     if std::env::var("WAFT_VISUAL_SMOKE").as_deref() != Ok("1") || !init_adw() {
         return;
     }
@@ -236,4 +235,123 @@ fn visual_smoke_menu_rows() {
             break;
         }
     }
+}
+
+fn smoke_stage3_widgets() {
+    if std::env::var("WAFT_VISUAL_SMOKE").as_deref() != Ok("1") || !init_adw() {
+        return;
+    }
+    crate::ui::main_window::MainWindowWidget::apply_css();
+
+    let out_dir = output_dir();
+    std::fs::create_dir_all(&out_dir).expect("create output dir");
+
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data("window { background: #242432; }");
+    gtk::style_context_add_provider_for_display(
+        &gtk::gdk::Display::default().expect("display"),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+    );
+
+    use waft_ui_gtk::widgets::connection_row::{
+        ConnectionRow, ConnectionRowOutput, ConnectionRowProps,
+    };
+    use waft_ui_gtk::widgets::drop_zone::{DropZone, DropZoneProps};
+    use waft_ui_gtk::widgets::info_card::InfoCardWidget;
+    use waft_ui_gtk::widgets::menu_chevron::{MenuChevronProps, MenuChevronWidget};
+    use waft_ui_gtk::widgets::slider::{SliderRenderOutput, SliderRenderProps, SliderWidget};
+    use waft_ui_gtk::widgets::toggle_button::{ToggleButtonProps, ToggleButtonWidget};
+
+    // Idle row: icon + name + switch ON.
+    let idle = ConnectionRow::build(&ConnectionRowProps {
+        name: "kiwi".to_string(),
+        active: true,
+        transitioning: false,
+        icon: Some("network-vpn-symbolic".to_string()),
+    });
+    idle.connect_output(|_out: ConnectionRowOutput| {});
+
+    // Transitioning row: spinner shown, button insensitive, switch OFF.
+    let transitioning = ConnectionRow::build(&ConnectionRowProps {
+        name: "connecting-to-work-vpn-with-a-very-long-name".to_string(),
+        active: false,
+        transitioning: true,
+        icon: None,
+    });
+
+    let card = InfoCardWidget::new("weather-clear-symbolic", "12°C", Some("Partly cloudy"));
+    card.set_title("13°C");
+
+    let slider = SliderWidget::build(&SliderRenderProps {
+        icon: "brightness-display-symbolic".to_string(),
+        value: 0.65,
+        disabled: false,
+        expandable: true,
+        expanded: false,
+    });
+    slider.connect_output(|_out: SliderRenderOutput| {});
+
+    let toggled_on = ToggleButtonWidget::new(ToggleButtonProps {
+        icon: "starred-symbolic".to_string(),
+        active: true,
+    });
+
+    let chevron_expanded = MenuChevronWidget::build(&MenuChevronProps { expanded: true });
+    let chevron_closed = MenuChevronWidget::build(&MenuChevronProps { expanded: false });
+
+    let drop_zone = DropZone::new(&DropZoneProps {
+        index: 2,
+        visible: true,
+        hover: false,
+    });
+
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    column.set_margin_top(12);
+    column.set_margin_bottom(12);
+    column.set_margin_start(12);
+    column.set_margin_end(12);
+    for widget in [
+        idle.widget(),
+        transitioning.widget(),
+        card.widget(),
+        slider.widget(),
+        toggled_on.widget(),
+        chevron_closed.widget(),
+        chevron_expanded.widget(),
+        drop_zone.root.clone(),
+    ] {
+        column.append(&widget);
+    }
+
+    let window = gtk::Window::new();
+    window.set_default_size(460, 360);
+    window.set_child(Some(&column));
+    window.present();
+    pump_without_frames(30);
+
+    // Props -> widget contract assertions.
+    assert!(idle.widget().is_sensitive());
+    assert!(!transitioning.widget().is_sensitive());
+    drop_zone.set_hover(true);
+    drop_zone.set_visible(false);
+    assert!(!drop_zone.root.has_css_class("visible"));
+    assert!(drop_zone.root.has_css_class("hover"));
+    let _ = &toggled_on;
+    let _ = &chevron_closed;
+    let _ = &chevron_expanded;
+
+    let png = out_dir.join("stage3_widgets.png");
+    snapshot_window(&window, &png).expect("capture stage 3 smoke screenshot");
+}
+
+/// Single GTK entry point: GTK widgets must be touched from one thread only,
+/// so all captures run sequentially in this one test (see components/mod.rs).
+#[test]
+fn visual_smoke() {
+    if std::env::var("WAFT_VISUAL_SMOKE").as_deref() != Ok("1") || !init_adw() {
+        return;
+    }
+    smoke_menu_rows();
+    smoke_stage3_widgets();
 }
