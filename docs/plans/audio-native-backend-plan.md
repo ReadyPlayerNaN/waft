@@ -75,7 +75,19 @@ bin keeps the existing `AudioBackend` enum shape (`Native` replaces `Pactl`/`Wpc
    wpctl monitor. Live-verified: change event ~50 ms after a volume change on
    the real session; partial info updates (no media.class) no longer evict
    known nodes (eviction only via global_remove).
-3. **Actions**: set-volume, toggle-mute, set-default (node props + metadata) - NEXT.
+3. **Actions** - DONE: `NativeCommand` (SetVolume/SetMute/SetDefault) rides the
+   `pw::channel` into the mainloop thread and executes against the bound node
+   proxies (`set_param` with a hand-built Props pod: `channelVolumes` array at
+   the node's channel count, matching wpctl's wire behavior; scalar untouched)
+   or the default metadata (`{"name": ...}` as `Spa:String:JSON`). Commands are
+   fire-and-forget; confirmation arrives via the param push -> change event
+   path. `build_props_pod` is round-trip unit-tested through the raw parser.
+   Live-verified end-to-end: SetVolume on the waft_test sink updates the mirror
+   to the new cubic value via the command path. Set-default changes session
+   routing and is therefore not exercised live (code path matches wpctl's
+   metadata write). Note: this stage introduced the module's `unsafe_code`
+   allow - libspa pod builders/readers are FFI; confined to this module with
+   round-trip tests on both directions.
 4. **Cards**: profiles + ports (Device params).
 5. **Virtual devices**: null-sink/source/duplex create/remove + `virtual_device_config.toml`
    persistence parity.
