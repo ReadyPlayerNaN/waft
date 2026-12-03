@@ -135,8 +135,12 @@ impl IconWidget {
                 }
                 false
             }
-            Icon::Bytes(_b) => {
-                // TODO: Implement icon parsing from bytes
+            Icon::Bytes(b) => {
+                if let Ok(tex) = gtk::gdk::Texture::from_bytes(&gtk::glib::Bytes::from(&b[..])) {
+                    image.set_icon_name(None);
+                    image.set_paintable(Some(&tex));
+                    return true;
+                }
                 false
             }
         }
@@ -278,6 +282,24 @@ mod tests {
     fn test_resolve_no_match() {
         let result = resolve_themed_icon("this-icon-definitely-does-not-exist-12345");
         assert!(result.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires GTK display connection"]
+    fn test_bytes_icon_loads_texture() {
+        if gtk::init().is_err() {
+            return;
+        }
+        // Canonical 1x1 transparent PNG.
+        const PNG_1X1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let widget = IconWidget::new(&[Icon::Bytes(PNG_1X1.to_vec())], 24);
+        assert!(widget.widget().paintable().is_some());
     }
 
     #[test]
