@@ -3,6 +3,8 @@ name = "waft-plugin-awww"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+
 [[bin]]
 name = "waft-awww-daemon"
 path = "bin/waft-awww-daemon.rs"
