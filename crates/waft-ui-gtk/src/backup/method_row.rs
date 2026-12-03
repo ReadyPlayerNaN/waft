@@ -58,8 +58,12 @@ impl BackupMethodRow {
 
         let button = gtk::Button::new();
         button.set_css_classes(&["flat", "device-row"]);
+        button.set_hexpand(false);
+        button.set_vexpand(false);
 
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        inner.set_hexpand(false);
+        inner.set_vexpand(false);
         inner.append(icon.widget());
         inner.append(&name_label);
         inner.append(&display_switch);

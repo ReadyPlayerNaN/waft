@@ -41,6 +41,8 @@ impl SearchResultListWidget {
             let item_props = &props.items[index];
             let row = AppResultRowWidget::build(item_props);
             let button = gtk::Button::new();
+            button.set_hexpand(false);
+            button.set_vexpand(false);
             button.set_child(Some(&row.widget()));
             let output = Rc::clone(&self.output);
             button.connect_clicked(move |_| {
@@ -72,6 +74,8 @@ impl SearchResultListWidget {
     pub fn build(props: &SearchResultListProps) -> Self {
         let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list.add_css_class("search-result-list");
+        list.set_hexpand(false);
+        list.set_vexpand(false);
 
         let output: Callback<SearchResultListOutput> = Rc::new(RefCell::new(None));
         let this = Self {

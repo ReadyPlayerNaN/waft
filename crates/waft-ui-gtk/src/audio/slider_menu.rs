@@ -136,6 +136,8 @@ impl AudioSliderMenu {
 
         let menu_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         menu_box.add_css_class("menu-content");
+        menu_box.set_hexpand(false);
+        menu_box.set_vexpand(false);
 
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
@@ -145,6 +147,8 @@ impl AudioSliderMenu {
         revealer.set_child(Some(&menu_box));
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.set_hexpand(false);
+        root.set_vexpand(false);
         root.append(&slider.widget());
         root.append(&revealer);
 

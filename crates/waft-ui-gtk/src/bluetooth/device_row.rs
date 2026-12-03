@@ -101,6 +101,8 @@ impl BluetoothDeviceRow {
 
         let icon_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         icon_box.set_valign(gtk::Align::Center);
+        icon_box.set_hexpand(false);
+        icon_box.set_vexpand(false);
         icon_box.append(device_icon_widget.widget());
         icon_box.append(battery_icon.widget());
 
@@ -120,14 +122,20 @@ impl BluetoothDeviceRow {
 
         let right_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         right_box.set_valign(gtk::Align::Center);
+        right_box.set_hexpand(false);
+        right_box.set_vexpand(false);
         right_box.append(&spinner);
         right_box.append(&display_switch);
 
         let button = gtk::Button::new();
         button.set_css_classes(&["flat", "device-row"]);
+        button.set_hexpand(false);
+        button.set_vexpand(false);
         button.set_sensitive(!props.transitioning);
 
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        inner.set_hexpand(false);
+        inner.set_vexpand(false);
         inner.append(&icon_box);
         inner.append(&name_label);
         inner.append(&right_box);

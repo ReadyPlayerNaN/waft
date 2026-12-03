@@ -37,6 +37,8 @@ impl DropZone {
     /// Create a new drop zone.
     pub fn new(props: &DropZoneProps) -> Self {
         let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        box_.set_hexpand(false);
+        box_.set_vexpand(false);
         let root = box_.clone().upcast::<gtk::Widget>();
 
         let this = Self {

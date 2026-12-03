@@ -69,6 +69,8 @@ impl FeatureToggleMenuButton {
 
         let icon_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         icon_box.set_valign(gtk::Align::Center);
+        icon_box.set_hexpand(false);
+        icon_box.set_vexpand(false);
         icon_box.append(primary_icons.widget());
         icon_box.append(secondary_icons.widget());
 
@@ -90,13 +92,19 @@ impl FeatureToggleMenuButton {
         }
         let right_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         right_box.set_valign(gtk::Align::Center);
+        right_box.set_hexpand(false);
+        right_box.set_vexpand(false);
         right_box.append(&display_switch);
 
         let button = gtk::Button::new();
         button.add_css_class("flat");
         button.add_css_class("device-row");
+        button.set_hexpand(false);
+        button.set_vexpand(false);
 
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        inner.set_hexpand(false);
+        inner.set_vexpand(false);
         inner.append(&icon_box);
         inner.append(&name_label);
         inner.append(&spinner);

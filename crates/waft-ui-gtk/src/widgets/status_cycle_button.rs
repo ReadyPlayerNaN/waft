@@ -41,11 +41,15 @@ impl StatusCycleButtonInner {
         let label = gtk::Label::new(Some(&Self::find_label(&props.value, &props.options)));
 
         let box_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        box_content.set_hexpand(false);
+        box_content.set_vexpand(false);
         box_content.append(icon.widget());
         box_content.append(&label);
 
         let button = gtk::Button::new();
         button.set_css_classes(&["flat", "status-cycle-button"]);
+        button.set_hexpand(false);
+        button.set_vexpand(false);
         button.set_sensitive(props.options.len() >= 2);
         button.set_child(Some(&box_content));
 

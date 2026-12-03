@@ -34,6 +34,7 @@ impl InfoCardInner {
         let title = gtk::Label::new(Some(&props.title));
         title.add_css_class("title-3");
         title.set_xalign(0.0);
+        title.set_hexpand(false);
 
         // Always created; visibility tracks `description` so updates can
         // toggle it in place (the keyed reconciler added/removed it before).
@@ -42,14 +43,19 @@ impl InfoCardInner {
         );
         description.add_css_class("dim-label");
         description.set_xalign(0.0);
+        description.set_hexpand(false);
         description.set_visible(props.description.is_some());
 
         let labels_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         labels_box.set_valign(gtk::Align::Center);
+        labels_box.set_hexpand(false);
+        labels_box.set_vexpand(false);
         labels_box.append(&title);
         labels_box.append(&description);
 
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        root.set_hexpand(false);
+        root.set_vexpand(false);
         root.append(icon.widget());
         root.append(&labels_box);
 

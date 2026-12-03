@@ -90,11 +90,13 @@ impl FeatureToggleInner {
         let title = gtk::Label::new(Some(&props.title));
         title.set_css_classes(&["heading", "title"]);
         title.set_xalign(0.0);
+        title.set_hexpand(false);
 
         // Details label inside a slide-down revealer; visibility tracks
         // `details` (the vdom version swapped an empty label in when absent).
         let details_label =
             gtk::Label::new(Some(props.details.as_deref().unwrap_or_default()));
+        details_label.set_hexpand(false);
         details_label.set_css_classes(&details_label_classes());
         details_label.set_xalign(0.0);
         let details_revealer = gtk::Revealer::builder()
@@ -106,6 +108,8 @@ impl FeatureToggleInner {
 
         let text_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text_box.set_valign(gtk::Align::Center);
+        text_box.set_hexpand(false);
+        text_box.set_vexpand(false);
         text_box.append(&title);
         text_box.append(&details_revealer);
 
@@ -113,6 +117,8 @@ impl FeatureToggleInner {
         let icon = IconWidget::with_fallback(&[Icon::Themed(props.icon.clone())], 24, true);
         let main_content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         main_content.set_valign(gtk::Align::Center);
+        main_content.set_hexpand(false);
+        main_content.set_vexpand(false);
         main_content.append(icon.widget());
         main_content.append(&text_box);
 
@@ -129,6 +135,7 @@ impl FeatureToggleInner {
         });
         let expand_button = gtk::Button::new();
         expand_button.add_css_class("toggle-expand");
+        expand_button.set_hexpand(false);
         expand_button.set_vexpand(true);
         expand_button.set_sensitive(buttons_sensitive(props));
         expand_button.set_child(Some(&chevron.widget()));

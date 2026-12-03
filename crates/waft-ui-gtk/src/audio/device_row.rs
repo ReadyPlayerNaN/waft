@@ -88,6 +88,8 @@ impl AudioDeviceRow {
 
         let icon_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         icon_box.set_valign(gtk::Align::Center);
+        icon_box.set_hexpand(false);
+        icon_box.set_vexpand(false);
         icon_box.append(device_icon.widget());
         icon_box.append(connection_icon.widget());
 
@@ -101,12 +103,18 @@ impl AudioDeviceRow {
         active_icon.widget().set_visible(props.active);
         let right_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         right_box.set_valign(gtk::Align::Center);
+        right_box.set_hexpand(false);
+        right_box.set_vexpand(false);
         right_box.append(active_icon.widget());
 
         let button = gtk::Button::new();
         button.set_css_classes(&["flat", "device-row"]);
+        button.set_hexpand(false);
+        button.set_vexpand(false);
 
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        inner.set_hexpand(false);
+        inner.set_vexpand(false);
         inner.append(&icon_box);
         inner.append(&name_label);
         inner.append(&right_box);

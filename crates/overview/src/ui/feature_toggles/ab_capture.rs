@@ -1,0 +1,376 @@
+//! A/B pixel-diff capture harness for the VDOM removal.
+//!
+//! This file is intentionally tree-agnostic: the identical file is placed in
+//! a pre-conversion worktree (old, vdom-based widgets) and in the current
+//! tree (new, dumb widgets). Both render the same widgets with the same
+//! props into the same window layout and capture one PNG each; a gated
+//! compare test then reports differing pixels.
+//!
+//! ```sh
+//! # old worktree (at the pre-conversion commit):
+//! WAFT_AB_CAPTURE=1 WAFT_AB_OUT=/abs/target/ab/ab_old.png cargo test -p waft-overview ab_capture
+//! # current tree:
+//! WAFT_AB_CAPTURE=1 WAFT_AB_OUT=/abs/target/ab/ab_new.png cargo test -p waft-overview ab_capture
+//! # compare:
+//! WAFT_AB_COMPARE=1 WAFT_OLD_PNG=... WAFT_NEW_PNG=... cargo test -p waft-overview ab_compare
+//! ```
+//!
+//! Determinism rules for byte-equality: all state goes through build props
+//! (revealers/chevrons render their initial state fully revealed without
+//! animating), nothing time-dependent is started (countdown never started),
+//! and captures use the frozen-clock path (spinners render empty in both
+//! trees identically).
+
+#![allow(unused_imports)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use waft_ui_gtk::vdom::Component;
+
+fn init_adw() -> bool {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    static READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    INIT.call_once(|| {
+        let ok = adw::init().is_ok() || gtk::gdk::Display::default().is_some();
+        READY.store(ok, std::sync::atomic::Ordering::Relaxed);
+    });
+    READY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn pump_without_frames(iterations: usize) {
+    let ctx = gtk::glib::MainContext::default();
+    for _ in 0..iterations {
+        ctx.iteration(false);
+    }
+}
+
+fn snapshot_window(window: &gtk::Window, path: &std::path::Path) -> Result<(), String> {
+    let paintable = gtk::WidgetPaintable::new(Some(window));
+    let (w, h) = (window.width() as f64, window.height() as f64);
+    if w <= 0.0 || h <= 0.0 {
+        return Err(format!("no allocation ({w}x{h})"));
+    }
+    let snapshot = gtk::Snapshot::new();
+    paintable.snapshot(&snapshot, w, h);
+    let Some(node) = snapshot.to_node() else {
+        return Err("empty render node".to_string());
+    };
+    let renderer = window.renderer().ok_or("no window renderer")?;
+    let texture = renderer.render_texture(&node, None);
+    texture.save_to_png(path).map_err(|e| e.to_string())?;
+    println!("saved {} ({}x{})", path.display(), w as i32, h as i32);
+    Ok(())
+}
+
+fn out_path() -> std::path::PathBuf {
+    std::env::var("WAFT_AB_OUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/ab/ab.png")
+        })
+}
+
+#[test]
+fn ab_capture_all() {
+    if std::env::var("WAFT_AB_CAPTURE").as_deref() != Ok("1") || !init_adw() {
+        return;
+    }
+    crate::ui::main_window::MainWindowWidget::apply_css();
+
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data("window { background: #242432; }");
+    gtk::style_context_add_provider_for_display(
+        &gtk::gdk::Display::default().expect("display"),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+    );
+
+    use waft_protocol::Urn;
+    use waft_protocol::entity::audio::AudioDeviceKind;
+    use waft_ui_gtk::audio::device_row::{AudioDeviceRow, AudioDeviceRowProps};
+    use waft_ui_gtk::audio::slider_menu::{
+        AudioSliderDevice, AudioSliderMenu, AudioSliderMenuProps,
+    };
+    use waft_ui_gtk::backup::method_row::{BackupMethodRow, BackupMethodRowProps};
+    use waft_ui_gtk::bluetooth::device_row::{BluetoothDeviceRow, BluetoothDeviceRowProps};
+    use waft_ui_gtk::widgets::connection_row::{ConnectionRow, ConnectionRowProps};
+    use waft_ui_gtk::widgets::countdown_bar::CountdownBarWidget;
+    use waft_ui_gtk::widgets::drop_zone::{DropZone, DropZoneProps};
+    use waft_ui_gtk::widgets::feature_toggle::{FeatureToggleProps, FeatureToggleWidget};
+    use waft_ui_gtk::widgets::info_card::InfoCardWidget;
+    use waft_ui_gtk::widgets::menu_chevron::{MenuChevronProps, MenuChevronWidget};
+    use waft_ui_gtk::widgets::search_result_list::{
+        SearchResultListProps, SearchResultListWidget,
+    };
+    use waft_ui_gtk::widgets::slider::{SliderRenderProps, SliderWidget};
+    use waft_ui_gtk::widgets::status_cycle_button::{StatusCycleButtonWidget, StatusOption};
+    use waft_ui_gtk::widgets::toggle_button::{ToggleButtonProps, ToggleButtonWidget};
+
+    // -- stage 1: feature-toggle menu rows ---------------------------------
+    use waft_ui_gtk::icons::Icon;
+    let enabled = crate::ui::feature_toggles::menu_button::FeatureToggleMenuButton::build(
+        &crate::ui::feature_toggles::menu_button::FeatureToggleMenuButtonProps {
+            disabled: false,
+            name: "Bluetooth".to_string(),
+            working: false,
+            primary_icon: vec![Icon::parse("bluetooth-symbolic")],
+            secondary_icon: vec![Icon::parse("system-search-symbolic")],
+            visible: true,
+            switch_active: Some(true),
+        },
+    );
+    let working = crate::ui::feature_toggles::menu_button::FeatureToggleMenuButton::build(
+        &crate::ui::feature_toggles::menu_button::FeatureToggleMenuButtonProps {
+            disabled: true,
+            name: "Wi-Fi".to_string(),
+            working: true,
+            primary_icon: vec![Icon::parse("network-wireless-symbolic")],
+            secondary_icon: vec![],
+            visible: true,
+            switch_active: Some(false),
+        },
+    );
+    let hidden = crate::ui::feature_toggles::menu_button::FeatureToggleMenuButton::build(
+        &crate::ui::feature_toggles::menu_button::FeatureToggleMenuButtonProps {
+            disabled: false,
+            name: "Hidden".to_string(),
+            working: false,
+            primary_icon: vec![],
+            secondary_icon: vec![],
+            visible: false,
+            switch_active: None,
+        },
+    );
+    let info_row = crate::ui::feature_toggles::menu_info_row::FeatureToggleMenuInfoRow::build(
+        &crate::ui::feature_toggles::menu_info_row::FeatureToggleMenuInfoRowProps {
+            label: "Connection".to_string(),
+            value: "headphones-ctl".to_string(),
+        },
+    );
+    let settings_btn =
+        crate::ui::feature_toggles::menu_settings::FeatureToggleMenuSettingsButton::build(
+            &crate::ui::feature_toggles::menu_settings::FeatureToggleMenuSettingsButtonProps {
+                label: "Settings".to_string(),
+                visible: true,
+            },
+        );
+
+    // -- stage 2: overview bluetooth device row -----------------------------
+    let bt_device = crate::ui::feature_toggles::bluetooth_device::BluetoothDeviceRow::build(
+        &crate::ui::feature_toggles::bluetooth_device::BluetoothDeviceRowProps {
+            device_type: "headphones".to_string(),
+            name: "WH-1000XM4".to_string(),
+            connected: true,
+            power: Some(80),
+            transitioning: false,
+        },
+    );
+
+    // -- stage 3: waft-ui-gtk leaf widgets ----------------------------------
+    let chevron_closed = MenuChevronWidget::build(&MenuChevronProps { expanded: false });
+    let chevron_expanded = MenuChevronWidget::build(&MenuChevronProps { expanded: true });
+
+    let idle_row = ConnectionRow::build(&ConnectionRowProps {
+        name: "kiwi".to_string(),
+        active: true,
+        transitioning: false,
+        icon: Some("network-vpn-symbolic".to_string()),
+    });
+    let transitioning_row = ConnectionRow::build(&ConnectionRowProps {
+        name: "connecting-to-work-vpn-with-a-very-long-name".to_string(),
+        active: false,
+        transitioning: true,
+        icon: None,
+    });
+
+    let card = InfoCardWidget::new("weather-clear-symbolic", "13°C", Some("Partly cloudy"));
+
+    let slider_collapsed = SliderWidget::build(&SliderRenderProps {
+        icon: "brightness-display-symbolic".to_string(),
+        value: 0.65,
+        disabled: false,
+        expandable: true,
+        expanded: false,
+    });
+    let slider_expanded = SliderWidget::build(&SliderRenderProps {
+        icon: "audio-volume-high-symbolic".to_string(),
+        value: 0.3,
+        disabled: true,
+        expandable: true,
+        expanded: true,
+    });
+
+    let toggled_on = ToggleButtonWidget::new(ToggleButtonProps {
+        icon: "starred-symbolic".to_string(),
+        active: true,
+    });
+
+    let drop_zone = DropZone::new(&DropZoneProps {
+        index: 2,
+        visible: true,
+        hover: true,
+    });
+
+    // -- stage 4: composed widgets ------------------------------------------
+    let toggle_idle = FeatureToggleWidget::new(
+        FeatureToggleProps {
+            active: false,
+            busy: true,
+            details: None,
+            expandable: true,
+            icon: "microphone-sensitivity-muted-symbolic".to_string(),
+            title: "Microphone".to_string(),
+            menu_id: Some("ab::mic".to_string()),
+            expanded: true,
+        },
+        None,
+    );
+    let toggle_active = FeatureToggleWidget::new(
+        FeatureToggleProps {
+            active: true,
+            busy: false,
+            details: Some("Connected to headphones-ctl".to_string()),
+            expandable: true,
+            icon: "bluetooth-symbolic".to_string(),
+            title: "Bluetooth".to_string(),
+            menu_id: Some("ab::bt".to_string()),
+            expanded: false,
+        },
+        None,
+    );
+
+    let cycle = StatusCycleButtonWidget::new(
+        "us",
+        "input-keyboard-symbolic",
+        &[
+            StatusOption { id: "us".to_string(), label: "US".to_string() },
+            StatusOption { id: "de".to_string(), label: "DE".to_string() },
+        ],
+    );
+
+    let countdown = CountdownBarWidget::new(10_000);
+
+    let app_item = |name: &str| {
+        waft_ui_gtk::widgets::app_result_row::AppResultRowProps {
+            name: name.to_string(),
+            icon: "application-x-executable-symbolic".to_string(),
+            kind: waft_ui_gtk::widgets::app_result_row::ResultKind::App,
+            highlight_markup: None,
+            subtitle: None,
+        }
+    };
+    let list = SearchResultListWidget::build(&SearchResultListProps {
+        items: vec![
+            waft_ui_gtk::widgets::app_result_row::AppResultRowProps {
+                highlight_markup: Some("Fir<b>e</b>fox".to_string()),
+                subtitle: Some("web-browser.desktop".to_string()),
+                ..app_item("Firefox")
+            },
+            app_item("Files"),
+            app_item("Terminal"),
+        ],
+        selected: 1,
+    });
+
+    let menu = AudioSliderMenu::build(&AudioSliderMenuProps {
+        icon: "audio-volume-high-symbolic".to_string(),
+        value: 0.42,
+        disabled: false,
+        expandable: true,
+        expanded: true,
+        devices: vec![
+            AudioSliderDevice {
+                urn: Urn::parse("audio/audio-device/builtin").expect("urn"),
+                props: AudioDeviceRowProps {
+                    device_type: "headphones".to_string(),
+                    connection_type: None,
+                    kind: AudioDeviceKind::Output,
+                    name: "Built-in Speakers".to_string(),
+                    active: true,
+                },
+            },
+            AudioSliderDevice {
+                urn: Urn::parse("audio/audio-device/usb").expect("urn"),
+                props: AudioDeviceRowProps {
+                    device_type: "headset".to_string(),
+                    connection_type: Some("bluetooth".to_string()),
+                    kind: AudioDeviceKind::Output,
+                    name: "USB Headset".to_string(),
+                    active: false,
+                },
+            },
+        ],
+    });
+
+    let bt_row = BluetoothDeviceRow::build(&BluetoothDeviceRowProps {
+        device_type: "headphones".to_string(),
+        name: "WH-1000XM4".to_string(),
+        battery_icon: Some(
+            waft_ui_gtk::bluetooth::device_row::battery_icon_name(80).to_string(),
+        ),
+        connected: true,
+        transitioning: false,
+    });
+
+    let method_row = BackupMethodRow::build(&BackupMethodRowProps {
+        icon: "folder-remote-symbolic".to_string(),
+        name: "Syncthing".to_string(),
+        enabled: true,
+    });
+
+    let audio_row = AudioDeviceRow::build(&AudioDeviceRowProps {
+        device_type: "speaker".to_string(),
+        connection_type: Some("usb".to_string()),
+        kind: AudioDeviceKind::Output,
+        name: "USB Speakers".to_string(),
+        active: false,
+    });
+
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    column.set_margin_top(12);
+    column.set_margin_bottom(12);
+    column.set_margin_start(12);
+    column.set_margin_end(12);
+    for widget in [
+        enabled.widget(),
+        working.widget(),
+        hidden.widget(),
+        info_row.widget(),
+        settings_btn.widget(),
+        bt_device.widget(),
+        chevron_closed.widget(),
+        chevron_expanded.widget(),
+        idle_row.widget(),
+        transitioning_row.widget(),
+        card.widget(),
+        slider_collapsed.widget(),
+        slider_expanded.widget(),
+        toggled_on.widget(),
+        drop_zone.root.clone(),
+        toggle_idle.widget(),
+        toggle_active.widget(),
+        cycle.widget(),
+        countdown.root(),
+        list.widget(),
+        menu.widget(),
+        bt_row.widget(),
+        method_row.widget(),
+        audio_row.widget(),
+    ] {
+        column.append(&widget);
+    }
+
+    let window = gtk::Window::new();
+    window.set_default_size(520, 1100);
+    window.set_child(Some(&column));
+    window.present();
+    pump_without_frames(30);
+
+    let png = out_path();
+    if let Some(parent) = png.parent() {
+        std::fs::create_dir_all(parent).expect("create ab dir");
+    }
+    snapshot_window(&window, &png).expect("ab capture failed");
+}

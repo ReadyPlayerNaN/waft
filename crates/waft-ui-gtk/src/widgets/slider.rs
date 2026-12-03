@@ -252,6 +252,8 @@ impl SliderWidget {
         let icon = IconWidget::with_fallback(&[Icon::Themed(props.icon.clone())], 24, true);
         let icon_button = gtk::Button::new();
         icon_button.add_css_class("slider-icon");
+        icon_button.set_hexpand(false);
+        icon_button.set_vexpand(false);
         icon_button.set_child(Some(icon.widget()));
         {
             let output = Rc::clone(&output);
@@ -289,6 +291,8 @@ impl SliderWidget {
         });
         let expand_button = gtk::Button::new();
         expand_button.add_css_class("slider-expand");
+        expand_button.set_hexpand(false);
+        expand_button.set_vexpand(false);
         expand_button.set_child(Some(&chevron.widget()));
         {
             let output = Rc::clone(&output);
@@ -310,6 +314,8 @@ impl SliderWidget {
 
         // Controls box: icon + scale + expand.
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        controls.set_hexpand(false);
+        controls.set_vexpand(false);
         controls.append(&icon_button);
         controls.append(&scale.wrapper);
         controls.append(&revealer);
@@ -317,6 +323,8 @@ impl SliderWidget {
         // Root box.
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.set_css_classes(&["slider-row"]);
+        root.set_hexpand(false);
+        root.set_vexpand(false);
         root.append(&controls);
 
         let this = Self {
