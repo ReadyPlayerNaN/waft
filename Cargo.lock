@@ -4859,6 +4859,7 @@ dependencies = [
  "waft-i18n",
  "waft-plugin",
  "waft-protocol",
+ "waft-test-harness",
  "zbus",
 ]
 
@@ -4936,11 +4937,11 @@ dependencies = [
  "log",
  "roxmltree",
  "serde",
- "tempfile",
  "tokio",
  "waft-i18n",
  "waft-plugin",
  "waft-protocol",
+ "waft-test-harness",
  "zbus",
  "zvariant",
 ]
@@ -4961,6 +4962,7 @@ dependencies = [
  "waft-i18n",
  "waft-plugin",
  "waft-protocol",
+ "waft-test-harness",
  "zbus",
 ]
 
@@ -5026,6 +5028,7 @@ dependencies = [
  "waft-i18n",
  "waft-plugin",
  "waft-protocol",
+ "waft-test-harness",
  "zbus",
 ]
 

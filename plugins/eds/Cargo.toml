@@ -24,8 +24,8 @@ zvariant = "5"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-tempfile = "3"
 roxmltree = "0.20"
+waft-test-harness = { path = "../../crates/test-harness" }
 
 [lints]
 workspace = true

@@ -8,80 +8,15 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::{Child, Command},
-    sync::{Mutex, Notify},
-};
+use tokio::sync::{Mutex, Notify};
 use waft_plugin::{EntityNotifier, Plugin, StateLocker, Urn};
+use waft_test_harness::TestBus;
 use waft_protocol::entity::{
     accounts::Availability,
     calendar::{self, CalendarSourceState, RefreshOutcome},
 };
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
-struct Bus {
-    child: Child,
-    address: String,
-    _dir: tempfile::TempDir,
-}
-impl Bus {
-    async fn new() -> Self {
-        let dir = tempfile::tempdir().expect("private bus directory");
-        let address = format!("unix:path={}", dir.path().join("bus").display());
-        let mut child = Command::new("dbus-daemon")
-            .args([
-                "--session",
-                "--nofork",
-                "--print-address=1",
-                "--address",
-                &address,
-            ])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("dbus-daemon required");
-        let mut lines = BufReader::new(child.stdout.take().expect("bus stdout")).lines();
-        tokio::time::timeout(Duration::from_secs(2), lines.next_line())
-            .await
-            .expect("startup deadline")
-            .expect("stdout")
-            .expect("bus address");
-        Self {
-            child,
-            address,
-            _dir: dir,
-        }
-    }
-    async fn restart(&mut self) {
-        self.stop().await;
-        let mut child = Command::new("dbus-daemon")
-            .args([
-                "--session",
-                "--nofork",
-                "--print-address=1",
-                "--address",
-                &self.address,
-            ])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("replacement bus");
-        let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
-        lines
-            .next_line()
-            .await
-            .expect("address")
-            .expect("bus listening");
-        self.child = child;
-    }
-    async fn stop(&mut self) {
-        self.child.kill().await.expect("kill bus");
-        self.child.wait().await.expect("reap bus");
-    }
-}
 #[derive(Default)]
 struct Fixture {
     objects: Mutex<Objects>,
@@ -339,7 +274,7 @@ fn item(summary: &str) -> String {
         "BEGIN:VEVENT\nUID:shared@host::é\nSUMMARY:{summary}\nDTSTART:20260216T100000Z\nDTEND:20260216T110000Z\nEND:VEVENT"
     )
 }
-async fn serve(bus: &Bus, fixture: Arc<Fixture>) -> zbus::Connection {
+async fn serve(bus: &TestBus, fixture: Arc<Fixture>) -> zbus::Connection {
     let source_nodes: Vec<_> = fixture
         .objects
         .lock()
@@ -419,7 +354,7 @@ async fn stop_task(task: tokio::task::JoinHandle<()>) {
 #[tokio::test]
 async fn late_registry_and_failed_open_recover_without_restart() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let mut bus = Bus::new().await;
+        let bus = TestBus::start().await;
         let plugin = plugin();
         let supervisor = tokio::spawn(plugin.clone().supervise(Some(bus.address.clone())));
         until(|| plugin.state.lock_or_recover().sync.availability == Availability::Unavailable)
@@ -454,7 +389,7 @@ async fn late_registry_and_failed_open_recover_without_restart() {
 #[tokio::test]
 async fn complete_is_required_and_refresh_returns_before_remote_work() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let mut bus = Bus::new().await;
+        let bus = TestBus::start().await;
         let fixture = Arc::new(Fixture::default());
         *fixture.objects.lock().await = sources(&["fixture"], true);
         *fixture.items.lock().await = vec![item("initial")];
@@ -518,7 +453,7 @@ async fn complete_is_required_and_refresh_returns_before_remote_work() {
 #[tokio::test]
 async fn duplicate_uids_and_shared_backend_cleanup_are_source_local() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let mut bus = Bus::new().await;
+        let bus = TestBus::start().await;
         let fixture = Arc::new(Fixture::default());
         *fixture.objects.lock().await = sources(&["a", "b"], true);
         *fixture.items.lock().await = vec![item("shared")];
@@ -579,7 +514,7 @@ async fn connection_status_signal(service: &zbus::Connection) {
 }
 #[tokio::test]
 async fn initial_attention_invalidated_status_and_offline_signals_remain_sanitized() {
-    let mut bus = Bus::new().await;
+    let bus = TestBus::start().await;
     let fixture = Arc::new(Fixture::default());
     *fixture.objects.lock().await = sources(&["fixture"], true);
     *fixture.items.lock().await = vec![item("cached")];
@@ -698,7 +633,7 @@ async fn initial_attention_invalidated_status_and_offline_signals_remain_sanitiz
 }
 #[tokio::test]
 async fn failed_candidate_and_malformed_configuration_keep_the_previous_snapshot() {
-    let mut bus = Bus::new().await;
+    let bus = TestBus::start().await;
     let fixture = Arc::new(Fixture::default());
     *fixture.objects.lock().await = sources(&["fixture"], true);
     *fixture.items.lock().await = vec![item("old")];
@@ -789,7 +724,7 @@ async fn failed_candidate_and_malformed_configuration_keep_the_previous_snapshot
 }
 #[tokio::test]
 async fn bus_restart_cancels_refresh_and_cannot_reuse_an_old_bus_backend_lease() {
-    let mut bus = Bus::new().await;
+    let mut bus = TestBus::start().await;
     let fixture = Arc::new(Fixture::default());
     *fixture.objects.lock().await = sources(&["fixture"], true);
     *fixture.items.lock().await = vec![item("old bus")];
@@ -923,7 +858,7 @@ async fn check_wire_contract(service: &zbus::Connection, path: &str, interface: 
 }
 #[tokio::test]
 async fn private_bus_mocks_match_pinned_consumed_wire_contracts() {
-    let mut bus = Bus::new().await;
+    let bus = TestBus::start().await;
     let fixture = Arc::new(Fixture::default());
     *fixture.objects.lock().await = sources(&["fixture"], true);
     let service = serve(&bus, fixture).await;
@@ -970,7 +905,7 @@ async fn private_bus_mocks_match_pinned_consumed_wire_contracts() {
 #[tokio::test]
 async fn live_invalidation_during_old_view_disposal_is_not_swallowed() {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let mut bus = Bus::new().await;
+        let bus = TestBus::start().await;
         let fixture = Arc::new(Fixture::default());
         *fixture.objects.lock().await = sources(&["fixture"], true);
         *fixture.items.lock().await = vec![item("initial")];
@@ -1012,7 +947,7 @@ async fn live_invalidation_during_old_view_disposal_is_not_swallowed() {
 #[tokio::test]
 async fn view_churn_replaces_membership_and_retires_server_resources() {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let mut bus = Bus::new().await;
+        let bus = TestBus::start().await;
         let fixture = Arc::new(Fixture::default());
         *fixture.objects.lock().await = sources(&["fixture"], true);
         *fixture.items.lock().await = vec![item("initial")];

@@ -1,22 +1,11 @@
 use super::resync_with_signals;
 use futures_util::StreamExt;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, BufReader};
 
 #[tokio::test]
 async fn resync_buffers_a_burst_then_continues_with_live_signals() {
-    let mut bus = tokio::process::Command::new("dbus-daemon")
-        .args(["--session", "--nofork", "--print-address=1"])
-        .stdout(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("dbus-daemon required");
-    let mut lines = BufReader::new(bus.stdout.take().expect("stdout")).lines();
-    let address = tokio::time::timeout(Duration::from_secs(2), lines.next_line())
-        .await
-        .expect("bus startup deadline")
-        .expect("read address")
-        .expect("address");
+    let bus = waft_test_harness::TestBus::start().await;
+    let address = bus.address.clone();
     let server = zbus::connection::Builder::address(address.as_str())
         .expect("address")
         .build()
@@ -95,6 +84,5 @@ async fn resync_buffers_a_burst_then_continues_with_live_signals() {
     .expect("buffered and live signals must arrive in order");
     drop(stream);
     drop(server);
-    bus.kill().await.expect("stop bus");
-    bus.wait().await.expect("reap bus");
+    bus.stop().await;
 }
