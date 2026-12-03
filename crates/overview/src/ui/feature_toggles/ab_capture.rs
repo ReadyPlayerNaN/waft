@@ -20,6 +20,10 @@
 //! animating), nothing time-dependent is started (countdown never started),
 //! and captures use the frozen-clock path (spinners render empty in both
 //! trees identically).
+//!
+//! Old-tree copies (pre-conversion commits) additionally need
+//! `use waft_ui_gtk::vdom::Component;` after the imports so the vdom-era
+//! `::build`/`.update` trait methods resolve; this tree has no vdom module.
 
 #![allow(unused_imports)]
 
@@ -27,7 +31,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use waft_ui_gtk::vdom::Component;
 
 fn init_adw() -> bool {
     static INIT: std::sync::Once = std::sync::Once::new();

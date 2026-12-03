@@ -16,7 +16,7 @@ states the evidence trail; facts are separated from inferences.
   fixed 2026-12-03 (`pw-dump --monitor` trigger, no polling). Split docs:
   `docs/todo/live-regression-{wallpaper-toggle,audio-pipewire,vpn-wireguard-toggle}.md` |
 | P2.1 Hardcoded daemon admission list | OPEN — protocol/plugin-manifest API change, needs approval |
-| P2.2 Dual UI paradigm (VDOM) | OPEN — large migration |
+| P2.2 Dual UI paradigm (VDOM) | **FIXED, VERIFIED** — framework deleted; A/B pixel diff 0 differing px |
 | P2.3 Non-atomic config writes | **FIXED, VERIFIED** |
 | P2.4 CLI text parsing as state source | OPEN — large migration to native APIs |
 | P2.5 Unmerged fix branches | OPEN — owner decision per branch |
@@ -109,10 +109,13 @@ From `TODO.md` ("Live regression triage"):
    The metadata for this should come from the plugin manifest (`provides --describe`) or the static
    protocol registry, not a literal list in the router.
 2. **Two coexisting UI paradigms.** The homegrown VDOM (`crates/waft-ui-gtk/src/vdom/`, own
-   reconciler, 1,203 lines) is still referenced from ~38 files (overview widgets/toggles, launcher
-   rows), while settings migrates to GTK XML templates + manual reconciliation (recent commit
-   series "move dialogs and notification sections into XML", "remove VDOM from dynamic settings
-   lists" only removed it from settings lists). Long-lived dual paradigm = double maintenance.
+   reconciler, 1,203 lines) was referenced from ~38 files (overview widgets/toggles, launcher
+   rows), while settings migrates to GTK XML templates + manual reconciliation.
+   **RESOLVED (vdom-removal-plan):** all consumers converted to dumb widgets
+   (`*Props`/`*Output`/`connect_output`), framework (3,439 lines incl. 1,135 test lines)
+   deleted; A/B pixel diff vs the pre-conversion tree: 0/813,800 differing pixels under
+   the real session theme; also caught and fixed two conversion bugs (missing badge text,
+   missing explicit expand flags) plus a stage-3 update() no-op regression.
 3. **KDL config writes are non-atomic** (`crates/settings/src/kdl_config.rs::save`). The writer
    validates by re-parsing and creates a `.kdl.bak` backup (good), but then writes directly with
    `std::fs::write` to the live niri config. A crash mid-write truncates the user's live
