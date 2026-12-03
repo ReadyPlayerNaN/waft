@@ -2,9 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use waft_ui_gtk::icons::{Icon, IconWidget};
 use waft_core::Callback;
-use waft_ui_gtk::vdom::Component;
+use waft_ui_gtk::icons::{Icon, IconWidget};
 
 #[derive(Clone, PartialEq)]
 pub struct FeatureToggleMenuButtonProps {
@@ -55,14 +54,9 @@ impl FeatureToggleMenuButton {
             .set_sensitive(!props.disabled && !props.working);
         self.button.set_visible(props.visible);
     }
-}
 
-impl Component for FeatureToggleMenuButton {
-    type Props = FeatureToggleMenuButtonProps;
-    type Output = FeatureToggleMenuButtonOutput;
-
-    fn build(props: &Self::Props) -> Self {
-        let output: Callback<Self::Output> = Rc::new(RefCell::new(None));
+    pub fn build(props: &FeatureToggleMenuButtonProps) -> Self {
+        let output: Callback<FeatureToggleMenuButtonOutput> = Rc::new(RefCell::new(None));
 
         let primary_icons = IconWidget::with_fallback(&props.primary_icon, 16, true);
         primary_icons
@@ -129,15 +123,15 @@ impl Component for FeatureToggleMenuButton {
         this
     }
 
-    fn update(&self, props: &Self::Props) {
+    pub fn update(&self, props: &FeatureToggleMenuButtonProps) {
         self.apply_props(props);
     }
 
-    fn widget(&self) -> gtk::Widget {
+    pub fn widget(&self) -> gtk::Widget {
         self.button.clone().upcast()
     }
 
-    fn connect_output<F: Fn(Self::Output) + 'static>(&self, callback: F) {
+    pub fn connect_output<F: Fn(FeatureToggleMenuButtonOutput) + 'static>(&self, callback: F) {
         *self.output.borrow_mut() = Some(Box::new(callback));
     }
 }

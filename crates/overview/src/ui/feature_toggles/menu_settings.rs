@@ -1,9 +1,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use waft_ui_gtk::icons::Icon;
 use waft_core::Callback;
-use waft_ui_gtk::vdom::Component;
+use waft_ui_gtk::icons::Icon;
 
 use super::menu_button::{
     FeatureToggleMenuButton, FeatureToggleMenuButtonOutput, FeatureToggleMenuButtonProps,
@@ -34,13 +33,10 @@ pub struct FeatureToggleMenuSettingsButton {
     output: Callback<FeatureToggleMenuButtonOutput>,
 }
 
-impl Component for FeatureToggleMenuSettingsButton {
-    type Props = FeatureToggleMenuSettingsButtonProps;
-    type Output = FeatureToggleMenuButtonOutput;
-
-    fn build(props: &Self::Props) -> Self {
+impl FeatureToggleMenuSettingsButton {
+    pub fn build(props: &FeatureToggleMenuSettingsButtonProps) -> Self {
         let button = FeatureToggleMenuButton::build(&menu_button_props(props));
-        let output: Callback<Self::Output> = Rc::new(RefCell::new(None));
+        let output: Callback<FeatureToggleMenuButtonOutput> = Rc::new(RefCell::new(None));
         button.connect_output({
             let output = Rc::clone(&output);
             move |out| {
@@ -52,15 +48,15 @@ impl Component for FeatureToggleMenuSettingsButton {
         Self { button, output }
     }
 
-    fn update(&self, props: &Self::Props) {
+    pub fn update(&self, props: &FeatureToggleMenuSettingsButtonProps) {
         self.button.update(&menu_button_props(props));
     }
 
-    fn widget(&self) -> gtk::Widget {
+    pub fn widget(&self) -> gtk::Widget {
         self.button.widget()
     }
 
-    fn connect_output<F: Fn(Self::Output) + 'static>(&self, callback: F) {
+    pub fn connect_output<F: Fn(FeatureToggleMenuButtonOutput) + 'static>(&self, callback: F) {
         *self.output.borrow_mut() = Some(Box::new(callback));
     }
 }

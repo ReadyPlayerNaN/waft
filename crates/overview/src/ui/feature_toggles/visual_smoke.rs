@@ -19,7 +19,6 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use waft_ui_gtk::icons::Icon;
-use waft_ui_gtk::vdom::Component;
 
 use super::menu_button::{FeatureToggleMenuButton, FeatureToggleMenuButtonProps};
 use super::menu_info_row::{FeatureToggleMenuInfoRow, FeatureToggleMenuInfoRowProps};

@@ -1,5 +1,4 @@
 use gtk::prelude::*;
-use waft_ui_gtk::vdom::Component;
 
 #[derive(Clone, PartialEq)]
 pub struct FeatureToggleMenuInfoRowProps {
@@ -8,18 +7,14 @@ pub struct FeatureToggleMenuInfoRowProps {
 }
 
 /// Per-row info display showing a label-value pair in the feature toggle menu.
-/// Dumb widget: built once, updated in place from props, no output events.
+/// Static dumb widget: built once from props, no updates, no output events.
+/// (Consumers rebuild the menu instead of updating rows in place.)
 pub struct FeatureToggleMenuInfoRow {
     row: gtk::Box,
-    label: gtk::Label,
-    value: gtk::Label,
 }
 
-impl Component for FeatureToggleMenuInfoRow {
-    type Props = FeatureToggleMenuInfoRowProps;
-    type Output = ();
-
-    fn build(props: &Self::Props) -> Self {
+impl FeatureToggleMenuInfoRow {
+    pub fn build(props: &FeatureToggleMenuInfoRowProps) -> Self {
         let label = gtk::Label::new(Some(&props.label));
         label.add_css_class("dim-label");
         label.set_xalign(0.0);
@@ -41,17 +36,10 @@ impl Component for FeatureToggleMenuInfoRow {
         row.append(&label_box);
         row.append(&value_box);
 
-        Self { row, label, value }
+        Self { row }
     }
 
-    fn update(&self, props: &Self::Props) {
-        self.label.set_text(&props.label);
-        self.value.set_text(&props.value);
-    }
-
-    fn widget(&self) -> gtk::Widget {
+    pub fn widget(&self) -> gtk::Widget {
         self.row.clone().upcast()
     }
-
-    fn connect_output<F: Fn(Self::Output) + 'static>(&self, _callback: F) {}
 }
