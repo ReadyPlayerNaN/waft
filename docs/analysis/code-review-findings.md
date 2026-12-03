@@ -20,7 +20,7 @@ states the evidence trail; facts are separated from inferences.
 | P2.3 Non-atomic config writes | **FIXED, VERIFIED** |
 | P2.4 CLI text parsing as state source | FIXED, VERIFIED — audio: native PipeWire backend (pipewire-rs) replaces pactl/wpctl parsing and is now the default on PipeWire systems; parity enforced by the backend A/B harness (`live_backend_ab_and_action_parity`). CLI parsers remain as fallbacks (owner decision D1). Other plugins still parse CLI text where no native API work was done. |
 | P2.5 Unmerged fix branches | OPEN — owner decision per branch |
-| P2.6 Plugin bin-file structure | OPEN — refactor churn |
+| P2.6 Plugin bin-file structure | **FIXED** — the four >1,000-line bins (systemd 2,737, networkmanager 1,925, audio 1,727, awww 1,102) are now thin 5-line entrypoints over `src/` modules |
 | P3 declared/minor debt | OPEN (documented; not scheduled) |
 
 Verification evidence for fixed items: `cargo test --locked --workspace` → 1425 passed, 0 failed
