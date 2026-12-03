@@ -9,7 +9,6 @@ use waft_core::Callback;
 use waft_protocol::entity::calendar::CalendarEvent;
 
 use crate::menu_state::MenuStore;
-use waft_ui_gtk::vdom::Component;
 use waft_ui_gtk::widgets::menu_chevron::{MenuChevronProps, MenuChevronWidget};
 
 use super::agenda_details::{AgendaDetailsComponent, AgendaDetailsProps};

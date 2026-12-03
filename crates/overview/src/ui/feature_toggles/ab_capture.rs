@@ -328,6 +328,44 @@ fn ab_capture_all() {
         active: false,
     });
 
+    // -- stage 5: agenda + calendar rows ------------------------------------
+    use crate::ui::agenda::agenda_details::{AgendaDetailsComponent, AgendaDetailsProps};
+    use crate::ui::calendar::day_cell::{DayCellComponent, DayCellProps};
+    let agenda_details = AgendaDetailsComponent::build(&AgendaDetailsProps {
+        location: Some("Meeting room 2, second floor".to_string()),
+        attendees: vec![
+            (
+                "alice@example.com".to_string(),
+                Some("Alice".to_string()),
+                waft_protocol::entity::calendar::AttendeeStatus::Accepted,
+            ),
+            (
+                "bob@example.com".to_string(),
+                None,
+                waft_protocol::entity::calendar::AttendeeStatus::Tentative,
+            ),
+        ],
+        description: Some("<p>Quarterly <b>sync</b> about everything.</p>".to_string()),
+    });
+    let details_empty = AgendaDetailsComponent::build(&AgendaDetailsProps {
+        location: None,
+        attendees: vec![],
+        description: None,
+    });
+    let day_cells: Vec<_> = [
+        DayCellProps { day: 3, current_month: true, today: true, selected: true, event_count: 2 },
+        DayCellProps { day: 4, current_month: false, today: false, selected: false, event_count: 0 },
+        DayCellProps { day: 17, current_month: true, today: false, selected: false, event_count: 5 },
+        DayCellProps { day: 28, current_month: true, today: false, selected: false, event_count: 0 },
+    ]
+    .iter()
+    .map(|props| {
+        let cell = DayCellComponent::build(props);
+        cell.connect_output(|_out| {});
+        cell
+    })
+    .collect();
+
     let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
     column.set_margin_top(12);
     column.set_margin_bottom(12);
@@ -358,8 +396,13 @@ fn ab_capture_all() {
         bt_row.widget(),
         method_row.widget(),
         audio_row.widget(),
+        agenda_details.widget(),
+        details_empty.widget(),
     ] {
         column.append(&widget);
+    }
+    for cell in &day_cells {
+        column.append(&cell.widget());
     }
 
     let window = gtk::Window::new();

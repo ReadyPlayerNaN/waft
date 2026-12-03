@@ -1,9 +1,10 @@
-//! Attendee list widget -- section icon + vertical list of attendee rows (RenderFn).
+//! Attendee list widget -- section icon + vertical list of attendee rows.
+
+use gtk::prelude::*;
 
 use waft_protocol::entity::calendar::AttendeeStatus;
 
-use waft_ui_gtk::icons::Icon;
-use waft_ui_gtk::vdom::{RenderCallback, RenderComponent, RenderFn, VBox, VIcon, VNode};
+use waft_ui_gtk::icons::{Icon, IconWidget};
 
 use super::attendee_row::{AttendeeRowComponent, AttendeeRowProps};
 
@@ -13,35 +14,42 @@ pub struct AttendeeListProps {
     pub attendees: Vec<(String, Option<String>, AttendeeStatus)>,
 }
 
-pub(crate) struct AttendeeListRender;
+/// Static dumb widget: built once from props, no updates, no output events.
+pub struct AttendeeListComponent {
+    root: gtk::Box,
+}
 
-impl RenderFn for AttendeeListRender {
-    type Props = AttendeeListProps;
-    type Output = ();
-
-    fn render(props: &Self::Props, _emit: &RenderCallback<()>) -> VNode {
-        let mut list = VBox::vertical(2);
+impl AttendeeListComponent {
+    pub fn build(props: &AttendeeListProps) -> Self {
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        list.set_hexpand(false);
+        list.set_vexpand(false);
 
         for (email, name, status) in &props.attendees {
-            list = list.child(
-                VNode::new::<AttendeeRowComponent>(AttendeeRowProps {
+            list.append(
+                &AttendeeRowComponent::build(&AttendeeRowProps {
                     name: name.clone(),
                     email: email.clone(),
                     status: *status,
                 })
-                .key(email),
+                .widget(),
             );
         }
 
-        VNode::vbox(
-            VBox::horizontal(8)
-                .child(VNode::icon(VIcon::new(
-                    vec![Icon::parse("system-users-symbolic")],
-                    16,
-                )))
-                .child(VNode::vbox(list)),
-        )
+        let section_icon =
+            IconWidget::with_fallback(&[Icon::parse("system-users-symbolic")], 16, true);
+        section_icon.widget().set_hexpand(false);
+
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        root.set_hexpand(false);
+        root.set_vexpand(false);
+        root.append(section_icon.widget());
+        root.append(&list);
+
+        Self { root }
+    }
+
+    pub fn widget(&self) -> gtk::Widget {
+        self.root.clone().upcast()
     }
 }
-
-pub type AttendeeListComponent = RenderComponent<AttendeeListRender>;

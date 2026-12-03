@@ -11,7 +11,6 @@ use std::rc::Rc;
 use chrono::{Datelike, Duration, NaiveDate};
 use gtk::prelude::*;
 
-use waft_ui_gtk::vdom::Component;
 
 use super::day_cell::{DayCellComponent, DayCellOutput, DayCellProps};
 
