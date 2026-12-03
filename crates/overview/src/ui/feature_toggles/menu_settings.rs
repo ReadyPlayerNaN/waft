@@ -1,5 +1,9 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use waft_ui_gtk::icons::Icon;
-use waft_ui_gtk::vdom::{RenderCallback, RenderComponent, RenderFn, VNode};
+use waft_core::Callback;
+use waft_ui_gtk::vdom::Component;
 
 use super::menu_button::{
     FeatureToggleMenuButton, FeatureToggleMenuButtonOutput, FeatureToggleMenuButtonProps,
@@ -11,31 +15,52 @@ pub struct FeatureToggleMenuSettingsButtonProps {
     pub visible: bool,
 }
 
-pub(crate) struct FeatureToggleMenuSettingsButtonRender;
-
-impl RenderFn for FeatureToggleMenuSettingsButtonRender {
-    type Props = FeatureToggleMenuSettingsButtonProps;
-    type Output = FeatureToggleMenuButtonOutput;
-
-    fn render(props: &Self::Props, emit: &RenderCallback<Self::Output>) -> VNode {
-        let emit_clone = emit.clone();
-        VNode::with_output::<FeatureToggleMenuButton>(
-            FeatureToggleMenuButtonProps {
-                disabled: false,
-                name: props.label.clone(),
-                working: false,
-                primary_icon: vec![Icon::parse("preferences-system-symbolic")],
-                secondary_icon: vec![],
-                visible: props.visible,
-                switch_active: None,
-            },
-            move |click| {
-                if let Some(ref cb) = *emit_clone.borrow() {
-                    cb(click);
-                }
-            },
-        )
+fn menu_button_props(props: &FeatureToggleMenuSettingsButtonProps) -> FeatureToggleMenuButtonProps {
+    FeatureToggleMenuButtonProps {
+        disabled: false,
+        name: props.label.clone(),
+        working: false,
+        primary_icon: vec![Icon::parse("preferences-system-symbolic")],
+        secondary_icon: vec![],
+        visible: props.visible,
+        switch_active: None,
     }
 }
 
-pub type FeatureToggleMenuSettingsButton = RenderComponent<FeatureToggleMenuSettingsButtonRender>;
+/// Settings button for the feature toggle menu. Dumb widget wrapping
+/// [`FeatureToggleMenuButton`], forwarding its output.
+pub struct FeatureToggleMenuSettingsButton {
+    button: FeatureToggleMenuButton,
+    output: Callback<FeatureToggleMenuButtonOutput>,
+}
+
+impl Component for FeatureToggleMenuSettingsButton {
+    type Props = FeatureToggleMenuSettingsButtonProps;
+    type Output = FeatureToggleMenuButtonOutput;
+
+    fn build(props: &Self::Props) -> Self {
+        let button = FeatureToggleMenuButton::build(&menu_button_props(props));
+        let output: Callback<Self::Output> = Rc::new(RefCell::new(None));
+        button.connect_output({
+            let output = Rc::clone(&output);
+            move |out| {
+                if let Some(ref cb) = *output.borrow() {
+                    cb(out);
+                }
+            }
+        });
+        Self { button, output }
+    }
+
+    fn update(&self, props: &Self::Props) {
+        self.button.update(&menu_button_props(props));
+    }
+
+    fn widget(&self) -> gtk::Widget {
+        self.button.widget()
+    }
+
+    fn connect_output<F: Fn(Self::Output) + 'static>(&self, callback: F) {
+        *self.output.borrow_mut() = Some(Box::new(callback));
+    }
+}
