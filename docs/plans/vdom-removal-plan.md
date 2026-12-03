@@ -155,11 +155,25 @@ wrapping `FeatureToggleMenuButton` (props mapping + output remap `Click` →
 After this stage the entire `ui/feature_toggles/` directory is vdom-free; overview's
 remaining vdom consumers are the Stage 5/6 files (13 files).
 
-### Stage 3 — waft-ui-gtk leaf widgets
+### Stage 3 — waft-ui-gtk leaf widgets — DONE
 
-Mechanical conversion, smallest first: `menu_chevron`, `connection_row`, `app_result_row`,
-`info_card`, `slider`, `toggle_button`, `drop_zone`. Each keeps its public type/props/output
-API; `Component` impls remain while any vdom container composes them.
+All seven leaf widgets converted to dumb widgets with stored GTK refs and inherent
+`build`/`update`/`widget`/`connect_output` methods:
+`menu_chevron`, `connection_row`, `app_result_row`, `info_card`, `toggle_button`,
+`drop_zone`, `slider` (the scale's interaction model — pointer-down suppression,
+gesture/scroll tracking, commit debounce — replicated 1:1 from the reconciler entry).
+
+`menu_chevron`, `app_result_row`, and `slider` keep thin `Component` shims only because
+`feature_toggle.rs` (stage 4), `search_result_list.rs` (stage 4), and `slider_menu.rs`
+(stage 4) still compose them through `VNode::new`/`VNode::with_output`; the shims die in
+stage 4. Consumers calling the now-inherent methods dropped their unused
+`vdom::Component` imports (`brightness_sliders`, `notification_group`, `network/{mod,vpn,
+tethering}`). `VScale` was private to slider and embedded there; no new public widgets.
+
+Verified: workspace tests green, clippy `-D warnings` clean, and a new broadway capture
+(`stage3_widgets.png`) showing connection rows (active/transitioning), info card (update
+via `set_title`), slider at 65% with collapsed expand chevron, toggle button, and both
+chevron rotations.
 
 ### Stage 4 — waft-ui-gtk composed widgets + rows
 
