@@ -51,8 +51,8 @@ waft protocol --entity-type clock  # Show single entity type (verbose)
 - **`waft-protocol`** - Entity types (domain-organized), messages (`AppMessage`, `PluginMessage`, `AppNotification`, `PluginCommand`), URN format and parsing, transport (length-prefixed JSON).
 - **`waft-plugin`** - Plugin SDK: `Plugin` trait (Send+Sync), `PluginRuntime`, `EntityNotifier`, manifest handling (`handle_provides`), D-Bus monitoring helpers.
 - **`waft`** - Central daemon: plugin discovery, on-demand spawning, entity routing, action tracking, crash recovery, D-Bus activation (`org.waft.Daemon`). Also provides CLI (`waft plugin ls`, `waft plugin describe`, `waft protocol`) and emits `plugin-status` entities as a meta-plugin.
-- **`waft-overview`** - Main GTK4 overlay application binary. Connects to daemon via `WaftClient`, subscribes to entity types, renders entities via `EntityRenderer` and `WidgetReconciler`.
-- **`waft-ui-gtk`** - GTK4 widget library: `WidgetBase` trait, `Child`/`Children` container types, `WidgetReconciler`, widget implementations (`FeatureToggleWidget`, `SliderWidget`, `IconWidget`, `MenuChevronWidget`).
+- **`waft-overview`** - Main GTK4 overlay application binary. Connects to daemon via `WaftClient`, subscribes to entity types, and renders entities from the `EntityStore` via feature widgets.
+- **`waft-ui-gtk`** - GTK4 widget library: `WidgetBase` trait, `Child`/`Children` container types, dumb widgets (`*Props`/`*Output`/`connect_output`; e.g. `FeatureToggleWidget`, `SliderWidget`, `IconWidget`, `MenuChevronWidget`).
 - **`waft-config`** - Configuration loading from `~/.config/waft/config.toml`
 - **`waft-i18n`** - Fluent localization: `system_locale()` returns BCP47 locale, `I18n` struct for translations with `t()` and `t_args()`.
 - **`waft-launcher`** - Standalone GTK4/libadwaita launcher application. Searches XDG applications and niri compositor windows. Supports fuzzy matching, keyboard navigation, and usage-based ranking. Subscribes to `app` and `window` entity types.
@@ -130,7 +130,7 @@ Plugin (daemon)  <-->  waft (central daemon)  <-->  waft-overview (GTK overlay)
 **Overview app (`waft-overview`):**
 
 - `WaftClient` connects to `$XDG_RUNTIME_DIR/waft/daemon.sock` with retry + D-Bus activation
-- `EntityRenderer` maps entity types to GTK widgets via `WidgetReconciler`
+- Widgets subscribe via `EntityStore` and reconcile from typed snapshots (see EntityStore Subscription Pattern); lists are dumb widgets with keyed row updates
 - Write path: `std::sync::mpsc` + OS thread (GTK->daemon, bypasses tokio)
 - Read path: tokio task -> flume -> `glib::spawn_future_local`
 
