@@ -124,7 +124,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full entity-based architecture de
 | `waft-plugin` | `crates/plugin/` | Plugin SDK: `Plugin` trait, `PluginRuntime`, `EntityNotifier` |
 | `waft` | `crates/waft/` | Central daemon: routing, lifecycle, discovery |
 | `waft-overview` | `crates/overview/` | GTK4 overlay app with `WaftClient` |
-| `waft-ui-gtk` | `crates/waft-ui-gtk/` | GTK4 widget library: `WidgetReconciler`, widget implementations |
+| `waft-ui-gtk` | `crates/waft-ui-gtk/` | GTK4 widget library: `WidgetBase`, dumb widgets (`*Props`/`*Output`) |
 | `waft-config` | `crates/config/` | TOML configuration loading |
 | `waft-i18n` | `crates/i18n/` | Fluent localization |
 | `waft-core` | `crates/core/` | Common types: `Callback`, `DbusHandle` |
