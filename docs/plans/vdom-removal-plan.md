@@ -245,10 +245,18 @@ apply: libadwaita apps ignore `gtk-theme-name` (session uses Adwaita-dark + port
 accent), and the app CSS has no such selectors. If a custom theme is ever forced via
 `GTK_THEME` on adw apps, rerun the A/B harness with the same variable to re-verify.
 
-### Stage 5 — overview leaf rows
+### Stage 5 — overview leaf rows — DONE
 
-`agenda/attendee_row`, `agenda/attendee_list`, `agenda/agenda_details`,
-`calendar/day_cell`.
+`agenda/attendee_row`, `agenda/attendee_list`, `agenda/agenda_details`, and
+`calendar/day_cell` converted to static dumb widgets (consumers rebuild them fresh and
+never call `update`, so none was added). Conditional sections in agenda details keep the
+old build-time child structure; day-cell CSS classes use full-list replacement;
+expand flags replicate the reconciler's explicit defaults. Consumer files
+(`agenda_card.rs`, `month_grid.rs`) dropped their unused `vdom::Component` imports.
+
+**A/B re-verified against `9c632ff` with the extended harness (28 widgets/states,
+including agenda details with location/attendees/HTML description and four day-cell
+states): 0/813,800 differing pixels; both captures share MD5 `ef00471f…`.**
 
 ### Stage 6 — overview toggles and keyed lists (highest risk)
 
