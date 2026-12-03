@@ -309,8 +309,11 @@ impl SliderWidget {
             .reveal_child(props.expandable)
             .build();
         let revealer_child = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        revealer_child.set_hexpand(false);
+        revealer_child.set_vexpand(false);
         revealer_child.append(&expand_button);
         revealer.set_child(Some(&revealer_child));
+        revealer.set_vexpand(false);
 
         // Controls box: icon + scale + expand.
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);

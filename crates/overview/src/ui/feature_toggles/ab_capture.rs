@@ -75,6 +75,11 @@ fn out_path() -> std::path::PathBuf {
         })
 }
 
+fn exp_out_path() -> std::path::PathBuf {
+    let p = out_path().to_string_lossy().to_string();
+    std::path::PathBuf::from(p.replace(".png", "_expansion.png"))
+}
+
 #[test]
 fn ab_capture_all() {
     if std::env::var("WAFT_AB_CAPTURE").as_deref() != Ok("1") || !init_adw() {
@@ -419,4 +424,104 @@ fn ab_capture_all() {
         std::fs::create_dir_all(parent).expect("create ab dir");
     }
     snapshot_window(&window, &png).expect("ab capture failed");
+
+    // -- expansion context ---------------------------------------------------
+    // Second window, deliberately taller than its content, with an
+    // explicitly vexpanding column. Widgets with unset vexpand inherit the
+    // expansion and stretch; the vdom reconciler blocked inheritance with
+    // explicit false, so the converted widgets must too. This catches
+    // missing expand flags that the natural-size window above cannot see.
+    // Fresh instances: a widget can only live in one parent.
+    #[allow(clippy::redundant_clone)]
+    let exp_widgets: Vec<gtk::Widget> = vec![
+        FeatureToggleWidget::new(
+            FeatureToggleProps {
+                active: true,
+                busy: false,
+                details: Some("Connected to headphones-ctl".to_string()),
+                expandable: true,
+                icon: "bluetooth-symbolic".to_string(),
+                title: "Bluetooth".to_string(),
+                menu_id: Some("ab::bt".to_string()),
+                expanded: false,
+            },
+            None,
+        )
+        .widget(),
+        SliderWidget::build(&SliderRenderProps {
+            icon: "brightness-display-symbolic".to_string(),
+            value: 0.65,
+            disabled: false,
+            expandable: true,
+            expanded: false,
+        })
+        .widget(),
+        ConnectionRow::build(&ConnectionRowProps {
+            name: "kiwi".to_string(),
+            active: true,
+            transitioning: false,
+            icon: Some("network-vpn-symbolic".to_string()),
+        })
+        .widget(),
+        InfoCardWidget::new("weather-clear-symbolic", "13°C", Some("Partly cloudy")).widget(),
+        AudioSliderMenu::build(&AudioSliderMenuProps {
+            icon: "audio-volume-high-symbolic".to_string(),
+            value: 0.42,
+            disabled: false,
+            expandable: true,
+            expanded: true,
+            devices: vec![],
+        })
+        .widget(),
+        StatusCycleButtonWidget::new(
+            "us",
+            "input-keyboard-symbolic",
+            &[
+                StatusOption { id: "us".to_string(), label: "US".to_string() },
+                StatusOption { id: "de".to_string(), label: "DE".to_string() },
+            ],
+        )
+        .widget(),
+        BackupMethodRow::build(&BackupMethodRowProps {
+            icon: "folder-remote-symbolic".to_string(),
+            name: "Syncthing".to_string(),
+            enabled: true,
+        })
+        .widget(),
+        DayCellComponent::build(&DayCellProps {
+            day: 3,
+            current_month: true,
+            today: true,
+            selected: true,
+            event_count: 2,
+        })
+        .widget(),
+    ];
+
+    let exp_column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    exp_column.set_margin_top(12);
+    exp_column.set_margin_bottom(12);
+    exp_column.set_margin_start(12);
+    exp_column.set_margin_end(12);
+    exp_column.set_vexpand(true);
+    // Force the column's allocation taller than the content (and than the
+    // Broadway screen): the height request makes GTK allocate 1400px and clip
+    // the overflow, so the spare space is distributed to vexpanding children
+    // no matter the window/screen size.
+    exp_column.set_height_request(1400);
+    for widget in &exp_widgets {
+        exp_column.append(widget);
+    }
+
+    let exp_window = gtk::Window::new();
+    exp_window.set_default_size(520, 760);
+    exp_window.set_child(Some(&exp_column));
+    exp_window.present();
+    pump_without_frames(30);
+
+    let exp_png = exp_out_path();
+    if let Some(parent) = exp_png.parent() {
+        std::fs::create_dir_all(parent).expect("create ab dir");
+    }
+    snapshot_window(&exp_window, &exp_png).expect("ab expansion capture failed");
 }

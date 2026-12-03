@@ -39,6 +39,7 @@ impl StatusCycleButtonInner {
     fn build(props: &StatusCycleButtonProps) -> Self {
         let icon = IconWidget::with_fallback(&[Icon::parse(&props.icon)], 16, true);
         let label = gtk::Label::new(Some(&Self::find_label(&props.value, &props.options)));
+        label.set_hexpand(false);
 
         let box_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         box_content.set_hexpand(false);

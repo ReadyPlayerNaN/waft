@@ -104,6 +104,7 @@ impl FeatureToggleInner {
             .transition_duration(200)
             .reveal_child(props.details.is_some())
             .build();
+        details_revealer.set_vexpand(false);
         details_revealer.set_child(Some(&details_label));
 
         let text_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -126,6 +127,7 @@ impl FeatureToggleInner {
         let main_button = gtk::Button::new();
         main_button.add_css_class("toggle-main");
         main_button.set_hexpand(true);
+        main_button.set_vexpand(false);
         main_button.set_sensitive(buttons_sensitive(props));
         main_button.set_child(Some(&main_content));
 
@@ -151,6 +153,7 @@ impl FeatureToggleInner {
         // Root box: main button + expand revealer.
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.set_hexpand(true);
+        root.set_vexpand(false);
         root.append(&main_button);
         root.append(&expand_revealer);
 

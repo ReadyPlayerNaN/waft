@@ -144,6 +144,7 @@ impl AudioSliderMenu {
             .transition_duration(200)
             .reveal_child(props.expanded)
             .build();
+        revealer.set_vexpand(false);
         revealer.set_child(Some(&menu_box));
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
