@@ -1,0 +1,189 @@
+# Plan: Remove the VDOM from `waft-ui-gtk` and `waft-overview`
+
+## Status
+
+Stage 1 (pilot) implemented; Stage 2 next.
+
+## Goal
+
+Retire the homegrown virtual DOM (`crates/waft-ui-gtk/src/vdom/`, 3,457 lines) and converge
+the widget crate and `waft-overview` on the established dumb-widget pattern
+(`*Props` / `*Output` / `connect_output()`), the architecture already documented in
+`AGENTS.md` and proven by the settings XML migration.
+
+This is a UI-internal migration. It must not change DBus ownership, daemon protocol
+behavior, plugin behavior, threading boundaries, or any public protocol/API outside the
+widget crate's internal composition style.
+
+## Key insight driving the approach
+
+The `vdom::Component` trait (`build` / `update` / `widget` / `connect_output`) **is** the
+dumb-widget contract. The overhead is everything around it: `VNode` builders,
+`RenderFn`/`RenderComponent`, and the reconciler. Therefore each migration step converts a
+widget's internals from declarative render to stored GTK widget refs with a manual
+`update(props)` diff — while keeping the same public type name, props, output type, and
+(when later-stage consumers still need it) a manual `impl Component`. Consumers remain
+untouched at each step; the `Component` trait itself is retired in the final stage once no
+consumer uses VNode machinery.
+
+## Non-goals
+
+- No visual changes: CSS class names, spacing constants, icon fallbacks, ellipsize,
+  alignment, and signal wiring must be preserved exactly (they are the observable
+  contract).
+- No dynamic-list algorithm changes: keyed behavior comes from the proven
+  `entity_keyed_base` / `keyed_widget_list` patterns, not a new mechanism.
+- No new dependencies.
+
+## Inventory (37 consumers, 3,457 framework lines)
+
+Framework to delete in the final stage:
+
+| File | LOC |
+|---|---|
+| `crates/waft-ui-gtk/src/vdom/reconciler.rs` | 1,203 |
+| `crates/waft-ui-gtk/src/vdom/tests.rs` | 1,135 |
+| `crates/waft-ui-gtk/src/vdom/primitives.rs` | 622 |
+| `crates/waft-ui-gtk/src/vdom/vnode.rs` | 251 |
+| `crates/waft-ui-gtk/src/vdom/container.rs` | 103 |
+| `crates/waft-ui-gtk/src/vdom/component.rs` | 76 |
+| `crates/waft-ui-gtk/src/vdom/render_component.rs` | 45 |
+| `crates/waft-ui-gtk/src/vdom/mod.rs` | 22 |
+
+Consumers, grouped by migration stage:
+
+| Stage | File | LOC | vdom APIs used |
+|---|---|---|---|
+| 1 (pilot) | `overview/ui/feature_toggles/menu_button.rs` | 76 | RenderFn, VNode, primitives |
+| 1 (pilot) | `overview/ui/feature_toggles/menu_info_row.rs` | 46 | RenderFn, VNode |
+| 1 (pilot) | `overview/ui/feature_toggles/menu_settings.rs` | 41 | RenderFn, with_output forwarding |
+| 2 | `overview/ui/feature_toggles/bluetooth_device.rs` | 67 | RenderFn, with_output |
+| 3 | `waft-ui-gtk/widgets/menu_chevron.rs` | 30 | Component |
+| 3 | `waft-ui-gtk/widgets/info_card.rs` | 103 | Component/VNode |
+| 3 | `waft-ui-gtk/widgets/connection_row.rs` | 82 | Component/VNode |
+| 3 | `waft-ui-gtk/widgets/app_result_row.rs` | 80 | Component/VNode |
+| 3 | `waft-ui-gtk/widgets/toggle_button.rs` | 111 | Component/VNode |
+| 3 | `waft-ui-gtk/widgets/slider.rs` | 108 | Component/VNode |
+| 3 | `waft-ui-gtk/widgets/drop_zone.rs` | 115 | Component/VNode |
+| 4 | `waft-ui-gtk/widgets/countdown_bar.rs` | 314 | Component/VNode/VProgressBar |
+| 4 | `waft-ui-gtk/widgets/status_cycle_button.rs` | 248 | Component/VNode |
+| 4 | `waft-ui-gtk/widgets/search_result_list.rs` | 55 | keyed list over Components |
+| 4 | `waft-ui-gtk/widgets/search_pane.rs` | 352 | Component composition |
+| 4 | `waft-ui-gtk/widgets/feature_toggle.rs` | 319 | Component/VNode |
+| 4 | `waft-ui-gtk/audio/device_row.rs` | 88 | Component/VNode |
+| 4 | `waft-ui-gtk/audio/slider_menu.rs` | 97 | Component/VNode |
+| 4 | `waft-ui-gtk/bluetooth/device_row.rs` | 105 | Component/VNode |
+| 4 | `waft-ui-gtk/backup/method_row.rs` | 61 | Component/VNode |
+| 4 | — | — | move `VProgressBar` out of `vdom/` into `widgets/progress_bar.rs` |
+| 5 | `overview/ui/agenda/attendee_row.rs` | 49 | RenderFn |
+| 5 | `overview/ui/agenda/attendee_list.rs` | 47 | keyed list |
+| 5 | `overview/ui/agenda/agenda_details.rs` | 94 | Component/VNode |
+| 5 | `overview/ui/calendar/day_cell.rs` | 84 | Component/VNode |
+| 6 | `overview/components/toggles/settings_app_tracker.rs` | 167 | menu row composition |
+| 6 | `overview/components/toggles/backup.rs` | 189 | Component/VNode |
+| 6 | `overview/components/toggles/network/mod.rs` | 110 | Component/VNode |
+| 6 | `overview/components/toggles/network/tethering.rs` | 279 | Component/VNode |
+| 6 | `overview/components/toggles/bluetooth.rs` | 350 | Component/VNode |
+| 6 | `overview/components/toggles/network/wired.rs` | 467 | Component/VNode |
+| 6 | `overview/components/toggles/network/wifi.rs` | 453 | Component/VNode |
+| 6 | `overview/components/toggles/network/vpn.rs` | 540 | Component/VNode |
+| 6 | `overview/components/brightness_sliders.rs` | 321 | Component/VNode |
+| 6 | `overview/components/notification_group.rs` | 352 | Component/VNode |
+| 6 | `overview/components/audio_sliders.rs` | 698 | keyed list |
+| 6 | `overview/ui/agenda/agenda_card.rs` | 238 | Component/VNode |
+| 6 | `overview/ui/calendar/month_grid.rs` | 237 | Component/VNode |
+| 7 | — | — | delete `vdom/`, retire `Component` trait, final sweep |
+
+## Stages
+
+### Stage 1 — Pilot: feature-toggle menu rows (overview) — DONE
+
+**Scope:** `menu_button.rs`, `menu_info_row.rs`, `menu_settings.rs` (~163 lines). The
+smallest overview-visible surface that exercises all three migration shapes:
+
+- a static label-value row (`menu_info_row`) — build once, update texts,
+- a leaf button with output events (`menu_button`) — stored widget refs, manual diff,
+- output forwarding (`menu_settings`) — wraps `menu_button`, forwards its output.
+
+**Preserved API (consumers untouched):** `FeatureToggleMenuButton*` /
+`FeatureToggleMenuInfoRow*` / `FeatureToggleMenuSettingsButton*` type names, `Props`
+structs, `Output` enums, `::build(&props)`, `.update(&props)`, `.widget()`,
+`connect_output()`. The pilot files keep a manual `impl Component` because
+`bluetooth_device.rs` (Stage 2) still calls `VNode::with_output::<FeatureToggleMenuButton>`;
+that impl is deleted in Stage 2.
+
+**Exit criteria:** no `VNode`/`RenderFn` usage in the three pilot files (the single
+`vdom::Component` import per file is the retained adapter trait, removed in Stage 2); all
+consumers compile unchanged; workspace tests pass; clippy `-D warnings` clean; visual smoke
+check of a feature-toggle menu (spacing, `flat`/`device-row`/`menu-row` CSS classes,
+spinner, icons). Callback fields use the canonical `waft_core::Callback<T>` type.
+
+**Result:** implemented. All three files build once and diff in place; consumers
+(`menu.rs`, `bluetooth.rs`, `wired.rs`, `wifi.rs`, `settings_app_tracker.rs`) untouched;
+workspace 1,427 tests green, clippy clean.
+
+### Stage 2 — Finish the feature-toggle menu
+
+`bluetooth_device.rs` moves off `VNode::with_output`; the manual `Component` impl on
+`FeatureToggleMenuButton` is removed (nothing needs it anymore); check `menu.rs` wiring.
+
+### Stage 3 — waft-ui-gtk leaf widgets
+
+Mechanical conversion, smallest first: `menu_chevron`, `connection_row`, `app_result_row`,
+`info_card`, `slider`, `toggle_button`, `drop_zone`. Each keeps its public type/props/output
+API; `Component` impls remain while any vdom container composes them.
+
+### Stage 4 — waft-ui-gtk composed widgets + rows
+
+`countdown_bar` (uses `VProgressBar`), `status_cycle_button`, `feature_toggle`,
+`search_result_list`, `search_pane`, `audio/device_row`, `audio/slider_menu`,
+`bluetooth/device_row`, `backup/method_row`. Move `VProgressBar` semantics into a new
+`widgets/progress_bar.rs` dumb widget. After this stage, `waft-ui-gtk` itself no longer
+imports `vdom/` except for the trait.
+
+### Stage 5 — overview leaf rows
+
+`agenda/attendee_row`, `agenda/attendee_list`, `agenda/agenda_details`,
+`calendar/day_cell`.
+
+### Stage 6 — overview toggles and keyed lists (highest risk)
+
+`settings_app_tracker`, `backup`, `tethering`, `bluetooth`, `wired`, `wifi`, `vpn`,
+`brightness_sliders`, `notification_group`, `audio_sliders`, `agenda_card`,
+`calendar/month_grid`. Keyed dynamic lists switch to the `entity_keyed_base` /
+`keyed_widget_list` patterns proven in settings. Do these one toggle at a time; after each,
+run the workspace suite and smoke-check the affected toggle in the overview.
+
+### Stage 7 — Delete the framework
+
+- Promote a minimal trait (only if some container still needs object-safe widgets — the
+  existing `WidgetBase`/`Child`/`Children` in `widget_base.rs` already cover this and are
+  vdom-free).
+- Delete `crates/waft-ui-gtk/src/vdom/` (3,457 lines) and the `pub mod vdom` declaration.
+- Final sweep: `rg "vdom" crates/ plugins/` returns no production hits.
+
+## Per-stage exit criteria (all stages)
+
+- `cargo test --workspace --locked` green (test count must not drop by more than the
+  framework's own test lines deleted in Stage 7).
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` clean.
+- No new `gtk::Image` usages — icons go through `IconWidget` (AGENTS.md convention).
+- No polling added; updates stay event/subscription-driven.
+- Public type names, props, outputs, and CSS classes unchanged — grep diffs show no
+  consumer-signature changes except where a stage explicitly includes them.
+
+## Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| List reordering/keying regressions (the historic VDOM bug class) | Use the proven keyed-list patterns from settings; per-toggle smoke checks in Stage 6 |
+| Signal handler leaks on rebuild | Dumb widgets update in place and never rebuild; `connect_output` called once, matching the documented lifecycle patterns (`docs/widget-lifecycle-patterns.md`) |
+| CSS/visual drift | Structure, spacing, and class names replicated verbatim; Stage 1 pilot is the visual reference |
+| Animation behavior loss (countdown_bar, revealer-style transitions) | Preserve hidden-flag / deferred-removal patterns from `docs/widget-lifecycle-patterns.md` |
+| Coverage loss when the 1,135-line vdom test suite dies | Per-widget behavior tests added alongside each conversion; total non-framework test count must grow |
+
+## Verification
+
+Per stage: workspace tests + clippy (above) plus `tools/run-gtk-tests-with-layer-shell-stub.sh`
+where GTK main thread is involved. Final stage adds the full sweep and a manual overview
+smoke pass (toggle grid, network toggles, agenda, calendar, audio sliders, launcher rows).
