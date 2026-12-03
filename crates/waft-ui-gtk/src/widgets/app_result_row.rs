@@ -3,7 +3,6 @@
 use gtk::prelude::*;
 
 use crate::icons::{Icon, IconWidget};
-use crate::vdom::Component;
 
 /// Whether the result is an application, compositor window, or command.
 #[derive(Clone, PartialEq)]
@@ -23,80 +22,92 @@ pub struct AppResultRowProps {
     pub subtitle: Option<String>,
 }
 
-/// Renders a horizontal row: badge + 24px icon + wrapping name label.
+/// Renders a horizontal row: badge + 24px icon + wrapping name label
+/// (+ optional subtitle).
 ///
 /// No Output enum -- selection and activation are handled at the list level.
-/// Static dumb widget: built once from props, no updates.
+/// Dumb widget: built once, updated in place from props.
+///
+/// Structure note: the name and subtitle labels always live in a vertical
+/// text column; the subtitle's visibility tracks `props.subtitle`. The vdom
+/// version built two different trees depending on subtitle presence; the
+/// rendered layout is identical and this form can update in place.
 pub struct AppResultRowWidget {
     row: gtk::Box,
+    badge: gtk::Label,
+    icon: IconWidget,
+    name: gtk::Label,
+    subtitle: gtk::Label,
 }
 
 impl AppResultRowWidget {
-    pub fn build(props: &AppResultRowProps) -> Self {
-        let (badge_text, badge_modifier) = match props.kind {
-            ResultKind::App => ("A", "badge-app"),
-            ResultKind::Window => ("W", "badge-window"),
-            ResultKind::Command => (">", "badge-command"),
-        };
+    fn badge_classes(kind: &ResultKind) -> [&'static str; 2] {
+        match kind {
+            ResultKind::App => ["app-result-badge", "badge-app"],
+            ResultKind::Window => ["app-result-badge", "badge-window"],
+            ResultKind::Command => ["app-result-badge", "badge-command"],
+        }
+    }
 
-        let badge = gtk::Label::new(Some(badge_text));
-        badge.set_css_classes(&["app-result-badge", badge_modifier]);
+    fn apply(&self, props: &AppResultRowProps) {
+        let [badge, modifier] = Self::badge_classes(&props.kind);
+        self.badge.set_css_classes(&[badge, modifier]);
+        self.icon.update_icon(&[Icon::Themed(props.icon.clone())]);
+        match &props.highlight_markup {
+            Some(m) => {
+                self.name.set_use_markup(true);
+                self.name.set_markup(m);
+            }
+            None => self.name.set_label(&props.name),
+        }
+        self.subtitle
+            .set_text(props.subtitle.as_deref().unwrap_or_default());
+        self.subtitle.set_visible(props.subtitle.is_some());
+    }
+
+    pub fn build(props: &AppResultRowProps) -> Self {
+        let [badge_class, modifier] = Self::badge_classes(&props.kind);
+        let badge = gtk::Label::new(None);
+        badge.set_css_classes(&[badge_class, modifier]);
 
         let icon = IconWidget::with_fallback(&[Icon::Themed(props.icon.clone())], 24, true);
 
-        let name_label = gtk::Label::new(Some(&props.name));
-        name_label.set_css_classes(&["app-result-name"]);
-        name_label.set_xalign(0.0);
-        name_label.set_wrap(true);
-        name_label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        match &props.highlight_markup {
-            Some(m) => {
-                name_label.set_use_markup(true);
-                name_label.set_markup(m);
-            }
-            None => name_label.set_label(&props.name),
-        }
+        let name = gtk::Label::new(None);
+        name.set_css_classes(&["app-result-name"]);
+        name.set_xalign(0.0);
+        name.set_wrap(true);
+        name.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+
+        let subtitle = gtk::Label::new(None);
+        subtitle.add_css_class("app-result-subtitle");
+        subtitle.set_xalign(0.0);
+
+        let text_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        text_column.append(&name);
+        text_column.append(&subtitle);
 
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.add_css_class("app-result-row");
         row.append(&badge);
         row.append(icon.widget());
-        match &props.subtitle {
-            Some(sub) => {
-                let subtitle_label = gtk::Label::new(Some(sub));
-                subtitle_label.add_css_class("app-result-subtitle");
-                subtitle_label.set_xalign(0.0);
-                let text_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-                text_column.append(&name_label);
-                text_column.append(&subtitle_label);
-                row.append(&text_column);
-            }
-            None => row.append(&name_label),
-        }
+        row.append(&text_column);
 
-        Self { row }
+        let this = Self {
+            row,
+            badge,
+            icon,
+            name,
+            subtitle,
+        };
+        this.apply(props);
+        this
+    }
+
+    pub fn update(&self, props: &AppResultRowProps) {
+        self.apply(props);
     }
 
     pub fn widget(&self) -> gtk::Widget {
         self.row.clone().upcast()
     }
-}
-
-/// Retained until `search_result_list.rs` (stage 4) stops composing this
-/// widget through `VNode::new`.
-impl Component for AppResultRowWidget {
-    type Props = AppResultRowProps;
-    type Output = ();
-
-    fn build(props: &Self::Props) -> Self {
-        AppResultRowWidget::build(props)
-    }
-
-    fn update(&self, _props: &Self::Props) {}
-
-    fn widget(&self) -> gtk::Widget {
-        AppResultRowWidget::widget(self)
-    }
-
-    fn connect_output<F: Fn(()) + 'static>(&self, _callback: F) {}
 }

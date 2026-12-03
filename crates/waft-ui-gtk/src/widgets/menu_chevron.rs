@@ -6,7 +6,6 @@
 use gtk::prelude::*;
 
 use crate::icons::{Icon, IconWidget};
-use crate::vdom::Component;
 
 /// Properties for the menu chevron.
 #[derive(Clone, PartialEq, Debug)]
@@ -51,23 +50,3 @@ impl MenuChevronWidget {
     }
 }
 
-/// Retained until `feature_toggle.rs` (stage 4) stops composing this widget
-/// through `VNode::new`.
-impl Component for MenuChevronWidget {
-    type Props = MenuChevronProps;
-    type Output = ();
-
-    fn build(props: &Self::Props) -> Self {
-        MenuChevronWidget::build(props)
-    }
-
-    fn update(&self, props: &Self::Props) {
-        MenuChevronWidget::update(self, props);
-    }
-
-    fn widget(&self) -> gtk::Widget {
-        MenuChevronWidget::widget(self)
-    }
-
-    fn connect_output<F: Fn(()) + 'static>(&self, _callback: F) {}
-}

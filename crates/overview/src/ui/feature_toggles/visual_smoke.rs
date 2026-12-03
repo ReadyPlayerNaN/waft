@@ -354,4 +354,182 @@ fn visual_smoke() {
     }
     smoke_menu_rows();
     smoke_stage3_widgets();
+    smoke_stage4_widgets();
+}
+
+fn smoke_stage4_widgets() {
+    crate::ui::main_window::MainWindowWidget::apply_css();
+
+    let out_dir = output_dir();
+    std::fs::create_dir_all(&out_dir).expect("create output dir");
+
+    let provider = gtk::CssProvider::new();
+    provider.load_from_data("window { background: #242432; }");
+    gtk::style_context_add_provider_for_display(
+        &gtk::gdk::Display::default().expect("display"),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+    );
+
+    use waft_protocol::Urn;
+    use waft_protocol::entity::audio::AudioDeviceKind;
+    use waft_ui_gtk::audio::device_row::{AudioDeviceRow, AudioDeviceRowOutput, AudioDeviceRowProps};
+    use waft_ui_gtk::audio::slider_menu::{
+        AudioSliderDevice, AudioSliderMenu, AudioSliderMenuOutput, AudioSliderMenuProps,
+    };
+    use waft_ui_gtk::backup::method_row::{
+        BackupMethodRow, BackupMethodRowOutput, BackupMethodRowProps,
+    };
+    use waft_ui_gtk::bluetooth::device_row::{
+        BluetoothDeviceRow, BluetoothDeviceRowOutput, BluetoothDeviceRowProps,
+    };
+    use waft_ui_gtk::widgets::countdown_bar::CountdownBarWidget;
+    use waft_ui_gtk::widgets::feature_toggle::{FeatureToggleOutput, FeatureToggleProps, FeatureToggleWidget};
+    use waft_ui_gtk::widgets::search_result_list::{
+        SearchResultListOutput, SearchResultListProps, SearchResultListWidget,
+    };
+    use waft_ui_gtk::widgets::app_result_row::{AppResultRowProps, ResultKind};
+    use waft_ui_gtk::widgets::status_cycle_button::{StatusCycleButtonWidget, StatusOption};
+
+    fn app_item(name: &str) -> AppResultRowProps {
+        AppResultRowProps {
+            name: name.to_string(),
+            icon: "application-x-executable-symbolic".to_string(),
+            kind: ResultKind::App,
+            highlight_markup: None,
+            subtitle: None,
+        }
+    }
+
+    // Feature toggle: active, with details, expandable, menu closed.
+    let toggle = FeatureToggleWidget::new(
+        FeatureToggleProps {
+            active: true,
+            busy: false,
+            details: Some("Connected to headphones-ctl".to_string()),
+            expandable: true,
+            icon: "bluetooth-symbolic".to_string(),
+            title: "Bluetooth".to_string(),
+            menu_id: Some("smoke::bt".to_string()),
+            expanded: false,
+        },
+        None,
+    );
+    toggle.connect_output(|_out: FeatureToggleOutput| {});
+
+    // Audio slider menu with two devices, one active.
+    let menu = AudioSliderMenu::build(&AudioSliderMenuProps {
+        icon: "audio-volume-high-symbolic".to_string(),
+        value: 0.42,
+        disabled: false,
+        expandable: true,
+        expanded: false,
+        devices: vec![
+            AudioSliderDevice {
+                urn: Urn::parse("audio/audio-device/builtin").expect("urn"),
+                props: AudioDeviceRowProps {
+                    device_type: "headphones".to_string(),
+                    connection_type: None,
+                    kind: AudioDeviceKind::Output,
+                    name: "Built-in Speakers".to_string(),
+                    active: true,
+                },
+            },
+            AudioSliderDevice {
+                urn: Urn::parse("audio/audio-device/usb").expect("urn"),
+                props: AudioDeviceRowProps {
+                    device_type: "headset".to_string(),
+                    connection_type: Some("bluetooth".to_string()),
+                    kind: AudioDeviceKind::Output,
+                    name: "USB Headset".to_string(),
+                    active: false,
+                },
+            },
+        ],
+    });
+    menu.connect_output(|_out: AudioSliderMenuOutput| {});
+
+    // Search result list with three rows, second selected.
+    let list = SearchResultListWidget::build(&SearchResultListProps {
+        items: vec![
+            app_item("Firefox"),
+            app_item("Files"),
+            app_item("Terminal"),
+        ],
+        selected: 1,
+    });
+    list.connect_output(|_out: SearchResultListOutput| {});
+
+    let cycle = StatusCycleButtonWidget::new(
+        "us",
+        "input-keyboard-symbolic",
+        &[
+            StatusOption { id: "us".to_string(), label: "US".to_string() },
+            StatusOption { id: "de".to_string(), label: "DE".to_string() },
+            StatusOption { id: "cs".to_string(), label: "CS".to_string() },
+        ],
+    );
+    cycle.connect_output(|_out| {});
+
+    let bt_row = BluetoothDeviceRow::build(&BluetoothDeviceRowProps {
+        device_type: "headphones".to_string(),
+        name: "WH-1000XM4".to_string(),
+        battery_icon: Some(waft_ui_gtk::bluetooth::device_row::battery_icon_name(80).to_string()),
+        connected: true,
+        transitioning: false,
+    });
+    bt_row.connect_output(|_out: BluetoothDeviceRowOutput| {});
+
+    let method_row = BackupMethodRow::build(&BackupMethodRowProps {
+        icon: "folder-remote-symbolic".to_string(),
+        name: "Syncthing".to_string(),
+        enabled: true,
+    });
+    method_row.connect_output(|_out: BackupMethodRowOutput| {});
+
+    let countdown = CountdownBarWidget::new(10_000);
+    countdown.start();
+
+    let audio_row = AudioDeviceRow::build(&AudioDeviceRowProps {
+        device_type: "speaker".to_string(),
+        connection_type: Some("usb".to_string()),
+        kind: AudioDeviceKind::Output,
+        name: "USB Speakers".to_string(),
+        active: false,
+    });
+    audio_row.connect_output(|_out: AudioDeviceRowOutput| {});
+
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    column.set_margin_top(12);
+    column.set_margin_bottom(12);
+    column.set_margin_start(12);
+    column.set_margin_end(12);
+    for widget in [
+        toggle.widget(),
+        menu.widget(),
+        list.widget(),
+        cycle.widget(),
+        bt_row.widget(),
+        method_row.widget(),
+        audio_row.widget(),
+        countdown.root(),
+    ] {
+        column.append(&widget);
+    }
+
+    let window = gtk::Window::new();
+    window.set_default_size(480, 520);
+    window.set_child(Some(&column));
+    window.present();
+    pump_without_frames(30);
+
+    // Props -> widget contract assertions.
+    assert!(toggle.widget().has_css_class("active"));
+    assert!(toggle.widget().has_css_class("has-details"));
+    assert!(toggle.widget().has_css_class("expandable"));
+    assert!(!toggle.widget().has_css_class("expanded"));
+    let _ = &cycle;
+
+    let png = out_dir.join("stage4_widgets.png");
+    snapshot_window(&window, &png).expect("capture stage 4 smoke screenshot");
 }

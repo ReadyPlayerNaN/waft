@@ -12,7 +12,6 @@ use waft_protocol::Urn;
 use waft_protocol::entity;
 use waft_ui_gtk::backup::method_row::{BackupMethodRow, BackupMethodRowProps};
 use waft_ui_gtk::menu_state::{menu_id_for_widget, toggle_menu};
-use waft_ui_gtk::vdom::Component;
 use waft_ui_gtk::widgets::feature_toggle::{
     FeatureToggleOutput, FeatureToggleProps, FeatureToggleWidget,
 };

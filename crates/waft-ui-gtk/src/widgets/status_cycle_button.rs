@@ -3,10 +3,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::icons::Icon;
-use crate::vdom::{
-    Component, RenderCallback, RenderComponent, RenderFn, VBox, VCustomButton, VIcon, VNode,
-};
+use gtk::prelude::*;
+use waft_core::Callback;
+
+use crate::icons::{Icon, IconWidget};
+use crate::widget_base::WidgetBase;
 
 /// An option for StatusCycleButton.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,42 +28,41 @@ pub enum StatusCycleButtonOutput {
     Cycle(String), // Emits next option ID
 }
 
-pub struct StatusCycleButtonRender;
-
-impl RenderFn for StatusCycleButtonRender {
-    type Props = StatusCycleButtonProps;
-    type Output = StatusCycleButtonOutput;
-
-    fn render(props: &Self::Props, emit: &RenderCallback<StatusCycleButtonOutput>) -> VNode {
-        let label = Self::find_label(&props.value, &props.options);
-
-        // Create icon and label within a horizontal box
-        let icon = VIcon::new(vec![Icon::parse(&props.icon)], 16);
-        let mut box_content = VBox::horizontal(8);
-        box_content = box_content.child(VNode::icon(icon));
-
-        box_content = box_content.child(VNode::label(crate::vdom::VLabel::new(label)));
-
-        // Create the button with cycling logic
-        let options = props.options.clone();
-        let value = props.value.clone();
-        let emit_clone = emit.clone();
-
-        let button = VCustomButton::new(VNode::vbox(box_content))
-            .css_classes(["flat", "status-cycle-button"])
-            .sensitive(props.options.len() >= 2)
-            .on_click(move || {
-                let next_id = Self::next_option_id(&value, &options);
-                if let Some(callback) = &*emit_clone.borrow() {
-                    callback(StatusCycleButtonOutput::Cycle(next_id));
-                }
-            });
-
-        VNode::custom_button(button)
-    }
+/// Dumb widget internals: built once, updated in place.
+struct StatusCycleButtonInner {
+    button: gtk::Button,
+    icon: IconWidget,
+    label: gtk::Label,
 }
 
-impl StatusCycleButtonRender {
+impl StatusCycleButtonInner {
+    fn build(props: &StatusCycleButtonProps) -> Self {
+        let icon = IconWidget::with_fallback(&[Icon::parse(&props.icon)], 16, true);
+        let label = gtk::Label::new(Some(&Self::find_label(&props.value, &props.options)));
+
+        let box_content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        box_content.append(icon.widget());
+        box_content.append(&label);
+
+        let button = gtk::Button::new();
+        button.set_css_classes(&["flat", "status-cycle-button"]);
+        button.set_sensitive(props.options.len() >= 2);
+        button.set_child(Some(&box_content));
+
+        Self {
+            button,
+            icon,
+            label,
+        }
+    }
+
+    fn apply(&self, props: &StatusCycleButtonProps) {
+        self.icon.update_icon(&[Icon::parse(&props.icon)]);
+        self.label
+            .set_text(&Self::find_label(&props.value, &props.options));
+        self.button.set_sensitive(props.options.len() >= 2);
+    }
+
     /// Find the label for the given value, or "---" if not found.
     fn find_label(value: &str, options: &[StatusOption]) -> String {
         options
@@ -89,11 +89,12 @@ impl StatusCycleButtonRender {
     }
 }
 
-/// Wrapper around RenderComponent<StatusCycleButtonRender> with state tracking.
+/// Wrapper providing the stateful interface over [`StatusCycleButtonInner`].
 #[derive(Clone)]
 pub struct StatusCycleButtonWidget {
-    inner: Rc<RenderComponent<StatusCycleButtonRender>>,
+    inner: Rc<StatusCycleButtonInner>,
     props: Rc<RefCell<StatusCycleButtonProps>>,
+    output: Callback<StatusCycleButtonOutput>,
 }
 
 impl StatusCycleButtonWidget {
@@ -104,46 +105,63 @@ impl StatusCycleButtonWidget {
             icon: icon.to_string(),
             options: options.to_vec(),
         };
-        let inner = Rc::new(RenderComponent::<StatusCycleButtonRender>::build(&props));
+        let props_cell = Rc::new(RefCell::new(props.clone()));
+        let inner = Rc::new(StatusCycleButtonInner::build(&props));
+
+        let output: Callback<StatusCycleButtonOutput> = Rc::new(RefCell::new(None));
+        let output_for_click = Rc::clone(&output);
+        let props_for_click = Rc::clone(&props_cell);
+        inner.button.connect_clicked(move |_| {
+            let (value, options) = {
+                let props = props_for_click.borrow();
+                (props.value.clone(), props.options.clone())
+            };
+            let next_id = StatusCycleButtonInner::next_option_id(&value, &options);
+            if let Some(ref cb) = *output_for_click.borrow() {
+                cb(StatusCycleButtonOutput::Cycle(next_id));
+            }
+        });
+
         Self {
             inner,
-            props: Rc::new(RefCell::new(props)),
+            props: props_cell,
+            output,
         }
     }
 
     /// Connect an output callback to the widget.
     pub fn connect_output<F: Fn(StatusCycleButtonOutput) + 'static>(&self, callback: F) {
-        self.inner.connect_output(callback);
+        *self.output.borrow_mut() = Some(Box::new(callback));
     }
 
     /// Update value.
     pub fn set_value(&self, value: &str) {
         let mut props = self.props.borrow_mut();
         props.value = value.to_string();
-        self.inner.update(&*props);
+        self.inner.apply(&props);
     }
 
     /// Update the icon.
     pub fn set_icon(&self, icon: &str) {
         let mut props = self.props.borrow_mut();
         props.icon = icon.to_string();
-        self.inner.update(&*props);
+        self.inner.apply(&props);
     }
 
     /// Update options.
     pub fn set_options(&self, options: &[StatusOption]) {
         let mut props = self.props.borrow_mut();
         props.options = options.to_vec();
-        self.inner.update(&*props);
+        self.inner.apply(&props);
     }
 
     /// Get a reference to the root widget.
     pub fn widget(&self) -> gtk::Widget {
-        self.inner.widget()
+        self.inner.button.clone().upcast()
     }
 }
 
-impl crate::widget_base::WidgetBase for StatusCycleButtonWidget {
+impl WidgetBase for StatusCycleButtonWidget {
     fn widget(&self) -> gtk::Widget {
         self.widget()
     }
@@ -166,11 +184,11 @@ mod tests {
             },
         ];
         assert_eq!(
-            StatusCycleButtonRender::find_label("a", &options),
+            StatusCycleButtonInner::find_label("a", &options),
             "Label A"
         );
         assert_eq!(
-            StatusCycleButtonRender::find_label("b", &options),
+            StatusCycleButtonInner::find_label("b", &options),
             "Label B"
         );
     }
@@ -181,13 +199,13 @@ mod tests {
             id: "a".to_string(),
             label: "Label A".to_string(),
         }];
-        assert_eq!(StatusCycleButtonRender::find_label("x", &options), "---");
+        assert_eq!(StatusCycleButtonInner::find_label("x", &options), "---");
     }
 
     #[test]
     fn test_find_label_empty() {
         let options: Vec<StatusOption> = vec![];
-        assert_eq!(StatusCycleButtonRender::find_label("a", &options), "---");
+        assert_eq!(StatusCycleButtonInner::find_label("a", &options), "---");
     }
 
     #[test]
@@ -207,9 +225,9 @@ mod tests {
             },
         ];
 
-        assert_eq!(StatusCycleButtonRender::next_option_id("a", &options), "b");
-        assert_eq!(StatusCycleButtonRender::next_option_id("b", &options), "c");
-        assert_eq!(StatusCycleButtonRender::next_option_id("c", &options), "a");
+        assert_eq!(StatusCycleButtonInner::next_option_id("a", &options), "b");
+        assert_eq!(StatusCycleButtonInner::next_option_id("b", &options), "c");
+        assert_eq!(StatusCycleButtonInner::next_option_id("c", &options), "a");
     }
 
     #[test]
@@ -226,13 +244,13 @@ mod tests {
         ];
 
         // If not found, returns the first option
-        assert_eq!(StatusCycleButtonRender::next_option_id("x", &options), "a");
+        assert_eq!(StatusCycleButtonInner::next_option_id("x", &options), "a");
     }
 
     #[test]
     fn test_next_option_id_empty() {
         let options: Vec<StatusOption> = vec![];
-        assert_eq!(StatusCycleButtonRender::next_option_id("a", &options), "");
+        assert_eq!(StatusCycleButtonInner::next_option_id("a", &options), "");
     }
 
     #[test]
@@ -243,6 +261,6 @@ mod tests {
         }];
 
         // Cycling with single option returns itself
-        assert_eq!(StatusCycleButtonRender::next_option_id("a", &options), "a");
+        assert_eq!(StatusCycleButtonInner::next_option_id("a", &options), "a");
     }
 }

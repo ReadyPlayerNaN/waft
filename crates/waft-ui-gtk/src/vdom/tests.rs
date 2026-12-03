@@ -1036,23 +1036,6 @@ fn test_no_reorder_when_order_unchanged() {
     );
 }
 
-// ── CountdownBarRender test ──────────────────────────────────────────────
-
-fn test_countdown_bar_render() {
-    use crate::widgets::countdown_bar::{CountdownBarComponent, CountdownBarProps};
-
-    let component = CountdownBarComponent::build(&CountdownBarProps {
-        fraction: 0.5,
-        paused: false,
-    });
-    let widget = component.widget();
-    // RenderComponent now returns the rendered widget directly — a gtk::ProgressBar.
-    assert!(
-        widget.downcast::<gtk::ProgressBar>().is_ok(),
-        "CountdownBarRender should produce a gtk::ProgressBar"
-    );
-}
-
 // ── Single GTK test entry point ───────────────────────────────────────────
 //
 // GTK requires the OS main thread. Rust's test harness spawns each #[test]
@@ -1126,7 +1109,6 @@ fn all_reconciler_tests() {
     test_progress_bar_updates_fraction();
     test_scale_builds_widget();
     test_scale_updates_value();
-    test_countdown_bar_render();
 
     test_reorders_keyed_children();
     test_reorder_preserves_widget_identity();

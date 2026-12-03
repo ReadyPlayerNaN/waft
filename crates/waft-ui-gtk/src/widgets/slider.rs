@@ -12,7 +12,6 @@ use gtk::prelude::*;
 use waft_core::Callback;
 
 use crate::icons::{Icon, IconWidget};
-use crate::vdom::Component;
 use crate::widgets::menu_chevron::{MenuChevronProps, MenuChevronWidget};
 
 /// Properties for rendering a slider.
@@ -345,25 +344,3 @@ impl SliderWidget {
     }
 }
 
-/// Retained until `slider_menu.rs` (stage 4) and `brightness_sliders.rs`
-/// (stage 6) stop composing this widget through `VNode::with_output`.
-impl Component for SliderWidget {
-    type Props = SliderRenderProps;
-    type Output = SliderRenderOutput;
-
-    fn build(props: &Self::Props) -> Self {
-        SliderWidget::build(props)
-    }
-
-    fn update(&self, props: &Self::Props) {
-        SliderWidget::update(self, props);
-    }
-
-    fn widget(&self) -> gtk::Widget {
-        SliderWidget::widget(self)
-    }
-
-    fn connect_output<F: Fn(Self::Output) + 'static>(&self, callback: F) {
-        SliderWidget::connect_output(self, callback);
-    }
-}

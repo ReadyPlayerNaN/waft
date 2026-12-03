@@ -7,9 +7,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::icons::Icon;
-use crate::vdom::primitives::{VBox, VCustomButton, VIcon, VLabel, VRevealer};
-use crate::vdom::{Component, RenderCallback, RenderComponent, RenderFn, VNode};
+use gtk::prelude::*;
+use waft_core::Callback;
+
+use crate::icons::{Icon, IconWidget};
 use crate::widgets::menu_chevron::{MenuChevronProps, MenuChevronWidget};
 
 /// Properties for rendering a feature toggle.
@@ -50,130 +51,140 @@ fn has_details(props: &FeatureToggleProps) -> bool {
     props.details.is_some()
 }
 
-/// Pure render function for the feature toggle widget.
-pub struct FeatureToggleRender;
+/// Dumb widget internals: built once, updated in place.
+struct FeatureToggleInner {
+    root: gtk::Box,
+    main_button: gtk::Button,
+    icon: IconWidget,
+    title: gtk::Label,
+    details_label: gtk::Label,
+    details_revealer: gtk::Revealer,
+    expand_button: gtk::Button,
+    chevron: MenuChevronWidget,
+    expand_revealer: gtk::Revealer,
+}
 
-impl RenderFn for FeatureToggleRender {
-    type Props = FeatureToggleProps;
-    type Output = FeatureToggleOutput;
-
-    fn render(props: &Self::Props, emit: &RenderCallback<Self::Output>) -> VNode {
-        // Title label
-        let title = VLabel::new(&props.title)
-            .css_class("heading")
-            .css_class("title")
-            .xalign(0.0);
-
-        // Build text content: title + optional details
-        let mut text_box = VBox::vertical(2).valign(gtk::Align::Center);
-        text_box = text_box.child(VNode::label(title));
-
-        // Details label (inside revealer)
-        let details_revealer = if let Some(ref details) = props.details {
-            let mut details_label = VLabel::new(details).xalign(0.0);
-            for class_name in details_label_classes() {
-                details_label = details_label.css_class(class_name);
-            }
-            VNode::revealer(
-                VRevealer::new(true, VNode::label(details_label))
-                    .transition_type(gtk::RevealerTransitionType::SlideDown),
-            )
-        } else {
-            let mut empty_label = VLabel::new("").xalign(0.0);
-            for class_name in details_label_classes() {
-                empty_label = empty_label.css_class(class_name);
-            }
-            VNode::revealer(
-                VRevealer::new(false, VNode::label(empty_label))
-                    .transition_type(gtk::RevealerTransitionType::SlideDown),
-            )
-        };
-        text_box = text_box.child(details_revealer);
-
-        // Main button content: icon + text_box
-        let icon = VIcon::new(vec![Icon::Themed(props.icon.clone())], 24);
-        let main_content = VBox::horizontal(12)
-            .valign(gtk::Align::Center)
-            .child(VNode::icon(icon))
-            .child(VNode::vbox(text_box));
-
-        // Main button: click emits Activate/Deactivate based on current state
-        let emit_main = emit.clone();
-        let is_active = props.active;
-        let main_button = VNode::custom_button(
-            VCustomButton::new(VNode::vbox(main_content))
-                .css_class("toggle-main")
-                .hexpand(true)
-                .sensitive(buttons_sensitive(props))
-                .on_click(move || {
-                    if let Some(ref cb) = *emit_main.borrow() {
-                        if is_active {
-                            cb(FeatureToggleOutput::Deactivate);
-                        } else {
-                            cb(FeatureToggleOutput::Activate);
-                        }
-                    }
-                }),
-        );
-
-        // Expand button with MenuChevronWidget child
-        let emit_expand = emit.clone();
-        let expand_chevron = VNode::new::<MenuChevronWidget>(MenuChevronProps {
-            expanded: props.expanded,
-        });
-        let expand_button = VNode::custom_button(
-            VCustomButton::new(expand_chevron)
-                .css_class("toggle-expand")
-                .vexpand(true)
-                .sensitive(buttons_sensitive(props))
-                .on_click(move || {
-                    if let Some(ref cb) = *emit_expand.borrow() {
-                        cb(FeatureToggleOutput::ExpandToggle(true));
-                    }
-                }),
-        );
-
-        // Wrap expand button in revealer with slide-left transition
-        let expand_revealer = VNode::revealer(
-            VRevealer::new(props.expandable, expand_button)
-                .transition_type(gtk::RevealerTransitionType::SlideLeft)
-                .transition_duration(200)
-                .vexpand(true),
-        );
-
-        // Root box: main button + expand revealer (horizontal layout)
-        let mut root = VBox::horizontal(0)
-            .css_class("feature-toggle")
-            .hexpand(true);
-
-        // Apply state CSS classes
+impl FeatureToggleInner {
+    fn root_classes(props: &FeatureToggleProps) -> Vec<&'static str> {
+        let mut classes = vec!["feature-toggle"];
         if props.active {
-            root = root.css_class("active");
+            classes.push("active");
         }
         if props.busy {
-            root = root.css_class("busy");
+            classes.push("busy");
         }
         if props.expandable {
-            root = root.css_class("expandable");
+            classes.push("expandable");
         }
         if props.expanded {
-            root = root.css_class("expanded");
+            classes.push("expanded");
         }
         if has_details(props) {
-            root = root.css_class("has-details");
+            classes.push("has-details");
         }
+        classes
+    }
 
-        let root = root.child(main_button).child(expand_revealer);
+    fn build(props: &FeatureToggleProps) -> Self {
+        // Title label.
+        let title = gtk::Label::new(Some(&props.title));
+        title.set_css_classes(&["heading", "title"]);
+        title.set_xalign(0.0);
 
-        VNode::vbox(root)
+        // Details label inside a slide-down revealer; visibility tracks
+        // `details` (the vdom version swapped an empty label in when absent).
+        let details_label =
+            gtk::Label::new(Some(props.details.as_deref().unwrap_or_default()));
+        details_label.set_css_classes(&details_label_classes());
+        details_label.set_xalign(0.0);
+        let details_revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .transition_duration(200)
+            .reveal_child(props.details.is_some())
+            .build();
+        details_revealer.set_child(Some(&details_label));
+
+        let text_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        text_box.set_valign(gtk::Align::Center);
+        text_box.append(&title);
+        text_box.append(&details_revealer);
+
+        // Main button content: icon + text column.
+        let icon = IconWidget::with_fallback(&[Icon::Themed(props.icon.clone())], 24, true);
+        let main_content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        main_content.set_valign(gtk::Align::Center);
+        main_content.append(icon.widget());
+        main_content.append(&text_box);
+
+        // Main button: click emits Activate/Deactivate based on current state.
+        let main_button = gtk::Button::new();
+        main_button.add_css_class("toggle-main");
+        main_button.set_hexpand(true);
+        main_button.set_sensitive(buttons_sensitive(props));
+        main_button.set_child(Some(&main_content));
+
+        // Expand button with chevron, wrapped in a slide-left revealer.
+        let chevron = MenuChevronWidget::build(&MenuChevronProps {
+            expanded: props.expanded,
+        });
+        let expand_button = gtk::Button::new();
+        expand_button.add_css_class("toggle-expand");
+        expand_button.set_vexpand(true);
+        expand_button.set_sensitive(buttons_sensitive(props));
+        expand_button.set_child(Some(&chevron.widget()));
+
+        let expand_revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideLeft)
+            .transition_duration(200)
+            .reveal_child(props.expandable)
+            .build();
+        expand_revealer.set_vexpand(true);
+        expand_revealer.set_child(Some(&expand_button));
+
+        // Root box: main button + expand revealer.
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        root.set_hexpand(true);
+        root.append(&main_button);
+        root.append(&expand_revealer);
+
+        let this = Self {
+            root,
+            main_button,
+            icon,
+            title,
+            details_label,
+            details_revealer,
+            expand_button,
+            chevron,
+            expand_revealer,
+        };
+        this.apply(props);
+        this
+    }
+
+    fn apply(&self, props: &FeatureToggleProps) {
+        self.root.set_css_classes(&Self::root_classes(props));
+        self.icon.update_icon(&[Icon::Themed(props.icon.clone())]);
+        self.title.set_text(&props.title);
+        self.details_label
+            .set_text(props.details.as_deref().unwrap_or_default());
+        self.details_revealer
+            .set_reveal_child(props.details.is_some());
+        self.chevron.update(&MenuChevronProps {
+            expanded: props.expanded,
+        });
+        self.expand_revealer.set_reveal_child(props.expandable);
+        self.main_button.set_sensitive(buttons_sensitive(props));
+        self.expand_button.set_sensitive(buttons_sensitive(props));
     }
 }
 
 /// Wrapper around RenderComponent<FeatureToggleRender> with backward-compatible API.
 #[derive(Clone)]
 pub struct FeatureToggleWidget {
-    inner: Rc<RenderComponent<FeatureToggleRender>>,
+    inner: Rc<FeatureToggleInner>,
     props: Rc<RefCell<FeatureToggleProps>>,
+    output: Callback<FeatureToggleOutput>,
     pub menu_id: Option<String>,
 }
 
@@ -184,13 +195,37 @@ impl FeatureToggleWidget {
         _menu_store: Option<std::rc::Rc<waft_core::menu_state::MenuStore>>,
     ) -> Self {
         let menu_id = props.menu_id.clone();
-        let props_with_expanded = props;
-        let inner = Rc::new(RenderComponent::<FeatureToggleRender>::build(
-            &props_with_expanded,
-        ));
+        let inner = Rc::new(FeatureToggleInner::build(&props));
+        let props_cell = Rc::new(RefCell::new(props));
+
+        let output: Callback<FeatureToggleOutput> = Rc::new(RefCell::new(None));
+        inner.main_button.connect_clicked({
+            let output = Rc::clone(&output);
+            let props = Rc::clone(&props_cell);
+            move |_| {
+                let active = props.borrow().active;
+                if let Some(ref cb) = *output.borrow() {
+                    if active {
+                        cb(FeatureToggleOutput::Deactivate);
+                    } else {
+                        cb(FeatureToggleOutput::Activate);
+                    }
+                }
+            }
+        });
+        inner.expand_button.connect_clicked({
+            let output = Rc::clone(&output);
+            move |_| {
+                if let Some(ref cb) = *output.borrow() {
+                    cb(FeatureToggleOutput::ExpandToggle(true));
+                }
+            }
+        });
+
         Self {
             inner,
-            props: Rc::new(RefCell::new(props_with_expanded)),
+            props: props_cell,
+            output,
             menu_id,
         }
     }
@@ -200,7 +235,7 @@ impl FeatureToggleWidget {
     where
         F: Fn(FeatureToggleOutput) + 'static,
     {
-        self.inner.connect_output(callback);
+        *self.output.borrow_mut() = Some(Box::new(callback));
     }
 
     /// Update the active state.
@@ -208,7 +243,7 @@ impl FeatureToggleWidget {
         let mut props = self.props.borrow_mut();
         if props.active != active {
             props.active = active;
-            self.inner.update(&*props);
+            self.inner.apply(&props);
         }
     }
 
@@ -217,7 +252,7 @@ impl FeatureToggleWidget {
         let mut props = self.props.borrow_mut();
         if props.busy != busy {
             props.busy = busy;
-            self.inner.update(&*props);
+            self.inner.apply(&props);
         }
     }
 
@@ -226,7 +261,7 @@ impl FeatureToggleWidget {
         let mut props = self.props.borrow_mut();
         if props.expandable != expandable {
             props.expandable = expandable;
-            self.inner.update(&*props);
+            self.inner.apply(&props);
         }
     }
 
@@ -235,7 +270,7 @@ impl FeatureToggleWidget {
         let mut props = self.props.borrow_mut();
         if props.details != details {
             props.details = details;
-            self.inner.update(&*props);
+            self.inner.apply(&props);
         }
     }
 
@@ -244,7 +279,7 @@ impl FeatureToggleWidget {
         let mut props = self.props.borrow_mut();
         if props.icon != icon {
             props.icon = icon.to_string();
-            self.inner.update(&*props);
+            self.inner.apply(&props);
         }
     }
 
@@ -253,7 +288,7 @@ impl FeatureToggleWidget {
         let mut props = self.props.borrow_mut();
         if props.title != title {
             props.title = title.to_string();
-            self.inner.update(&*props);
+            self.inner.apply(&props);
         }
     }
 
@@ -262,13 +297,13 @@ impl FeatureToggleWidget {
         let mut props = self.props.borrow_mut();
         if props.expanded != expanded {
             props.expanded = expanded;
-            self.inner.update(&*props);
+            self.inner.apply(&props);
         }
     }
 
     /// Get a reference to the root widget.
     pub fn widget(&self) -> gtk::Widget {
-        self.inner.widget()
+        self.inner.root.clone().upcast()
     }
 }
 

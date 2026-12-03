@@ -4,44 +4,27 @@
 //! so the bar stays accurate even if the main loop is delayed. Fires
 //! `CountdownBarOutput::Elapsed` when the countdown reaches zero.
 //!
-//! The visual bar is rendered by `CountdownBarRender` (a `RenderFn`); the timer
-//! logic remains in `CountdownBarWidget`.
+//! The visual bar is a dumb `ProgressBar`; the timer logic remains in
+//! `CountdownBarWidget`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::vdom::{Component, RenderCallback, RenderComponent, RenderFn, VNode, VProgressBar};
+use crate::widgets::progress_bar::ProgressBar;
 
 /// Output events from a countdown bar.
 pub enum CountdownBarOutput {
     Elapsed,
 }
 
-/// Props for the countdown bar visual.
-#[derive(Clone, PartialEq)]
-pub struct CountdownBarProps {
-    pub fraction: f64,
-    pub paused: bool,
-}
-
-/// Pure render function for the countdown bar visual.
-pub struct CountdownBarRender;
-
-impl RenderFn for CountdownBarRender {
-    type Props = CountdownBarProps;
-    type Output = ();
-
-    fn render(props: &Self::Props, _emit: &RenderCallback<()>) -> VNode {
-        VNode::progress_bar(
-            VProgressBar::new(props.fraction)
-                .css_class("notification-progress")
-                .css_class_if(props.paused, "paused"),
-        )
+fn bar_css_classes(paused: bool) -> &'static [&'static str] {
+    if paused {
+        &["notification-progress", "paused"]
+    } else {
+        &["notification-progress"]
     }
 }
-
-pub type CountdownBarComponent = RenderComponent<CountdownBarRender>;
 
 type OutputCallback = Rc<RefCell<Option<Box<dyn Fn(CountdownBarOutput)>>>>;
 
@@ -117,7 +100,7 @@ impl CountdownState {
 /// A progress bar that counts down from full to empty over `ttl_ms` milliseconds.
 #[derive(Clone)]
 pub struct CountdownBarWidget {
-    inner: Rc<CountdownBarComponent>,
+    inner: Rc<ProgressBar>,
     ttl: Duration,
     timer: Rc<CountdownTimer>,
     on_output: OutputCallback,
@@ -140,10 +123,7 @@ impl Drop for CountdownTimer {
 
 impl CountdownBarWidget {
     pub fn new(ttl_ms: u64) -> Self {
-        let inner = Rc::new(CountdownBarComponent::build(&CountdownBarProps {
-            fraction: 1.0,
-            paused: false,
-        }));
+        let inner = Rc::new(ProgressBar::build(1.0, bar_css_classes(false), true));
 
         Self {
             inner,
@@ -167,10 +147,7 @@ impl CountdownBarWidget {
     pub fn start(&self) {
         self.stop_timer();
         self.timer.state.borrow_mut().start();
-        self.inner.update(&CountdownBarProps {
-            fraction: 1.0,
-            paused: false,
-        });
+        self.inner.update(1.0, bar_css_classes(false), true);
         self.start_timer();
     }
 
@@ -189,10 +166,7 @@ impl CountdownBarWidget {
             state.pause(self.ttl);
             state.fraction(self.ttl)
         };
-        self.inner.update(&CountdownBarProps {
-            fraction,
-            paused: true,
-        });
+        self.inner.update(fraction, bar_css_classes(true), true);
     }
 
     pub fn resume(&self) {
@@ -204,10 +178,7 @@ impl CountdownBarWidget {
             state.resume(self.ttl);
             state.fraction(self.ttl)
         };
-        self.inner.update(&CountdownBarProps {
-            fraction,
-            paused: false,
-        });
+        self.inner.update(fraction, bar_css_classes(false), true);
         self.start_timer();
     }
 
@@ -243,10 +214,7 @@ impl CountdownBarWidget {
                 };
 
                 if finished {
-                    inner.update(&CountdownBarProps {
-                        fraction: 0.0,
-                        paused: false,
-                    });
+                    inner.update(0.0, bar_css_classes(false), true);
                     *timer.source.borrow_mut() = None;
                     if let Some(ref cb) = *on_output.borrow() {
                         cb(CountdownBarOutput::Elapsed);
@@ -254,10 +222,7 @@ impl CountdownBarWidget {
                     return gtk::glib::ControlFlow::Break;
                 }
 
-                inner.update(&CountdownBarProps {
-                    fraction,
-                    paused: false,
-                });
+                inner.update(fraction, bar_css_classes(false), true);
                 gtk::glib::ControlFlow::Continue
             });
 

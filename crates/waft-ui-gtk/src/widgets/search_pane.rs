@@ -6,7 +6,6 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use waft_core::Callback;
 
-use crate::vdom::Component;
 use crate::widget_base::WidgetBase;
 use crate::widgets::app_result_row::AppResultRowProps;
 use crate::widgets::empty_search_state::{EmptySearchStateProps, EmptySearchStateWidget};

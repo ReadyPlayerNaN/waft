@@ -1,14 +1,17 @@
 //! Audio slider menu component.
 //!
-//! A vertical box containing a `SliderWidget` and a `VRevealer` that holds a
+//! A vertical box containing a `SliderWidget` and a `Revealer` that holds a
 //! device-selection list. The parent is responsible for managing expand state
 //! and device data; this component is a pure function of its props.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gtk::prelude::*;
+use waft_core::Callback;
 use waft_protocol::Urn;
 
 use crate::audio::device_row::{AudioDeviceRow, AudioDeviceRowOutput, AudioDeviceRowProps};
-use crate::vdom::primitives::{VBox, VRevealer};
-use crate::vdom::{RenderCallback, RenderComponent, RenderFn, VNode};
 use crate::widgets::slider::{SliderRenderOutput, SliderRenderProps, SliderWidget};
 
 /// A single device entry in the menu list.
@@ -38,60 +41,134 @@ pub enum AudioSliderMenuOutput {
     SelectDevice(Urn),
 }
 
-pub struct AudioSliderMenuRender;
+/// Dumb widget: built once, updated in place. Device rows are keyed by URN:
+/// rows with the same URN update in place, absent rows are removed, new rows
+/// are created, and container order follows the props order.
+pub struct AudioSliderMenu {
+    root: gtk::Box,
+    slider: SliderWidget,
+    revealer: gtk::Revealer,
+    menu_box: gtk::Box,
+    rows: RefCell<Vec<(Urn, AudioDeviceRow)>>,
+    output: Callback<AudioSliderMenuOutput>,
+}
 
-impl RenderFn for AudioSliderMenuRender {
-    type Props = AudioSliderMenuProps;
-    type Output = AudioSliderMenuOutput;
+impl AudioSliderMenu {
+    fn apply(&self, props: &AudioSliderMenuProps) {
+        self.slider.update(&SliderRenderProps {
+            icon: props.icon.clone(),
+            value: props.value,
+            disabled: props.disabled,
+            expandable: props.expandable,
+            expanded: props.expanded,
+        });
+        self.revealer.set_reveal_child(props.expanded);
 
-    fn render(props: &Self::Props, emit: &RenderCallback<AudioSliderMenuOutput>) -> VNode {
-        let emit_slider = emit.clone();
-        let slider = VNode::with_output::<SliderWidget>(
-            SliderRenderProps {
-                icon: props.icon.clone(),
-                value: props.value,
-                disabled: props.disabled,
-                expandable: props.expandable,
-                expanded: props.expanded,
-            },
-            move |output| {
-                if let Some(ref cb) = *emit_slider.borrow() {
-                    cb(match output {
+        let mut rows = self.rows.borrow_mut();
+        // Remove absent devices.
+        rows.retain(|(urn, row)| {
+            if props.devices.iter().any(|d| d.urn == *urn) {
+                true
+            } else {
+                self.menu_box.remove(&row.widget());
+                false
+            }
+        });
+        // Update existing and insert new rows in props order.
+        for device in &props.devices {
+            if let Some((_, row)) = rows.iter_mut().find(|(urn, _)| urn == &device.urn) {
+                row.update(&device.props);
+            } else {
+                let row = AudioDeviceRow::build(&device.props);
+                row.connect_output({
+                    let urn = device.urn.clone();
+                    let output = Rc::clone(&self.output);
+                    move |_: AudioDeviceRowOutput| {
+                        if let Some(ref cb) = *output.borrow() {
+                            cb(AudioSliderMenuOutput::SelectDevice(urn.clone()));
+                        }
+                    }
+                });
+                self.menu_box.append(&row.widget());
+                rows.push((device.urn.clone(), row));
+            }
+        }
+        // Reorder container children to match props order.
+        let mut previous: Option<gtk::Widget> = None;
+        for device in &props.devices {
+            let (_, row) = rows
+                .iter()
+                .find(|(urn, _)| urn == &device.urn)
+                .expect("row exists after insert/update pass");
+            let widget = row.widget();
+            self.menu_box.insert_child_after(&widget, previous.as_ref());
+            previous = Some(widget);
+        }
+    }
+
+    pub fn build(props: &AudioSliderMenuProps) -> Self {
+        let output: Callback<AudioSliderMenuOutput> = Rc::new(RefCell::new(None));
+
+        let slider = SliderWidget::build(&SliderRenderProps {
+            icon: props.icon.clone(),
+            value: props.value,
+            disabled: props.disabled,
+            expandable: props.expandable,
+            expanded: props.expanded,
+        });
+        slider.connect_output({
+            let output = Rc::clone(&output);
+            move |output_event| {
+                if let Some(ref cb) = *output.borrow() {
+                    cb(match output_event {
                         SliderRenderOutput::ValueChanged(v) => {
                             AudioSliderMenuOutput::ValueChanged(v)
                         }
-                        SliderRenderOutput::ValueCommit(v) => AudioSliderMenuOutput::ValueCommit(v),
+                        SliderRenderOutput::ValueCommit(v) => {
+                            AudioSliderMenuOutput::ValueCommit(v)
+                        }
                         SliderRenderOutput::IconClick => AudioSliderMenuOutput::IconClick,
                         SliderRenderOutput::ExpandClick => AudioSliderMenuOutput::ExpandClick,
                     });
                 }
-            },
-        );
+            }
+        });
 
-        let mut menu_box = VBox::vertical(0).css_class("menu-content");
-        for device in &props.devices {
-            let urn = device.urn.clone();
-            let emit_device = emit.clone();
-            let row = VNode::with_output::<AudioDeviceRow>(
-                device.props.clone(),
-                move |_: AudioDeviceRowOutput| {
-                    if let Some(ref cb) = *emit_device.borrow() {
-                        cb(AudioSliderMenuOutput::SelectDevice(urn.clone()));
-                    }
-                },
-            )
-            .key(device.urn.as_str());
-            menu_box = menu_box.child(row);
-        }
+        let menu_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        menu_box.add_css_class("menu-content");
 
-        let revealer = VNode::revealer(
-            VRevealer::new(props.expanded, VNode::vbox(menu_box))
-                .transition_type(gtk::RevealerTransitionType::SlideDown)
-                .transition_duration(200),
-        );
+        let revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideDown)
+            .transition_duration(200)
+            .reveal_child(props.expanded)
+            .build();
+        revealer.set_child(Some(&menu_box));
 
-        VNode::vbox(VBox::vertical(0).child(slider).child(revealer))
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&slider.widget());
+        root.append(&revealer);
+
+        let this = Self {
+            root,
+            slider,
+            revealer,
+            menu_box,
+            rows: RefCell::new(Vec::new()),
+            output,
+        };
+        this.apply(props);
+        this
+    }
+
+    pub fn update(&self, props: &AudioSliderMenuProps) {
+        self.apply(props);
+    }
+
+    pub fn widget(&self) -> gtk::Widget {
+        self.root.clone().upcast()
+    }
+
+    pub fn connect_output<F: Fn(AudioSliderMenuOutput) + 'static>(&self, callback: F) {
+        *self.output.borrow_mut() = Some(Box::new(callback));
     }
 }
-
-pub type AudioSliderMenu = RenderComponent<AudioSliderMenuRender>;
