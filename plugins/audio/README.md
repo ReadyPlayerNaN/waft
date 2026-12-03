@@ -115,7 +115,11 @@ The plugin selects a backend at startup:
    WirePlumber default metadata natively; card routes (ports) and profiles are
    mirrored from device params, so labels/type/connection match the pactl path
    (HDMI monitors get their EDID product name) and `set-profile`/
-   `set-sink-port`/`set-source-port` write device params natively.
+   `set-sink-port`/`set-source-port` write device params natively. Virtual
+   devices are created/destroyed as null-sink nodes on the daemon's PipeWire
+   connection (persisted in the same config; recreated at startup if missing)
+   and their monitor sources are synthesized to match the pactl path's input
+   view.
 2. **pactl** -- full feature set (cards, ports, virtual devices) via the PulseAudio
    compat layer (`pipewire-pulse` on PipeWire systems).
 3. **wpctl** -- fallback when `pactl` is unusable but PipeWire tools are present.

@@ -489,6 +489,13 @@ pub enum NativeCommand {
     SetProfile { card_name: String, profile_name: String },
     /// Activate a route (port) on the card the node belongs to.
     SetPort { node_name: String, port: String },
+    /// Create a virtual output device (null sink via the adapter factory).
+    /// The node appears in the registry and flows through the mirror like
+    /// any other sink.
+    CreateNullSink { node_name: String, description: String },
+    /// Destroy a node by mirror name (virtual device removal). Accepts the
+    /// sink name only; monitor sources die with their sink.
+    DestroyNode { node_name: String },
 }
 
 /// Serialize a node `Props` param object setting `mute` and `channelVolumes`
@@ -882,6 +889,10 @@ fn run_mainloop(
     let registry = core
         .get_registry_rc()
         .map_err(|e| anyhow!("pipewire: registry unavailable: {e}"))?;
+    // Proxies for nodes created via commands (null sinks). Server-side the
+    // adapter factory owns the node; keeping the proxies alive until loop
+    // exit is belt and braces against client-side lifetime surprises.
+    let created_nodes: Rc<RefCell<Vec<Node>>> = Rc::new(RefCell::new(Vec::new()));
 
     let nodes: Rc<RefCell<HashMap<u32, NodeState>>> = Rc::new(RefCell::new(HashMap::new()));
     let defaults: Rc<RefCell<Defaults>> = Rc::new(RefCell::new(Defaults::default()));
@@ -1278,6 +1289,9 @@ fn run_mainloop(
     let cmd_metadata = Rc::clone(&default_metadata);
     let cmd_devices = Rc::clone(&devices);
     let cmd_device_proxies = Rc::clone(&device_proxies);
+    let cmd_core = core.clone();
+    let cmd_registry = registry.clone();
+    let cmd_created = Rc::clone(&created_nodes);
     let loop_ = main_loop.loop_();
     let cmd_attached = cmd_rx.attach(loop_, move |command| {
         handle_command(
@@ -1287,6 +1301,9 @@ fn run_mainloop(
             &cmd_metadata,
             &cmd_devices,
             &cmd_device_proxies,
+            &cmd_core,
+            &cmd_registry,
+            &cmd_created,
         );
     });
 
@@ -1309,6 +1326,7 @@ fn run_mainloop(
     drop(quit_attached);
     drop(proxies);
     drop(device_proxies);
+    drop(created_nodes);
     drop(metadata_proxies);
     drop(node_listeners);
     drop(metadata_listeners);
@@ -1329,6 +1347,9 @@ fn handle_command(
     default_metadata: &Rc<RefCell<Option<Metadata>>>,
     devices: &Rc<RefCell<HashMap<u32, DeviceState>>>,
     device_proxies: &Rc<RefCell<HashMap<u32, pw::device::Device>>>,
+    core: &pw::core::CoreRc,
+    registry: &pw::registry::RegistryRc,
+    created_nodes: &Rc<RefCell<Vec<Node>>>,
 ) {
     match command {
         NativeCommand::SetVolume { node_name, ui_volume } => {
@@ -1430,6 +1451,35 @@ fn handle_command(
                     }
                 }
                 None => log::error!("[audio-native] set-port: built pod invalid"),
+            }
+        }
+        NativeCommand::CreateNullSink { node_name, description } => {
+            let mut props = pw::properties::PropertiesBox::new();
+            props.insert("factory.name", "support.null-audio-sink");
+            props.insert("node.name", node_name.as_str());
+            props.insert("node.description", description.as_str());
+            props.insert("media.class", "Audio/Sink");
+            props.insert("audio.position", "FL,FR");
+            match core.create_object::<Node>("adapter", &props) {
+                Ok(node) => {
+                    created_nodes.borrow_mut().push(node);
+                    log::info!("[audio-native] created virtual sink {node_name}");
+                }
+                Err(e) => log::error!("[audio-native] failed to create {node_name}: {e}"),
+            }
+        }
+        NativeCommand::DestroyNode { node_name } => {
+            let global_id = nodes
+                .borrow()
+                .iter()
+                .find(|(_, state)| state.name == node_name)
+                .map(|(id, _)| *id);
+            match global_id {
+                Some(global_id) => {
+                    registry.destroy_global(global_id);
+                    log::info!("[audio-native] destroyed node {node_name}");
+                }
+                None => log::warn!("[audio-native] destroy: unknown node {node_name}"),
             }
         }
         NativeCommand::SetDefault { node_name, is_output } => {

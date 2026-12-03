@@ -119,6 +119,7 @@ impl AudioPlugin {
                     if let Err(e) = reload_all(&state).await {
                         warn!("[audio] native backend initial reload failed: {e}");
                     }
+                    reconcile_virtual_devices_native(&state);
                     let ready = lock_or_recover(&state)
                         .native
                         .as_ref()
@@ -246,6 +247,43 @@ async fn reload_all(state: &Arc<StdMutex<AudioState>>) -> Result<()> {
             s.default_input = snapshot.default_source;
             s.output_devices = snapshot.sinks;
             s.input_devices = snapshot.sources;
+
+            // PipeWire has no separate registry node for a sink's monitor
+            // (pipewire-pulse synthesizes the pulse-source view). Mirror the
+            // pactl path's parity contract: waft-managed virtual devices with
+            // an input side expose a "Monitor of {label}" source tracking the
+            // sink's volume.
+            let virtual_monitors: Vec<(String, String)> = s
+                .virtual_devices
+                .iter()
+                .filter(|vd| vd.config.kind.exposes_input())
+                .map(|vd| (vd.config.monitor_source_name(), vd.config.label.clone()))
+                .collect();
+            for (monitor_id, label) in virtual_monitors {
+                if s.input_devices.iter().any(|d| d.id == monitor_id) {
+                    continue;
+                }
+                let sink_id = monitor_id
+                    .strip_suffix(".monitor")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| monitor_id.clone());
+                let Some(sink) = s
+                    .output_devices
+                    .iter()
+                    .find(|d| d.id == sink_id)
+                    .map(|d| (d.volume, d.muted))
+                else {
+                    continue;
+                };
+                s.input_devices.push(pactl::AudioDevice {
+                    id: monitor_id,
+                    name: format!("Monitor of {label}"),
+                    device_type: "microphone".to_string(),
+                    connection_type: None,
+                    volume: sink.0,
+                    muted: sink.1,
+                });
+            }
         }
         AudioBackend::Wpctl => {
             let snapshot = wpctl::snapshot().await?;
@@ -383,6 +421,50 @@ async fn reload_cards(state: &Arc<StdMutex<AudioState>>) {
         Err(e) => {
             warn!("[audio] Failed to reload cards: {e}");
         }
+    }
+}
+
+/// Reconcile virtual devices for the native backend: create missing null
+/// sinks through the PipeWire connection (nodes are owned by the daemon's
+/// session, not a module index) and track them for entity marking.
+fn reconcile_virtual_devices_native(state: &Arc<StdMutex<AudioState>>) {
+    let Some(native) = lock_or_recover(state).native.clone() else {
+        return;
+    };
+
+    let configs = virtual_device_config::read_virtual_devices();
+    if configs.is_empty() {
+        return;
+    }
+
+    let snapshot = native.snapshot();
+    for config in configs {
+        let present = (config.kind.exposes_output()
+            && snapshot.sinks.iter().any(|d| d.id == config.sink_name))
+            || (config.kind.exposes_input()
+                && snapshot
+                    .sources
+                    .iter()
+                    .any(|d| d.id == config.monitor_source_name()));
+        if !present {
+            info!(
+                "[audio] native: recreating virtual device '{}'",
+                config.sink_name
+            );
+            if let Err(e) = native.send_command(pipewire_backend::NativeCommand::CreateNullSink {
+                node_name: config.sink_name.clone(),
+                description: config.label.clone(),
+            }) {
+                error!(
+                    "[audio] native: failed to recreate virtual device '{}': {e}",
+                    config.sink_name
+                );
+            }
+        }
+        lock_or_recover(state).virtual_devices.push(VirtualDeviceState {
+            config,
+            module_index: None,
+        });
     }
 }
 
@@ -747,32 +829,51 @@ impl AudioPlugin {
         let sink_name =
             virtual_device_config::ensure_unique_sink_name(&base_name, &existing_configs);
 
-        let module_index = pactl::load_null_sink(&sink_name, label).await?;
-
         let config = VirtualDeviceConfig {
             kind,
             sink_name: sink_name.clone(),
             label: label.to_string(),
         };
 
+        let backend = lock_or_recover(&self.state).backend;
+        let module_index = match backend {
+            AudioBackend::Native => {
+                let native = lock_or_recover(&self.state)
+                    .native
+                    .clone()
+                    .context("native backend handle missing")?;
+                native
+                    .send_command(pipewire_backend::NativeCommand::CreateNullSink {
+                        node_name: sink_name.clone(),
+                        description: label.to_string(),
+                    })
+                    .map_err(|e| anyhow::anyhow!("[audio] native create failed: {e}"))?;
+                None
+            }
+            _ => Some(pactl::load_null_sink(&sink_name, label).await?),
+        };
+
         {
             let mut state = lock_or_recover(&self.state);
             state.virtual_devices.push(VirtualDeviceState {
                 config: config.clone(),
-                module_index: Some(module_index),
+                module_index,
             });
         }
 
-        // Persist to config and default.pa
+        // Persist to config; the PulseAudio default.pa sync only matters for
+        // the pactl backend (PipeWire never reads it).
         let all_configs = self.collect_virtual_configs();
         if let Err(e) = virtual_device_config::save_virtual_devices(&all_configs) {
             error!("[audio] Failed to save virtual device config: {e}");
         }
-        if let Err(e) = virtual_device_config::sync_default_pa(&all_configs) {
+        if module_index.is_some()
+            && let Err(e) = virtual_device_config::sync_default_pa(&all_configs)
+        {
             error!("[audio] Failed to sync default.pa: {e}");
         }
 
-        info!("[audio] Created virtual device '{sink_name}' (module {module_index})");
+        info!("[audio] Created virtual device '{sink_name}'");
         Ok(())
     }
 
@@ -788,6 +889,25 @@ impl AudioPlugin {
                 })
                 .and_then(|vd| vd.module_index)
         };
+
+        // Native: destroy the sink node (the monitor source dies with it).
+        if lock_or_recover(&self.state).backend == AudioBackend::Native {
+            let native = lock_or_recover(&self.state)
+                .native
+                .clone()
+                .context("native backend handle missing")?;
+            // The action may address the sink or its monitor source; both
+            // resolve to the sink node.
+            let sink_name = name
+                .strip_suffix(".monitor")
+                .map(str::to_string)
+                .unwrap_or_else(|| name.to_string());
+            native
+                .send_command(pipewire_backend::NativeCommand::DestroyNode {
+                    node_name: sink_name,
+                })
+                .map_err(|e| anyhow::anyhow!("[audio] native destroy failed: {e}"))?;
+        }
 
         // Unload the module if we have an index
         if let Some(idx) = module_index
