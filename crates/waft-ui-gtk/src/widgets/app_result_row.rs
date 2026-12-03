@@ -73,7 +73,8 @@ impl AppResultRowWidget {
         }
         if in_column {
             self.text_column.remove(&self.name);
-            self.row.insert_child_after(&self.name, Some(self.icon.widget()));
+            self.row
+                .insert_child_after(&self.name, Some(self.icon.widget()));
         } else {
             self.row.remove(&self.name);
             self.text_column

@@ -928,14 +928,12 @@ mod tests {
     fn exclusive_actions_parse_into_cache() {
         // Manifest with the field (new plugin).
         let json = r#"{"entity_types":["test-entity"],"exclusive_actions":["connect","toggle"]}"#;
-        let manifest: PluginManifestDescribed =
-            serde_json::from_str(json).expect("expected value");
+        let manifest: PluginManifestDescribed = serde_json::from_str(json).expect("expected value");
         assert_eq!(manifest.exclusive_actions, vec!["connect", "toggle"]);
 
         // Manifest from a plugin built before the field existed.
         let json = r#"{"entity_types":["test-entity"]}"#;
-        let manifest: PluginManifestDescribed =
-            serde_json::from_str(json).expect("expected value");
+        let manifest: PluginManifestDescribed = serde_json::from_str(json).expect("expected value");
         assert!(manifest.exclusive_actions.is_empty());
     }
 

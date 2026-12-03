@@ -50,8 +50,7 @@ impl ToggleButtonWidget {
     /// Set the icon.
     pub fn set_icon(&self, icon: &str) {
         self.props.borrow_mut().icon = icon.to_string();
-        self.icon
-            .update_icon(&[Icon::Themed(icon.to_string())]);
+        self.icon.update_icon(&[Icon::Themed(icon.to_string())]);
     }
 
     /// Get a reference to the root widget.

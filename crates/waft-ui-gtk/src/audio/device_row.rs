@@ -8,8 +8,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use waft_protocol::entity::audio::AudioDeviceKind;
 use waft_core::Callback;
+use waft_protocol::entity::audio::AudioDeviceKind;
 
 use crate::audio::icon::{audio_connection_icon, audio_device_icon};
 use crate::icons::{Icon, IconWidget};
@@ -98,8 +98,11 @@ impl AudioDeviceRow {
         name_label.set_xalign(0.0);
         name_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
 
-        let active_icon =
-            IconWidget::with_fallback(&[Icon::Themed("object-select-symbolic".to_string())], 16, true);
+        let active_icon = IconWidget::with_fallback(
+            &[Icon::Themed("object-select-symbolic".to_string())],
+            16,
+            true,
+        );
         active_icon.widget().set_visible(props.active);
         let right_box = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         right_box.set_valign(gtk::Align::Center);

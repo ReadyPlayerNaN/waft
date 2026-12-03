@@ -124,9 +124,7 @@ impl AudioSliderMenu {
                         SliderRenderOutput::ValueChanged(v) => {
                             AudioSliderMenuOutput::ValueChanged(v)
                         }
-                        SliderRenderOutput::ValueCommit(v) => {
-                            AudioSliderMenuOutput::ValueCommit(v)
-                        }
+                        SliderRenderOutput::ValueCommit(v) => AudioSliderMenuOutput::ValueCommit(v),
                         SliderRenderOutput::IconClick => AudioSliderMenuOutput::IconClick,
                         SliderRenderOutput::ExpandClick => AudioSliderMenuOutput::ExpandClick,
                     });

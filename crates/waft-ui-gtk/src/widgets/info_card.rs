@@ -38,9 +38,7 @@ impl InfoCardInner {
 
         // Always created; visibility tracks `description` so updates can
         // toggle it in place (the keyed reconciler added/removed it before).
-        let description = gtk::Label::new(
-            Some(props.description.as_deref().unwrap_or_default()),
-        );
+        let description = gtk::Label::new(Some(props.description.as_deref().unwrap_or_default()));
         description.add_css_class("dim-label");
         description.set_xalign(0.0);
         description.set_hexpand(false);

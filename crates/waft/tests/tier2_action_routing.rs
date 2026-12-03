@@ -266,8 +266,14 @@ async fn repeated_connect_actions_are_not_fanned_out() {
     let deadline = std::time::Instant::now() + TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        assert!(remaining > Duration::ZERO, "no connect action reached the plugin");
-        let message = plugin.recv_timeout(remaining).await.expect("plugin message");
+        assert!(
+            remaining > Duration::ZERO,
+            "no connect action reached the plugin"
+        );
+        let message = plugin
+            .recv_timeout(remaining)
+            .await
+            .expect("plugin message");
         if matches!(message, PluginCommand::TriggerAction { .. }) {
             break;
         }

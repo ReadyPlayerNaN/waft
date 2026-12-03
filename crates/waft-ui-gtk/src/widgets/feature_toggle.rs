@@ -94,8 +94,7 @@ impl FeatureToggleInner {
 
         // Details label inside a slide-down revealer; visibility tracks
         // `details` (the vdom version swapped an empty label in when absent).
-        let details_label =
-            gtk::Label::new(Some(props.details.as_deref().unwrap_or_default()));
+        let details_label = gtk::Label::new(Some(props.details.as_deref().unwrap_or_default()));
         details_label.set_hexpand(false);
         details_label.set_css_classes(&details_label_classes());
         details_label.set_xalign(0.0);

@@ -2,7 +2,6 @@
 //! building, and the per-backend change monitors. Backend implementations
 //! live in the library modules (`pactl`, `wpctl`, `pipewire_backend`).
 
-
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
@@ -117,7 +116,9 @@ impl AudioPlugin {
                         .as_ref()
                         .is_some_and(|native| native.is_ready());
                     if !ready {
-                        warn!("[audio] native backend did not become ready within 2s; audio panel may be empty until change events arrive");
+                        warn!(
+                            "[audio] native backend did not become ready within 2s; audio panel may be empty until change events arrive"
+                        );
                     }
                     info!("[audio] initial audio state loaded");
                     return Ok((
@@ -453,10 +454,12 @@ fn reconcile_virtual_devices_native(state: &Arc<StdMutex<AudioState>>) {
                 );
             }
         }
-        lock_or_recover(state).virtual_devices.push(VirtualDeviceState {
-            config,
-            module_index: None,
-        });
+        lock_or_recover(state)
+            .virtual_devices
+            .push(VirtualDeviceState {
+                config,
+                module_index: None,
+            });
     }
 }
 

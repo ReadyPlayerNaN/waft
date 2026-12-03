@@ -205,17 +205,15 @@ fn schedule_interaction_end(
     let debounce_source_inner = Rc::clone(debounce_source);
     let on_value_commit = Rc::clone(on_value_commit);
 
-    let source_id = gtk::glib::timeout_add_local_once(
-        std::time::Duration::from_millis(delay_ms),
-        move || {
+    let source_id =
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(delay_ms), move || {
             *debounce_source_inner.borrow_mut() = None;
             let committed_value = scale.value() / 100.0;
             *interacting.borrow_mut() = false;
             if let Some(ref callback) = *on_value_commit.borrow() {
                 callback(committed_value);
             }
-        },
-    );
+        });
 
     *debounce_source.borrow_mut() = Some(source_id);
 }
@@ -354,4 +352,3 @@ impl SliderWidget {
         *self.output.borrow_mut() = Some(Box::new(callback));
     }
 }
-

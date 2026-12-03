@@ -10,11 +10,11 @@ use std::{
 };
 use tokio::sync::{Mutex, Notify};
 use waft_plugin::{EntityNotifier, Plugin, StateLocker, Urn};
-use waft_test_harness::TestBus;
 use waft_protocol::entity::{
     accounts::Availability,
     calendar::{self, CalendarSourceState, RefreshOutcome},
 };
+use waft_test_harness::TestBus;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
 #[derive(Default)]

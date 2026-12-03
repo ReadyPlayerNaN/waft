@@ -20,11 +20,8 @@ pub struct MenuChevronWidget {
 
 impl MenuChevronWidget {
     pub fn build(props: &MenuChevronProps) -> Self {
-        let icon = IconWidget::with_fallback(
-            &[Icon::Themed("pan-down-symbolic".to_string())],
-            16,
-            true,
-        );
+        let icon =
+            IconWidget::with_fallback(&[Icon::Themed("pan-down-symbolic".to_string())], 16, true);
         let this = Self { icon };
         this.apply(props);
         this
@@ -49,4 +46,3 @@ impl MenuChevronWidget {
         self.icon.widget().clone().upcast()
     }
 }
-

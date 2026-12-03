@@ -1078,4 +1078,3 @@ mod tests {
         assert_eq!(backend_stop_args("swww"), vec!["kill"]);
     }
 }
-

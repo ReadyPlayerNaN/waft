@@ -792,11 +792,13 @@ impl WaftDaemon {
                     // (`exclusive_actions`); undeclared actions are always
                     // admitted. Independent entities remain concurrent.
                     let exclusive = self
-                            .plugin_registry
-                            .plugin_name_for_connection(plugin_conn_id)
-                            .is_some_and(|name| {
-                                self.plugin_spawner.exclusive_actions(&name).contains(&action)
-                            });
+                        .plugin_registry
+                        .plugin_name_for_connection(plugin_conn_id)
+                        .is_some_and(|name| {
+                            self.plugin_spawner
+                                .exclusive_actions(&name)
+                                .contains(&action)
+                        });
                     let admission_key = exclusive.then(|| format!("{urn}:{action}"));
                     let accepted = match admission_key {
                         Some(key) => self.action_tracker.track_with_key(

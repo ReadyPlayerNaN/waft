@@ -72,7 +72,6 @@ type UnitTuple = (
     zbus::zvariant::OwnedObjectPath,
 );
 
-
 static I18N: LazyLock<waft_i18n::I18n> = LazyLock::new(|| {
     waft_i18n::I18n::new(&[
         ("en-US", include_str!("../locales/en-US/systemd.ftl")),

@@ -152,7 +152,12 @@ fn account_objects() -> ManagedObjects {
         std::collections::HashMap::from([(dbus::GOA_ACCOUNT_IFACE.into(), props)]),
     )])
 }
-async fn serve(bus: &TestBus, objects: Objects, manager: Manager, writes: Writes) -> zbus::Connection {
+async fn serve(
+    bus: &TestBus,
+    objects: Objects,
+    manager: Manager,
+    writes: Writes,
+) -> zbus::Connection {
     zbus::connection::Builder::address(bus.address.as_str())
         .expect("bus address")
         .serve_at(dbus::GOA_OBJECT_PATH, objects.clone())

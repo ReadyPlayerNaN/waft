@@ -35,9 +35,7 @@ impl TestDaemon {
         let fixture = plugin_dir.path().join(format!("waft-{name}-daemon"));
         let script = format!(
             "#!/bin/sh\nprintf '%s' '{}'\n",
-            manifest_json
-                .replace('\\', "\\\\")
-                .replace('\'', "'\\''")
+            manifest_json.replace('\\', "\\\\").replace('\'', "'\\''")
         );
         std::fs::write(&fixture, &script).expect("failed to write plugin fixture");
         #[cfg(unix)]

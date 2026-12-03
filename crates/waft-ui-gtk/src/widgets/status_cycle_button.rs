@@ -188,14 +188,8 @@ mod tests {
                 label: "Label B".to_string(),
             },
         ];
-        assert_eq!(
-            StatusCycleButtonInner::find_label("a", &options),
-            "Label A"
-        );
-        assert_eq!(
-            StatusCycleButtonInner::find_label("b", &options),
-            "Label B"
-        );
+        assert_eq!(StatusCycleButtonInner::find_label("a", &options), "Label A");
+        assert_eq!(StatusCycleButtonInner::find_label("b", &options), "Label B");
     }
 
     #[test]

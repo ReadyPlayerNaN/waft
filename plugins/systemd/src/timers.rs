@@ -572,4 +572,3 @@ pub async fn systemctl_user(action: &str, unit: &str) -> Result<()> {
     }
     Ok(())
 }
-

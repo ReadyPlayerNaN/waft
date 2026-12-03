@@ -33,13 +33,29 @@ pub const VOLUME_TOLERANCE: f64 = 0.011;
 pub enum AbDifference {
     /// A device the other backend does not expose (identified by node name
     /// and direction).
-    MissingDevice { node_name: String, is_sink: bool, in_native: bool },
+    MissingDevice {
+        node_name: String,
+        is_sink: bool,
+        in_native: bool,
+    },
     /// Volume mismatch beyond the display tolerance.
-    Volume { node_name: String, native: f64, wpctl: f64 },
+    Volume {
+        node_name: String,
+        native: f64,
+        wpctl: f64,
+    },
     /// Mute flag mismatch.
-    Mute { node_name: String, native: bool, wpctl: bool },
+    Mute {
+        node_name: String,
+        native: bool,
+        wpctl: bool,
+    },
     /// Session default sink/source mismatch (node names).
-    Default { is_sink: bool, native: Option<String>, wpctl: Option<String> },
+    Default {
+        is_sink: bool,
+        native: Option<String>,
+        wpctl: Option<String>,
+    },
 }
 
 /// Informational enrichment deltas (allowed, reported for the record).
@@ -290,15 +306,24 @@ mod tests {
         );
         // Native enrichment vs wpctl's flat view: analog jack, and the hdmi
         // sink's label, type, and connection.
-        assert_eq!(report.enrichment_deltas.len(), 4, "{:?}", report.enrichment_deltas);
-        assert!(report
-            .enrichment_deltas
-            .iter()
-            .any(|d| d.node_name == "alsa_output.hdmi" && d.field == "name"));
-        assert!(report
-            .enrichment_deltas
-            .iter()
-            .any(|d| d.node_name == "alsa_output.hdmi" && d.field == "connection_type"));
+        assert_eq!(
+            report.enrichment_deltas.len(),
+            4,
+            "{:?}",
+            report.enrichment_deltas
+        );
+        assert!(
+            report
+                .enrichment_deltas
+                .iter()
+                .any(|d| d.node_name == "alsa_output.hdmi" && d.field == "name")
+        );
+        assert!(
+            report
+                .enrichment_deltas
+                .iter()
+                .any(|d| d.node_name == "alsa_output.hdmi" && d.field == "connection_type")
+        );
     }
 
     #[test]
@@ -356,8 +381,8 @@ mod tests {
         let output = std::process::Command::new("pw-dump")
             .output()
             .map_err(|e| anyhow::anyhow!("pw-dump spawn failed: {e}"))?;
-        let dump: serde_json::Value =
-            serde_json::from_slice(&output.stdout).map_err(|e| anyhow::anyhow!("pw-dump json: {e}"))?;
+        let dump: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|e| anyhow::anyhow!("pw-dump json: {e}"))?;
         let objects = dump
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("pw-dump top level is not an array"))?;
@@ -399,8 +424,8 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn live_backend_ab_and_action_parity() {
-        let native = crate::pipewire_backend::NativeBackend::start()
-            .expect("native backend started");
+        let native =
+            crate::pipewire_backend::NativeBackend::start().expect("native backend started");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !native.is_ready() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -411,10 +436,16 @@ mod tests {
         let wp = crate::wpctl::snapshot().await.expect("wpctl snapshot");
         let native_snap = native.snapshot();
         for device in &native_snap.sources {
-            eprintln!("[ab] native source: {} connection={:?}", device.id, device.connection_type);
+            eprintln!(
+                "[ab] native source: {} connection={:?}",
+                device.id, device.connection_type
+            );
         }
         for device in &native_snap.sinks {
-            eprintln!("[ab] native sink: {} connection={:?}", device.id, device.connection_type);
+            eprintln!(
+                "[ab] native sink: {} connection={:?}",
+                device.id, device.connection_type
+            );
         }
         let report = compare(&native_snap, &wp);
         eprintln!("[ab] enrichment deltas: {:?}", report.enrichment_deltas);
@@ -423,7 +454,10 @@ mod tests {
             "parity violations: {:?}",
             report.differences
         );
-        eprintln!("[ab] enrichment deltas (allowed): {:#?}", report.enrichment_deltas);
+        eprintln!(
+            "[ab] enrichment deltas (allowed): {:#?}",
+            report.enrichment_deltas
+        );
 
         let test_id = wp
             .sinks

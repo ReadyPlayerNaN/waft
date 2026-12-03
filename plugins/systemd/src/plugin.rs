@@ -20,7 +20,11 @@ use zbus::zvariant::OwnedValue;
 
 use crate::timers::*;
 use crate::units::*;
-use crate::{IFACE_PROPERTIES, LOGIN1_DESTINATION, LOGIN1_MANAGER_INTERFACE, LOGIN1_MANAGER_PATH, LOGIN1_SESSION_INTERFACE, SYSTEMD1_DESTINATION, SYSTEMD1_MANAGER_INTERFACE, SYSTEMD1_MANAGER_PATH, UnitTuple};
+use crate::{
+    IFACE_PROPERTIES, LOGIN1_DESTINATION, LOGIN1_MANAGER_INTERFACE, LOGIN1_MANAGER_PATH,
+    LOGIN1_SESSION_INTERFACE, SYSTEMD1_DESTINATION, SYSTEMD1_MANAGER_INTERFACE,
+    SYSTEMD1_MANAGER_PATH, UnitTuple,
+};
 
 /// Resolve the current session's D-Bus object path.
 ///
@@ -46,7 +50,6 @@ fn get_screen_name() -> Option<String> {
         .or_else(|_| std::env::var("DISPLAY"))
         .ok()
 }
-
 
 /// Systemd plugin.
 ///
