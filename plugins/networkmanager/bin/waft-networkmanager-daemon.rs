@@ -214,7 +214,33 @@ impl NetworkManagerPlugin {
             Ok(profiles) => {
                 info!("[nm] Found {} VPN profiles", profiles.len());
 
-                let active_vpns = get_active_vpn_connections(&conn).await.unwrap_or_default();
+                // A failed initial active-VPN read must not silently publish
+                // every profile as Disconnected. Retry briefly, and log loudly
+                // if the read still fails afterwards.
+                let mut active_vpns = HashMap::new();
+                for attempt in 0..3u32 {
+                    match get_active_vpn_connections(&conn).await {
+                        Ok(map) => {
+                            active_vpns = map;
+                            break;
+                        }
+                        Err(error) if attempt < 2 => {
+                            warn!(
+                                "[nm] Initial VPN active-state read failed (attempt {}): {error}",
+                                attempt + 1
+                            );
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                u64::from(200 * (attempt + 1)),
+                            ))
+                            .await;
+                        }
+                        Err(error) => {
+                            error!(
+                                "[nm] Initial VPN active-state read failed after retries; publishing profiles as disconnected: {error}"
+                            );
+                        }
+                    }
+                }
 
                 for profile in profiles {
                     let vpn_state = active_vpns

@@ -328,6 +328,22 @@ async fn monitor_nm_signals_once(
         .build();
     dbus_proxy.add_match_rule(state_changed_rule).await?;
 
+    // Subscribe to ActiveConnection StateChanged signals. WireGuard (and other
+    // non-service VPNs) have no org.freedesktop.NetworkManager.VPN.Connection
+    // interface, and their PropertiesChanged frames can lack the Type property;
+    // the signal guarantees an authoritative VPN refresh on every activation
+    // transition regardless.
+    let active_state_changed_rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(NM_SERVICE)?
+        .interface(NM_CONNECTION_ACTIVE_INTERFACE)?
+        .member("StateChanged")?
+        .build();
+    dbus_proxy
+        .add_match_rule(active_state_changed_rule)
+        .await
+        .context("Failed to add ActiveConnection StateChanged match rule")?;
+
     // NetworkManager may not emit a complete set of state signals across
     // suspend/resume. Subscribe to logind so we can take a fresh snapshot when
     // the system wakes instead of waiting for the next user action.
@@ -427,7 +443,7 @@ async fn monitor_nm_signals_once(
                     && let Ok(state_code) = u32::try_from(state_val.clone())
                 {
                     let conn_type = if let Some(type_val) = props.get("Type") {
-                        String::try_from(type_val.clone()).unwrap_or_default()
+                        String::try_from(type_val.clone()).ok()
                     } else {
                         get_property::<String>(
                             &conn,
@@ -436,10 +452,13 @@ async fn monitor_nm_signals_once(
                             "Type",
                         )
                         .await
-                        .unwrap_or_default()
+                        .ok()
                     };
-
-                    if is_vpn_type(&conn_type) {
+                    // An unreadable type must still trigger the refresh: skipping
+                    // on a failed Type read can strand an active WireGuard as
+                    // Disconnected, while a spurious refresh is only a cheap
+                    // authoritative re-read.
+                    if conn_type.as_deref().is_none_or(is_vpn_type) {
                         debug!("[nm] VPN state changed: path={obj_path}, state={state_code}");
                         let refresh_conn = conn.clone();
                         let refresh_nm = nm.clone();
@@ -460,7 +479,7 @@ async fn monitor_nm_signals_once(
                             refresh_notifier.notify();
                         });
                         changed = true;
-                    } else if conn_type == "bluetooth" {
+                    } else if conn_type.as_deref() == Some("bluetooth") {
                         debug!("[nm] Tethering state changed: path={obj_path}, state={state_code}");
                         let refresh_conn = conn.clone();
                         let refresh_nm = nm.clone();
@@ -877,6 +896,38 @@ async fn monitor_nm_signals_once(
                     if changed {
                         notifier.notify();
                     }
+                }
+            }
+
+            (iface_str, "StateChanged") if iface_str == NM_CONNECTION_ACTIVE_INTERFACE => {
+                // WireGuard and other non-service VPNs have no VPN.Connection
+                // interface, so their transitions are only observable through
+                // this signal plus the generic ActiveConnection properties.
+                // Always take the authoritative VPN refresh: it re-reads types
+                // and states from NM, so a skipped PropertiesChanged Type
+                // cannot strand an active connection as Disconnected.
+                if let Ok((_new_state, _old_state, _reason)) =
+                    msg.body().deserialize::<(u32, u32, u32)>()
+                {
+                    debug!("[nm] ActiveConnection StateChanged: {obj_path}");
+                    let refresh_conn = conn.clone();
+                    let refresh_nm = nm.clone();
+                    let refresh_state = state.clone();
+                    let refresh_notifier = notifier.clone();
+                    let refresh_lock = vpn_refresh_lock.clone();
+                    tokio::spawn(async move {
+                        if let Err(error) = refresh_vpn_states(
+                            &refresh_conn,
+                            &refresh_nm,
+                            &refresh_state,
+                            &refresh_lock,
+                        )
+                        .await
+                        {
+                            error!("[nm] Failed to refresh VPN states: {error}");
+                        }
+                        refresh_notifier.notify();
+                    });
                 }
             }
 
