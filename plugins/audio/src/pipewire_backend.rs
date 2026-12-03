@@ -13,6 +13,12 @@
 //! applied here so entity values and slider feel stay identical across
 //! backends.
 
+// The PipeWire/SPA pod boundary is unavoidably unsafe: libspa's pod builder
+// and reader primitives are FFI (`unsafe fn`). The unsafe surface is confined
+// to this module; every raw-byte reader/writer here is round-trip unit-tested
+// (build -> parse) and the live path is verified against a real session.
+#![allow(unsafe_code)]
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -136,6 +142,8 @@ fn pod_f32_array(pod: &Pod) -> Option<Vec<f32>> {
 pub struct PropsParam {
     pub linear_volume: Option<f32>,
     pub muted: Option<bool>,
+    /// Length of `channelVolumes`, when the array was present.
+    pub channel_count: Option<u32>,
 }
 
 /// Parse a node `Props` param pod (`SpaTypes::ObjectParamProps`).
@@ -166,17 +174,78 @@ pub fn parse_props_pod(pod: &Pod) -> PropsParam {
                 // Authoritative on ALSA adapter nodes (the `volume` scalar
                 // stays 1.0 there); wpctl displays the cubic root of the
                 // per-channel mean.
-                if let Some(channels) = pod_f32_array(prop.value())
-                    && !channels.is_empty()
-                {
-                    let mean = channels.iter().sum::<f32>() / channels.len() as f32;
-                    out.linear_volume = Some(mean);
+                if let Some(channels) = pod_f32_array(prop.value()) {
+                    out.channel_count = Some(channels.len() as u32);
+                    if !channels.is_empty() {
+                        let mean = channels.iter().sum::<f32>() / channels.len() as f32;
+                        out.linear_volume = Some(mean);
+                    }
                 }
             }
             _ => {}
         }
     }
     out
+}
+
+/// A command for the native backend's mainloop thread.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NativeCommand {
+    /// Set a sink/source volume; `ui_volume` is on the cubic user scale
+    /// (identical to wpctl percentages).
+    SetVolume { node_name: String, ui_volume: f64 },
+    /// Mute or unmute a sink/source.
+    SetMute { node_name: String, muted: bool },
+    /// Make a node the session default (WirePlumber default metadata).
+    SetDefault { node_name: String, is_output: bool },
+}
+
+/// Serialize a node `Props` param object setting `mute` and `channelVolumes`
+/// (every channel set to `linear`). Raw SPA pod bytes: header, object frame
+/// with subtype `SPA_TYPE_OBJECT_Props` / id `SPA_PARAM_Props`.
+fn build_props_pod(muted: Option<bool>, linear: Option<f32>, channel_count: u32) -> Vec<u8> {
+    use std::mem::MaybeUninit;
+
+    let channels = channel_count.max(1);
+    let mut data = Vec::with_capacity(128);
+    let mut builder = pw::spa::pod::builder::Builder::new(&mut data);
+    let mut frame = MaybeUninit::uninit();
+    // SAFETY: the frame is popped before `data` is read.
+    unsafe {
+        builder
+            .push_object(&mut frame, pw::spa::sys::SPA_TYPE_OBJECT_Props, pw::spa::sys::SPA_PARAM_Props)
+            .expect("push object frame");
+    }
+    if let Some(muted) = muted {
+        builder
+            .add_prop(pw::spa::sys::SPA_PROP_mute, 0)
+            .expect("add mute prop");
+        builder.add_bool(muted).expect("add mute value");
+    }
+    if let Some(linear) = linear {
+        builder
+            .add_prop(pw::spa::sys::SPA_PROP_channelVolumes, 0)
+            .expect("add channelVolumes prop");
+        let values = vec![linear; channels as usize];
+        // SAFETY: `values` is a contiguous f32 slice matching the declared
+        // child size/type.
+        unsafe {
+            builder
+                .add_array(
+                    4,
+                    pw::spa::sys::SPA_TYPE_Float,
+                    channels,
+                    values.as_ptr().cast(),
+                )
+                .expect("add channelVolumes array");
+        }
+    }
+    // SAFETY: pushed above, initialized by push_object, and not moved since.
+    unsafe {
+        // SAFETY: frame was initialized by push_object.
+        builder.pop(frame.assume_init_mut());
+    }
+    data
 }
 
 // ---------------------------------------------------------------------------
@@ -189,6 +258,8 @@ struct NodeState {
     name: String,
     is_output: bool,
     device: AudioDevice,
+    /// Current `channelVolumes` length, used when writing volumes back.
+    channel_count: u32,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -204,6 +275,7 @@ pub struct NativeBackend {
     ready: Arc<Mutex<bool>>,
     failed: Arc<Mutex<bool>>,
     change_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<()>>>>,
+    cmd_tx: pw::channel::Sender<NativeCommand>,
     quit_tx: pw::channel::Sender<()>,
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -220,17 +292,19 @@ impl NativeBackend {
         let failed = Arc::new(Mutex::new(false));
         let change_tx: Arc<Mutex<Option<tokio::sync::mpsc::Sender<()>>>> =
             Arc::new(Mutex::new(None));
+        let (cmd_tx, cmd_rx) = pw::channel::channel::<NativeCommand>();
         let (quit_tx, quit_rx) = pw::channel::channel::<()>();
 
         let shared_t = Arc::clone(&shared);
         let ready_t = Arc::clone(&ready);
         let failed_main = Arc::clone(&failed);
         let change_t = Arc::clone(&change_tx);
+        let cmd_rx = cmd_rx;
         let failed_err = Arc::clone(&failed);
         let join = std::thread::Builder::new()
             .name("waft-audio-pipewire".to_string())
             .spawn(move || {
-                if let Err(e) = run_mainloop(&shared_t, &ready_t, &failed_main, &change_t, quit_rx) {
+                if let Err(e) = run_mainloop(&shared_t, &ready_t, &failed_main, &change_t, cmd_rx, quit_rx) {
                     log::error!("[audio-native] mainloop thread failed: {e:#}");
                     // The thread failed outside the connect error path;
                     // mark it so the selector falls back.
@@ -246,6 +320,7 @@ impl NativeBackend {
             ready,
             failed,
             change_tx,
+            cmd_tx,
             quit_tx,
             join: Some(join),
         })
@@ -260,6 +335,15 @@ impl NativeBackend {
     /// True when the backend thread failed (backend unusable; fall back).
     pub fn is_failed(&self) -> bool {
         self.failed.lock().map(|failed| *failed).unwrap_or(false)
+    }
+
+    /// Send a command to the mainloop thread (executed there against the
+    /// bound proxies/metadata). Fire-and-forget: confirmation arrives as a
+    /// param push -> change event -> notify.
+    pub fn send_command(&self, command: NativeCommand) -> anyhow::Result<()> {
+        self.cmd_tx
+            .send(command)
+            .map_err(|_| anyhow!("native backend command channel closed"))
     }
 
     /// Subscribe to change notifications. One event per change burst; the
@@ -413,6 +497,7 @@ fn run_mainloop(
     ready: &Arc<Mutex<bool>>,
     failed: &Arc<Mutex<bool>>,
     change_tx: &Arc<Mutex<Option<tokio::sync::mpsc::Sender<()>>>>,
+    cmd_rx: pw::channel::Receiver<NativeCommand>,
     quit_rx: pw::channel::Receiver<()>,
 ) -> anyhow::Result<()> {
     // Owned handles: the event closures require 'static captures.
@@ -443,6 +528,8 @@ fn run_mainloop(
     let metadata_listeners: Rc<RefCell<Vec<MetadataListener>>> =
         Rc::new(RefCell::new(Vec::new()));
     let metadata_seen: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    // Bound default-metadata proxy for the command handler (set-default).
+    let default_metadata: Rc<RefCell<Option<Metadata>>> = Rc::new(RefCell::new(None));
 
     let nodes_registry_listener = {
         let registry_bind = registry.clone();
@@ -504,6 +591,7 @@ fn run_mainloop(
                                         volume: 0.0,
                                         muted: false,
                                     },
+                                    channel_count: 2,
                                 });
                             apply_identity(state, is_output, props, global_id);
                             let name = state.name.clone();
@@ -530,6 +618,9 @@ fn run_mainloop(
                             }
                             if let Some(muted) = parsed.muted {
                                 state.device.muted = muted;
+                            }
+                            if let Some(channels) = parsed.channel_count {
+                                state.channel_count = channels;
                             }
                             drop(guard);
                             publish(shared, &nodes.borrow(), &defaults.borrow(), change_tx);
@@ -559,7 +650,7 @@ fn run_mainloop(
     let metadata_registry_listener = {
         let registry_bind = registry.clone();
         let metadata_seen = Rc::clone(&metadata_seen);
-        let metadata_proxies = Rc::clone(&metadata_proxies);
+        let default_metadata = Rc::clone(&default_metadata);
         let metadata_listeners = Rc::clone(&metadata_listeners);
         registry.add_listener_local()
             .global({
@@ -607,7 +698,7 @@ fn run_mainloop(
                         })
                         .register();
                     metadata_listeners.borrow_mut().push(listener);
-                    metadata_proxies.borrow_mut().push(metadata);
+                    *default_metadata.borrow_mut() = Some(metadata);
                 }
             })
             .register()
@@ -646,8 +737,17 @@ fn run_mainloop(
         Err(e) => return Err(anyhow!("pipewire: core sync failed: {e}")),
     }
 
-    // Quit path: the tokio side sends () and the mainloop stops.
+    // Command path: executed on the mainloop thread with access to the
+    // bound proxies and the default metadata.
+    let cmd_nodes = Rc::clone(&nodes);
+    let cmd_proxies = Rc::clone(&proxies);
+    let cmd_metadata = Rc::clone(&default_metadata);
     let loop_ = main_loop.loop_();
+    let cmd_attached = cmd_rx.attach(loop_, move |command| {
+        handle_command(command, &cmd_nodes, &cmd_proxies, &cmd_metadata);
+    });
+
+    // Quit path: the tokio side sends () and the mainloop stops.
     let main_loop_weak = main_loop.downgrade();
     let quit_attached = quit_rx.attach(loop_, move |()| {
         if let Some(main_loop) = main_loop_weak.upgrade() {
@@ -656,6 +756,10 @@ fn run_mainloop(
     });
 
     main_loop.run();
+
+    // Keep everything alive until the loop exits; dropping the listeners
+    // earlier would unregister the backend's event callbacks.
+    drop(cmd_attached);
 
     // Keep everything alive until the loop exits; dropping the listeners
     // earlier would unregister the backend's event callbacks.
@@ -669,6 +773,83 @@ fn run_mainloop(
     drop(core_listeners);
     drop(failed);
     Ok(())
+}
+
+/// Execute one command on the mainloop thread.
+fn handle_command(
+    command: NativeCommand,
+    nodes: &Rc<RefCell<HashMap<u32, NodeState>>>,
+    proxies: &Rc<RefCell<HashMap<u32, Node>>>,
+    default_metadata: &Rc<RefCell<Option<Metadata>>>,
+) {
+    match command {
+        NativeCommand::SetVolume { node_name, ui_volume } => {
+            let linear = linear_from_ui(ui_volume);
+            let channel_count = nodes
+                .borrow()
+                .values()
+                .find(|state| state.name == node_name)
+                .map(|state| state.channel_count)
+                .unwrap_or(2);
+            let global_id = nodes
+                .borrow()
+                .iter()
+                .find(|(_, state)| state.name == node_name)
+                .map(|(id, _)| *id);
+            let Some(global_id) = global_id else {
+                log::warn!("[audio-native] set-volume: unknown node {node_name}");
+                return;
+            };
+            let proxies_guard = proxies.borrow();
+            let Some(node) = proxies_guard.get(&global_id) else {
+                log::warn!("[audio-native] set-volume: unbound node {node_name}");
+                return;
+            };
+            let data = build_props_pod(None, Some(linear), channel_count);
+            if let Some(pod) = Pod::from_bytes(&data) {
+                node.set_param(ParamType::Props, 0, pod);
+            } else {
+                log::error!("[audio-native] set-volume: built pod invalid");
+            }
+        }
+        NativeCommand::SetMute { node_name, muted } => {
+            let global_id = nodes
+                .borrow()
+                .iter()
+                .find(|(_, state)| state.name == node_name)
+                .map(|(id, _)| *id);
+            let Some(global_id) = global_id else {
+                log::warn!("[audio-native] set-mute: unknown node {node_name}");
+                return;
+            };
+            let proxies_guard = proxies.borrow();
+            let Some(node) = proxies_guard.get(&global_id) else {
+                log::warn!("[audio-native] set-mute: unbound node {node_name}");
+                return;
+            };
+            let data = build_props_pod(Some(muted), None, 0);
+            if let Some(pod) = Pod::from_bytes(&data) {
+                node.set_param(ParamType::Props, 0, pod);
+            } else {
+                log::error!("[audio-native] set-mute: built pod invalid");
+            }
+        }
+        NativeCommand::SetDefault { node_name, is_output } => {
+            let value = serde_json::json!({ "name": node_name }).to_string();
+            let key = if is_output {
+                "default.audio.sink"
+            } else {
+                "default.audio.source"
+            };
+            let guard = default_metadata.borrow();
+            match guard.as_ref() {
+                Some(metadata) => {
+                    metadata.set_property(0, key, Some("Spa:String:JSON"), Some(&value));
+                }
+                None => log::warn!("[audio-native] set-default: default metadata not bound"),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -811,6 +992,29 @@ mod tests {
             backend.snapshot().sinks.iter().find(|d| d.id == "waft_test").map(|d| d.volume)
         );
         drop(backend);
+    }
+
+    #[test]
+    fn build_props_pod_round_trips_through_parser() {
+        // mute + 2-channel volume
+        let data = build_props_pod(Some(true), Some(0.027), 2);
+        let pod = Pod::from_bytes(&data).expect("built pod");
+        assert_eq!(pod.type_(), SpaTypes::Object);
+        let parsed = parse_props_pod(pod);
+        assert_eq!(parsed.muted, Some(true));
+        let linear = parsed
+            .linear_volume
+            .expect("volume present after round-trip");
+        assert!((linear - 0.027).abs() < 1e-6);
+        assert_eq!(parsed.channel_count, Some(2));
+
+        // mute-only pod leaves volume untouched
+        let data = build_props_pod(Some(false), None, 0);
+        let pod = Pod::from_bytes(&data).expect("built pod");
+        let parsed = parse_props_pod(pod);
+        assert_eq!(parsed.muted, Some(false));
+        assert_eq!(parsed.linear_volume, None);
+        assert_eq!(parsed.channel_count, None);
     }
 
     #[test]

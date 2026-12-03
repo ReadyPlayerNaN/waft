@@ -111,7 +111,8 @@ The plugin selects a backend at startup:
    the audio-native-backend plan (`docs/plans/audio-native-backend-plan.md`): device
    list, volumes (cubic scale, identical to wpctl), mute, defaults, and live change
    events (registry/param/metadata pushes, coalesced) are mirrored from PipeWire;
-   device actions arrive in a later stage.
+   device actions (set-volume, toggle-mute, set-default) write node Props and the
+   WirePlumber default metadata natively.
 2. **pactl** -- full feature set (cards, ports, virtual devices) via the PulseAudio
    compat layer (`pipewire-pulse` on PipeWire systems).
 3. **wpctl** -- fallback when `pactl` is unusable but PipeWire tools are present.

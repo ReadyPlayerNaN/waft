@@ -206,6 +206,21 @@ impl AudioPlugin {
 }
 
 /// Reload all audio state from pactl into the shared state.
+/// Fire a command at the native backend; confirmation arrives through the
+/// param push -> change event -> notify path.
+fn send_native_device_action(
+    state: &Arc<StdMutex<AudioState>>,
+    command: pipewire_backend::NativeCommand,
+) -> Result<()> {
+    let native = lock_or_recover(state)
+        .native
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("[audio] native backend handle missing"))?;
+    native
+        .send_command(command)
+        .map_err(|e| anyhow::anyhow!("[audio] native command failed: {e}"))
+}
+
 async fn reload_all(state: &Arc<StdMutex<AudioState>>) -> Result<()> {
     let backend = lock_or_recover(state).backend;
     match backend {
@@ -535,14 +550,6 @@ impl Plugin for AudioPlugin {
             (state.backend, is_output, is_input)
         };
 
-        if backend == AudioBackend::Native {
-            // Stage 3 of the audio-native-backend plan wires node/metadata
-            // writes; until then the native backend is snapshot-only.
-            return Err(anyhow::anyhow!(
-                "[audio] native backend actions are not implemented yet (stage 3)"
-            ));
-        }
-
         match action.as_str() {
             "set-volume" => {
                 let volume = params
@@ -555,11 +562,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_sink_volume(&device_id, volume).await,
                         AudioBackend::Wpctl => wpctl::set_volume(&device_id, volume).await,
-                        AudioBackend::Native => {
-                            return Err(anyhow::anyhow!(
-                                "[audio] native backend actions are not implemented yet (stage 3)",
-                            ));
-                        }
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetVolume {
+                                node_name: device_id.clone(),
+                                ui_volume: volume,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to set sink volume: {e}");
@@ -569,11 +578,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_source_volume(&device_id, volume).await,
                         AudioBackend::Wpctl => wpctl::set_volume(&device_id, volume).await,
-                        AudioBackend::Native => {
-                            return Err(anyhow::anyhow!(
-                                "[audio] native backend actions are not implemented yet (stage 3)",
-                            ));
-                        }
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetVolume {
+                                node_name: device_id.clone(),
+                                ui_volume: volume,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to set source volume: {e}");
@@ -595,11 +606,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_sink_mute(&device_id, new_muted).await,
                         AudioBackend::Wpctl => wpctl::set_mute(&device_id, new_muted).await,
-                        AudioBackend::Native => {
-                            return Err(anyhow::anyhow!(
-                                "[audio] native backend actions are not implemented yet (stage 3)",
-                            ));
-                        }
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetMute {
+                                node_name: device_id.clone(),
+                                muted: new_muted,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to toggle sink mute: {e}");
@@ -616,11 +629,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_source_mute(&device_id, new_muted).await,
                         AudioBackend::Wpctl => wpctl::set_mute(&device_id, new_muted).await,
-                        AudioBackend::Native => {
-                            return Err(anyhow::anyhow!(
-                                "[audio] native backend actions are not implemented yet (stage 3)",
-                            ));
-                        }
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetMute {
+                                node_name: device_id.clone(),
+                                muted: new_muted,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to toggle source mute: {e}");
@@ -635,11 +650,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_default_sink(&device_id).await,
                         AudioBackend::Wpctl => wpctl::set_default(&device_id).await,
-                        AudioBackend::Native => {
-                            return Err(anyhow::anyhow!(
-                                "[audio] native backend actions are not implemented yet (stage 3)",
-                            ));
-                        }
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetDefault {
+                                node_name: device_id.clone(),
+                                is_output: true,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to set default sink: {e}");
@@ -650,11 +667,13 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_default_source(&device_id).await,
                         AudioBackend::Wpctl => wpctl::set_default(&device_id).await,
-                        AudioBackend::Native => {
-                            return Err(anyhow::anyhow!(
-                                "[audio] native backend actions are not implemented yet (stage 3)",
-                            ));
-                        }
+                        AudioBackend::Native => send_native_device_action(
+                            &self.state,
+                            pipewire_backend::NativeCommand::SetDefault {
+                                node_name: device_id.clone(),
+                                is_output: false,
+                            },
+                        ),
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to set default source: {e}");
