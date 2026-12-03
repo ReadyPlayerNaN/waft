@@ -104,7 +104,22 @@ bin keeps the existing `AudioBackend` enum shape (`Native` replaces `Pactl`/`Wpc
    write pods; live test asserts HDMI label "LS49AG95" + connection "hdmi",
    analog jack, no-op Route write accepted (3/3 passes). Set-profile is not
    exercised live (profile switches reroute session audio).
-5. **Virtual devices**: null-sink/source/duplex create/remove + `virtual_device_config.toml` - NEXT.
+5. **Virtual devices** - DONE: `CreateNullSink`/`DestroyNode` commands create
+   null sinks through the daemon's persistent PipeWire connection (adapter
+   factory, `support.null-audio-sink` - same wire props as module-null-sink,
+   ground-truthed from pw-dump; a client-created node dies with its client,
+   which is why creation lives on the daemon connection). `reconcile_
+   virtual_devices_native` recreates persisted devices missing from the
+   mirror at startup (module indices do not apply; identity is the node
+   name). Create/remove actions dispatch by backend; `default.pa` sync runs
+   only for the pactl backend (PipeWire never reads it). Parity for the
+   input side: PipeWire has no registry node for a sink monitor, so the
+   daemon's native reload synthesizes "Monitor of {label}" sources for
+   waft-managed virtual devices (matching what pipewire-pulse exposes to
+   `pactl list sources`, volume tracking the sink). Live-verified 3/3:
+   create -> sink appears in the mirror with the requested label and
+   connection "virtual", destroy -> leaves the mirror, no leftovers on the
+   session.
    persistence parity.
 6. **Flip**: `native` becomes the default backend when a PipeWire socket is reachable;
    wpctl/pactl remain selected when it is not (PulseAudio-only systems, native connect
