@@ -36,10 +36,14 @@ jobs:
 
       - name: Install dependencies
         run: |
+          # clang provides libclang, required by bindgen in the
+          # libspa-sys build script (pulled in via the pipewire crate);
+          # pipewire supplies the libpipewire/libspa headers and
+          # pkg-config metadata for the same build script.
           pacman -Syu --noconfirm --needed \
-            cargo git rust pkgconf \
+            cargo clang git rust pkgconf \
             gtk4 libadwaita gtk4-layer-shell \
-            glib2 dbus libsoup3 cairo pango gdk-pixbuf2 graphene
+            glib2 dbus libsoup3 cairo pango gdk-pixbuf2 graphene pipewire
 
       - name: Fetch dependencies
         run: cargo fetch --locked
