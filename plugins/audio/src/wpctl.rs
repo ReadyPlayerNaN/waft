@@ -286,20 +286,22 @@ mod tests {
         assert!((device.volume - 1.0).abs() < 0.001);
     }
 
-    // Live integration check: runs only where PipeWire tools exist (developer
-    // machines); CI containers skip it. pw-dump --monitor emits the initial
-    // dump immediately, so no state change is needed to observe an event.
+    // Live integration check: runs only where a PipeWire session is actually
+    // running (developer machines). Tool presence is not enough: CI installs
+    // the pipewire package (libspa-sys headers) but runs no daemon, and
+    // pw-dump exits non-zero without a live session, which skips the test.
+    // pw-dump --monitor emits the initial dump immediately, so no state
+    // change is needed to observe an event.
     #[tokio::test]
-    async fn subscribe_changes_delivers_events_when_pipewire_tools_present() {
+    async fn subscribe_changes_delivers_events_when_pipewire_session_running() {
         let available = std::process::Command::new("pw-dump")
-            .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
         if !available {
-            eprintln!("pw-dump unavailable; skipping live monitor test");
+            eprintln!("no live PipeWire session; skipping live monitor test");
             return;
         }
 

@@ -35,7 +35,7 @@ fn warn_invalid_calendar_item() {
         .unwrap_or_default()
         .as_secs();
     if LAST
-        .fetch_update(
+        .try_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
             |last| (now >= last.saturating_add(30)).then_some(now),
