@@ -18,8 +18,10 @@ jobs:
     steps:
       - name: Install dependencies
         run: |
+          # clang provides libclang, required by bindgen in the
+          # libspa-sys build script (pulled in via the pipewire crate).
           pacman -Syu --noconfirm --needed \
-            cargo git rust pkgconf \
+            cargo clang git rust pkgconf \
             gtk4 libadwaita gtk4-layer-shell \
             glib2 dbus libsoup3 cairo pango gdk-pixbuf2 graphene pipewire
 
@@ -39,8 +41,10 @@ jobs:
     steps:
       - name: Install dependencies
         run: |
+          # clang provides libclang, required by bindgen in the
+          # libspa-sys build script (pulled in via the pipewire crate).
           pacman -Syu --noconfirm --needed \
-            cargo git rust pkgconf \
+            cargo clang git rust pkgconf \
             gtk4 libadwaita gtk4-layer-shell \
             glib2 dbus libsoup3 cairo pango gdk-pixbuf2 graphene pipewire
 
