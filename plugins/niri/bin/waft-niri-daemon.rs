@@ -611,6 +611,11 @@ fn main() -> Result<()> {
 
         let state = Arc::new(StdMutex::new(NiriState::default()));
 
+        // Monitors are almost always powered on when the plugin starts
+        // (DPMS-off is a transient user action); NiriState::default() gives
+        // `false` for the bool, so set the optimistic initial state here.
+        state.lock_or_recover().display_powered = true;
+
         // Load initial keyboard layouts
         match keyboard::query_layouts().await {
             Ok(response) => {
