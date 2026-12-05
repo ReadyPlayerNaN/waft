@@ -29,7 +29,6 @@
             <CaffeineToggle />
             <DarkModeToggle />
             <NightLightToggle />
-            <DisplayPowerToggle />
             <PowerProfilesToggle />
             <WallpaperToggle />
             <BluetoothToggles />

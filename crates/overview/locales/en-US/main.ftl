@@ -28,7 +28,6 @@ notifications-empty = No notifications
 # Do Not Disturb
 dnd-title = Do not disturb
 airplane-title = Airplane mode
-display-power-title = Displays
 dnd-silenced = Notifications silenced
 
 # Caffeine

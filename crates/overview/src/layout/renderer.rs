@@ -32,7 +32,6 @@ use crate::components::toggles::bluetooth::BluetoothToggles;
 use crate::components::toggles::caffeine::caffeine_toggle;
 use crate::components::toggles::dark_mode::dark_mode_toggle;
 use crate::components::toggles::dnd::dnd_toggle;
-use crate::components::toggles::display_power::display_power_toggle;
 use crate::components::toggles::network::{
     TetheringToggles, VpnToggles, WifiToggles, WiredToggles, airplane_toggle,
 };
@@ -480,15 +479,6 @@ fn render_feature_toggle_grid(
                     }
                     "NightLightToggle" => {
                         let t = Rc::new(night_light_toggle(
-                            &ctx.store,
-                            &ctx.action_callback,
-                            dynamic_rebuild.clone(),
-                        ));
-                        dynamic_sources.push(t.clone());
-                        keep.push(Box::new(t));
-                    }
-                    "DisplayPowerToggle" => {
-                        let t = Rc::new(display_power_toggle(
                             &ctx.store,
                             &ctx.action_callback,
                             dynamic_rebuild.clone(),

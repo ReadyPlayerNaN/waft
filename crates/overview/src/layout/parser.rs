@@ -92,7 +92,6 @@ fn parse_node(node: &roxmltree::Node) -> Result<LayoutNode> {
         | "CaffeineToggle"
         | "DarkModeToggle"
         | "NightLightToggle"
-        | "DisplayPowerToggle"
         | "PowerProfilesToggle"
         | "WallpaperToggle"
         | "BluetoothToggles"
@@ -243,33 +242,33 @@ mod tests {
                                 children: toggle_children,
                             } = &controls[2]
                             {
-                                assert_eq!(toggle_children.len(), 14);
+                                assert_eq!(toggle_children.len(), 13);
                                 assert!(
                                     matches!(&toggle_children[0], LayoutNode::Component { name } if name == "DndToggle")
                                 );
                                 assert!(
-                                    matches!(&toggle_children[5], LayoutNode::Component { name } if name == "PowerProfilesToggle")
+                                    matches!(&toggle_children[4], LayoutNode::Component { name } if name == "PowerProfilesToggle")
                                 );
                                 assert!(
-                                    matches!(&toggle_children[6], LayoutNode::Component { name } if name == "WallpaperToggle")
+                                    matches!(&toggle_children[5], LayoutNode::Component { name } if name == "WallpaperToggle")
                                 );
                                 assert!(
-                                    matches!(&toggle_children[8], LayoutNode::Component { name } if name == "WifiToggles")
+                                    matches!(&toggle_children[7], LayoutNode::Component { name } if name == "WifiToggles")
                                 );
                                 assert!(
-                                    matches!(&toggle_children[9], LayoutNode::Component { name } if name == "WiredToggles")
+                                    matches!(&toggle_children[8], LayoutNode::Component { name } if name == "WiredToggles")
                                 );
                                 assert!(
-                                    matches!(&toggle_children[10], LayoutNode::Component { name } if name == "VpnToggles")
+                                    matches!(&toggle_children[9], LayoutNode::Component { name } if name == "VpnToggles")
                                 );
                                 assert!(
-                                    matches!(&toggle_children[11], LayoutNode::Component { name } if name == "TetheringToggles")
+                                    matches!(&toggle_children[10], LayoutNode::Component { name } if name == "TetheringToggles")
                                 );
                                 assert!(
-                                    matches!(&toggle_children[12], LayoutNode::Component { name } if name == "AirplaneToggle")
+                                    matches!(&toggle_children[11], LayoutNode::Component { name } if name == "AirplaneToggle")
                                 );
                                 assert!(
-                                    matches!(&toggle_children[13], LayoutNode::Component { name } if name == "BackupToggle")
+                                    matches!(&toggle_children[12], LayoutNode::Component { name } if name == "BackupToggle")
                                 );
                             }
 

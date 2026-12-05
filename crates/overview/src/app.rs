@@ -27,7 +27,6 @@ const ENTITY_TYPES: &[&str] = &[
     entity::clock::ENTITY_TYPE,
     entity::display::DARK_MODE_ENTITY_TYPE,
     entity::display::DISPLAY_ENTITY_TYPE,
-    entity::display::DISPLAY_POWER_ENTITY_TYPE,
     entity::display::NIGHT_LIGHT_ENTITY_TYPE,
     entity::display::WALLPAPER_MANAGER_ENTITY_TYPE,
     entity::session::SLEEP_INHIBITOR_ENTITY_TYPE,
@@ -107,7 +106,6 @@ mod tests {
         // subscribed, or the daemon never routes it to the overview and the
         // toggle stays hidden.
         assert!(ENTITY_TYPES.contains(&entity::network::AIRPLANE_MODE_ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&entity::display::DISPLAY_POWER_ENTITY_TYPE));
         assert!(ENTITY_TYPES.contains(&entity::notification::DND_ENTITY_TYPE));
         assert!(ENTITY_TYPES.contains(&entity::session::SLEEP_INHIBITOR_ENTITY_TYPE));
         assert!(ENTITY_TYPES.contains(&entity::display::DARK_MODE_ENTITY_TYPE));

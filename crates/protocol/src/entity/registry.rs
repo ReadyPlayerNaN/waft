@@ -818,23 +818,6 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
             ],
         },
         EntityTypeInfo {
-            entity_type: super::display::DISPLAY_POWER_ENTITY_TYPE,
-            domain: "display",
-            description: "Aggregate monitor DPMS power state",
-            urn_pattern: "{plugin}/display-power/{id}",
-            properties: &[
-                prop(
-                    "powered",
-                    "bool",
-                    "Whether monitors are DPMS-powered on (optimistic)",
-                ),
-            ],
-            actions: &[
-                action("power-off", "Power off all monitors via DPMS"),
-                action("power-on", "Power on all monitors via DPMS"),
-            ],
-        },
-        EntityTypeInfo {
             entity_type: super::appearance::GTK_APPEARANCE_ENTITY_TYPE,
             domain: "display",
             description: "GTK appearance settings including accent colour",
@@ -1664,7 +1647,6 @@ mod tests {
             super::super::display::DARK_MODE_AUTOMATION_CONFIG_ENTITY_TYPE,
             super::super::display::NIGHT_LIGHT_ENTITY_TYPE,
             super::super::display::NIGHT_LIGHT_CONFIG_ENTITY_TYPE,
-            super::super::display::DISPLAY_POWER_ENTITY_TYPE,
             super::super::display::WALLPAPER_MANAGER_ENTITY_TYPE,
             super::super::keyboard::ENTITY_TYPE,
             super::super::keyboard::CONFIG_ENTITY_TYPE,
