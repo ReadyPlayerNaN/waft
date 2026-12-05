@@ -124,7 +124,6 @@ wifi-settings-button = Nastavení
 # VPN
 vpn-title = VPN
 vpn-connected = Připojeno
-vpn-disconnected = Odpojeno
 vpn-connecting = Připojování...
 vpn-disconnecting = Odpojování...
 

@@ -110,8 +110,7 @@ fn summarize_vpns(vpns: &[(Urn, entity::network::Vpn)]) -> VpnSummary {
             vpns.iter()
                 .find(|(_, vpn)| vpn.state == entity::network::VpnState::Connected)
                 .map(|(_, vpn)| vpn.name.clone())
-        })
-        .or_else(|| Some(crate::i18n::t("vpn-disconnected")));
+        });
 
     VpnSummary {
         active: any_connected || any_connecting,

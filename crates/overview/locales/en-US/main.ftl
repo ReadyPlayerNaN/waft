@@ -120,7 +120,6 @@ wifi-settings-button = Settings
 # VPN
 vpn-title = VPN
 vpn-connected = Connected
-vpn-disconnected = Disconnected
 vpn-connecting = Connecting...
 vpn-disconnecting = Disconnecting...
 
