@@ -11,6 +11,10 @@ pub struct NiriState {
     pub keyboard_config: KeyboardConfig,
     pub outputs: HashMap<String, DisplayOutputState>,
     pub windows: Vec<NiriWindowState>,
+    /// Optimistic DPMS power state: reflects the last power action issued
+    /// through the plugin. Niri wakes monitors on user input without emitting
+    /// an IPC event, so this is not live hardware state.
+    pub display_powered: bool,
 }
 
 /// State for a single compositor window.

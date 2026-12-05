@@ -29,6 +29,7 @@
             <CaffeineToggle />
             <DarkModeToggle />
             <NightLightToggle />
+            <DisplayPowerToggle />
             <PowerProfilesToggle />
             <WallpaperToggle />
             <BluetoothToggles />
@@ -36,6 +37,7 @@
             <WiredToggles />
             <VpnToggles />
             <TetheringToggles />
+            <AirplaneToggle />
             <BackupToggle />
           </FeatureToggleGrid>
           <Unmatched />

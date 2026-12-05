@@ -27,6 +27,8 @@ notifications-empty = Žádná oznámení
 
 # Do Not Disturb
 dnd-title = Nerušit
+airplane-title = Režim letadla
+display-power-title = Monitory
 dnd-silenced = Oznámení ztlumena
 
 # Caffeine

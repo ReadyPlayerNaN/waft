@@ -20,6 +20,19 @@ pub const DARK_MODE_AUTOMATION_CONFIG_ENTITY_TYPE: &str = "dark-mode-automation-
 /// Entity type identifier for night light configuration.
 pub const NIGHT_LIGHT_CONFIG_ENTITY_TYPE: &str = "night-light-config";
 
+/// Entity type identifier for aggregate monitor DPMS power state.
+pub const DISPLAY_POWER_ENTITY_TYPE: &str = "display-power";
+
+/// DPMS power state of all monitors.
+///
+/// The compositor wakes monitors on user input without emitting an IPC
+/// event, so providers track this state optimistically: it reflects the
+/// last power action issued through the protocol, not live hardware state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct DisplayPower {
+    pub powered: bool,
+}
+
 /// A display with adjustable brightness.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Display {
@@ -805,5 +818,14 @@ mod tests {
         assert_eq!(DaySegment::Afternoon.folder_name(), "afternoon");
         assert_eq!(DaySegment::Evening.folder_name(), "evening");
         assert_eq!(DaySegment::Night.folder_name(), "night");
+    }
+
+    #[test]
+    fn display_power_serde_roundtrip() {
+        for state in [DisplayPower { powered: true }, DisplayPower { powered: false }] {
+            let json = serde_json::to_value(state).expect("expected value");
+            let decoded: DisplayPower = serde_json::from_value(json).expect("expected value");
+            assert_eq!(state, decoded);
+        }
     }
 }

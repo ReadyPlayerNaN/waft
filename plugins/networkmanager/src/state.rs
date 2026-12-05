@@ -1,5 +1,7 @@
 //! Network state types used throughout the networkmanager plugin.
 
+use waft_plugin::entity::network::AirplaneMode;
+
 /// VPN connection state machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VpnState {
@@ -189,6 +191,9 @@ pub struct NmState {
     pub wifi_revision: u64,
     /// Monotonically increasing revision for VPN state writes.
     pub vpn_revision: u64,
+    /// Cached airplane-mode aggregate (NM radios + BlueZ + rfkill).
+    /// `None` until the first successful aggregation.
+    pub airplane: Option<AirplaneMode>,
 }
 
 impl NmState {

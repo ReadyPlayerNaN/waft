@@ -9,6 +9,7 @@ use log::{debug, error, info, warn};
 use zbus::Connection;
 use zbus::zvariant::{ObjectPath, OwnedValue};
 
+use crate::airplane;
 use crate::dbus_property::{
     DEVICE_TYPE_BLUETOOTH, DEVICE_TYPE_ETHERNET, DEVICE_TYPE_WIFI, NM_CONNECTION_ACTIVE_INTERFACE,
     NM_DEVICE_INTERFACE, NM_INTERFACE, NM_PATH, NM_SERVICE, NM_VPN_CONNECTION_INTERFACE,
@@ -45,7 +46,19 @@ fn is_nm_wireless_enabled_change(
     prop_iface: &str,
     props: &HashMap<String, OwnedValue>,
 ) -> bool {
-    obj_path == NM_PATH && prop_iface == NM_INTERFACE && props.contains_key("WirelessEnabled")
+    obj_path == NM_PATH
+        && prop_iface == NM_INTERFACE
+        && props.contains_key("WirelessEnabled")
+}
+
+fn is_nm_wwan_enabled_change(
+    obj_path: &str,
+    prop_iface: &str,
+    props: &HashMap<String, OwnedValue>,
+) -> bool {
+    obj_path == NM_PATH
+        && prop_iface == NM_INTERFACE
+        && props.contains_key("WwanEnabled")
 }
 
 pub async fn refresh_wifi_active_access_point(
@@ -539,6 +552,21 @@ async fn monitor_nm_signals_once(
                     }
                     st.wifi_revision = st.wifi_revision.wrapping_add(1);
                     changed = true;
+                }
+
+                // Radio kill-switch changes also affect the airplane-mode
+                // aggregate (which additionally reads BlueZ and rfkill).
+                if is_nm_wireless_enabled_change(&obj_path, &prop_iface, &props)
+                    || is_nm_wwan_enabled_change(&obj_path, &prop_iface, &props)
+                {
+                    let refresh_conn_nm = nm.clone();
+                    let refresh_airplane_state = state.clone();
+                    let refresh_airplane_notifier = notifier.clone();
+                    tokio::spawn(async move {
+                        if airplane::refresh(&refresh_conn_nm, &refresh_airplane_state).await {
+                            refresh_airplane_notifier.notify();
+                        }
+                    });
                 }
 
                 // Self-heal on global NM connection graph changes. This covers cases

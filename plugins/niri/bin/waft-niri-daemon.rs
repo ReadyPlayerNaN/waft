@@ -8,6 +8,7 @@
 //! - `keyboard-layout` with actions: `cycle`
 //! - `keyboard-layout-config` with actions: `add`, `remove`, `reorder`, `set-variant`, `rename`
 //! - `display-output` with actions: `set-mode`, `toggle-vrr`, `set-scale`, `set-transform`, `set-enabled`
+//! - `display-power` with actions: `power-off`, `power-on`
 //!
 //! Requires: Niri compositor running, `NIRI_SOCKET` environment variable set,
 //! `niri` binary in PATH.
@@ -26,7 +27,7 @@ use waft_plugin_niri::event_stream::{self, NiriEvent};
 use waft_plugin_niri::keyboard;
 use waft_plugin_niri::state::{NiriState, NiriWindowState};
 use waft_protocol::entity;
-use waft_protocol::entity::display::DisplayOutput;
+use waft_protocol::entity::display::{DisplayOutput, DISPLAY_POWER_ENTITY_TYPE};
 use waft_protocol::entity::keyboard::{CONFIG_ENTITY_TYPE, ENTITY_TYPE as KEYBOARD_ENTITY_TYPE};
 
 static I18N: LazyLock<waft_i18n::I18n> = LazyLock::new(|| {
@@ -42,6 +43,7 @@ fn i18n() -> &'static waft_i18n::I18n {
 
 struct NiriPlugin {
     state: Arc<StdMutex<NiriState>>,
+    notifier: EntityNotifier,
 }
 
 impl NiriPlugin {
@@ -480,6 +482,12 @@ impl Plugin for NiriPlugin {
             entities.push(Entity::new(urn, DisplayOutput::ENTITY_TYPE, &output));
         }
 
+        // Display power (DPMS) entity
+        let powered = state.display_powered;
+        let power_entity = entity::display::DisplayPower { powered };
+        let power_urn = Urn::new("niri", DISPLAY_POWER_ENTITY_TYPE, "host");
+        entities.push(Entity::new(power_urn, DISPLAY_POWER_ENTITY_TYPE, &power_entity));
+
         // Window entities
         for win in &state.windows {
             let window_entity = entity::window::Window {
@@ -544,6 +552,25 @@ impl Plugin for NiriPlugin {
                     warn!("[niri] Display output not found: {output_name}");
                 }
             }
+        } else if entity_type == DISPLAY_POWER_ENTITY_TYPE {
+            match action.as_str() {
+                "power-off" | "power-on" => {
+                    let power_on = action == "power-on";
+                    if power_on {
+                        commands::niri_action(&["power-on-monitors"]).await?;
+                    } else {
+                        commands::niri_action(&["power-off-monitors"]).await?;
+                    }
+                    {
+                        let mut s = self.lock_state();
+                        s.display_powered = power_on;
+                    }
+                    self.notifier.notify();
+                }
+                _ => {
+                    debug!("[niri] Unknown display power action: {action}");
+                }
+            }
         } else if entity_type == entity::window::ENTITY_TYPE {
             match action.as_str() {
                 "focus" => {
@@ -570,9 +597,10 @@ fn main() -> Result<()> {
             CONFIG_ENTITY_TYPE,
             DisplayOutput::ENTITY_TYPE,
             entity::window::ENTITY_TYPE,
+            DISPLAY_POWER_ENTITY_TYPE,
         ],
     )
-    .exclusive(&["set-enabled"])
+    .exclusive(&["set-enabled", "power-off", "power-on"])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         // Verify NIRI_SOCKET is set
@@ -679,6 +707,7 @@ fn main() -> Result<()> {
 
         let plugin = NiriPlugin {
             state: state.clone(),
+            notifier: notifier.clone(),
         };
 
         // Spawn event stream monitoring

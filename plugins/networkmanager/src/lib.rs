@@ -2,6 +2,7 @@
 //!
 //! Domain modules for WiFi, VPN, Ethernet network management via D-Bus.
 
+pub mod airplane;
 pub mod bluez_discovery;
 pub mod bluez_signal_monitor;
 pub mod dbus_property;

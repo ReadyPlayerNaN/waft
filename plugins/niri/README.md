@@ -23,6 +23,18 @@ Display outputs with resolution, refresh rate, and VRR configuration.
 - `set-mode` - Change display mode. Params: `{"mode_index": <index>}`
 - `toggle-vrr` - Toggle variable refresh rate
 
+### `display-power`
+
+Aggregate DPMS power state of all monitors.
+
+**URN:** `niri/display-power/host`
+
+**Actions:**
+- `power-off` - Power off all monitors via DPMS (`niri msg action power-off-monitors`)
+- `power-on` - Power on all monitors via DPMS
+
+The `powered` field is optimistic: niri wakes monitors on user input without emitting an IPC event, so the state reflects the last power action issued through this plugin, not live hardware state.
+
 ## Dependencies
 
 - Niri compositor must be running

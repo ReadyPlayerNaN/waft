@@ -32,8 +32,9 @@ use crate::components::toggles::bluetooth::BluetoothToggles;
 use crate::components::toggles::caffeine::caffeine_toggle;
 use crate::components::toggles::dark_mode::dark_mode_toggle;
 use crate::components::toggles::dnd::dnd_toggle;
+use crate::components::toggles::display_power::display_power_toggle;
 use crate::components::toggles::network::{
-    TetheringToggles, VpnToggles, WifiToggles, WiredToggles,
+    TetheringToggles, VpnToggles, WifiToggles, WiredToggles, airplane_toggle,
 };
 use crate::components::toggles::night_light::night_light_toggle;
 use crate::components::toggles::power_profiles::PowerProfilesToggle;
@@ -486,6 +487,15 @@ fn render_feature_toggle_grid(
                         dynamic_sources.push(t.clone());
                         keep.push(Box::new(t));
                     }
+                    "DisplayPowerToggle" => {
+                        let t = Rc::new(display_power_toggle(
+                            &ctx.store,
+                            &ctx.action_callback,
+                            dynamic_rebuild.clone(),
+                        ));
+                        dynamic_sources.push(t.clone());
+                        keep.push(Box::new(t));
+                    }
                     "PowerProfilesToggle" => {
                         let t = Rc::new(PowerProfilesToggle::new(
                             &ctx.store,
@@ -551,6 +561,15 @@ fn render_feature_toggle_grid(
                             &ctx.action_callback,
                             menu_store,
                             &dynamic_rebuild,
+                        ));
+                        dynamic_sources.push(t.clone());
+                        keep.push(Box::new(t));
+                    }
+                    "AirplaneToggle" => {
+                        let t = Rc::new(airplane_toggle(
+                            &ctx.store,
+                            &ctx.action_callback,
+                            dynamic_rebuild.clone(),
                         ));
                         dynamic_sources.push(t.clone());
                         keep.push(Box::new(t));

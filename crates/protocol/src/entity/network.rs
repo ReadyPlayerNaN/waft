@@ -15,6 +15,36 @@ pub const VPN_ENTITY_TYPE: &str = "vpn";
 /// Entity type identifier for tethering connections (nested under tethering adapter).
 pub const TETHERING_CONNECTION_ENTITY_TYPE: &str = "tethering-connection";
 
+/// Entity type identifier for the aggregate airplane-mode radio state.
+pub const AIRPLANE_MODE_ENTITY_TYPE: &str = "airplane-mode";
+
+/// Software and hardware state of a single radio (Wi-Fi, WWAN, Bluetooth).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RadioState {
+    /// Software-enabled: the radio can be turned on via software.
+    pub enabled: bool,
+    /// Hardware-enabled: rfkill is not blocking the radio.
+    pub hardware_enabled: bool,
+    /// Whether a controllable instance of this radio exists on the host.
+    pub present: bool,
+}
+
+/// Aggregate airplane-mode state across all radios.
+///
+/// `enabled` mirrors the aggregate definition: every radio with
+/// `present = true` is software-disabled. Radios with `present = false`
+/// do not exist on the host and do not participate in the aggregate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AirplaneMode {
+    /// Every present radio is software-disabled.
+    pub enabled: bool,
+    /// Any present radio is blocked by a hardware kill switch.
+    pub any_hardware_killed: bool,
+    pub wifi: RadioState,
+    pub wwan: RadioState,
+    pub bluetooth: RadioState,
+}
+
 /// A network adapter (wired or wireless).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NetworkAdapter {
@@ -416,5 +446,31 @@ mod tests {
             let decoded: IpMethod = serde_json::from_value(json).expect("expected value");
             assert_eq!(method, decoded);
         }
+    }
+
+    #[test]
+    fn serde_roundtrip_airplane_mode() {
+        let airplane = AirplaneMode {
+            enabled: true,
+            any_hardware_killed: false,
+            wifi: RadioState {
+                enabled: false,
+                hardware_enabled: true,
+                present: true,
+            },
+            wwan: RadioState {
+                enabled: false,
+                hardware_enabled: true,
+                present: false,
+            },
+            bluetooth: RadioState {
+                enabled: false,
+                hardware_enabled: true,
+                present: true,
+            },
+        };
+        let json = serde_json::to_value(airplane).expect("expected value");
+        let decoded: AirplaneMode = serde_json::from_value(json).expect("expected value");
+        assert_eq!(airplane, decoded);
     }
 }

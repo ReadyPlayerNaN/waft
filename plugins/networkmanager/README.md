@@ -11,8 +11,21 @@ Manages WiFi, Ethernet, VPN, and Bluetooth tethering connections via NetworkMana
 | `ethernet-connection` | `networkmanager/network-adapter/{interface}/ethernet-connection/{uuid}` | Saved Ethernet connection profile |
 | `vpn` | `networkmanager/vpn/{name}` | VPN connection with state (disconnected/connecting/connected/disconnecting) |
 | `tethering-connection` | `networkmanager/network-adapter/tethering/tethering-connection/{uuid}` | Bluetooth tethering profile |
+| `airplane-mode` | `networkmanager/airplane-mode/host` | Aggregate radio state across Wi-Fi, WWAN, Bluetooth, and kernel rfkill |
 
 Tethering entities are only exposed when a BlueZ paired device matching a tethering profile is connected (or a tethering connection is already active).
+
+### `airplane-mode` Entity Fields
+
+| Field | Type | Description |
+|---|---|---|
+| `enabled` | `bool` | Every radio present on the host is software-disabled |
+| `any_hardware_killed` | `bool` | Any present radio is blocked by a hardware kill switch |
+| `wifi` | `RadioState` | `enabled`, `hardware_enabled`, `present` |
+| `wwan` | `RadioState` | `enabled`, `hardware_enabled`, `present` |
+| `bluetooth` | `RadioState` | `enabled`, `hardware_enabled`, `present` |
+
+The aggregate is refreshed event-driven from NetworkManager `WirelessEnabled`/`WwanEnabled` property changes and BlueZ `Adapter1.Powered` changes. Kernel rfkill is re-read on every aggregation; hard kill-switch flips that produce no D-Bus signal are picked up on the next radio event or action, not instantly.
 
 ### `wifi-network` Entity Fields
 
@@ -74,6 +87,13 @@ The optional settings fields (`autoconnect`, `metered`, `dns_servers`, `ip_metho
 |---|---|
 | `connect` | Activate this Bluetooth tethering profile |
 | `disconnect` | Deactivate this Bluetooth tethering connection |
+
+### airplane-mode
+
+| Action | Description |
+|---|---|
+| `enable` | Enable all radios present on the host (Wi-Fi, WWAN, Bluetooth) |
+| `disable` | Disable all radios present on the host (enter airplane mode) |
 
 ## D-Bus Interfaces
 

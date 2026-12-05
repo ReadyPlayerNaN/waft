@@ -15,14 +15,17 @@ use waft_plugin::EntityNotifier;
 use zbus::Connection;
 use zbus::zvariant::OwnedValue;
 
+use crate::airplane;
 use crate::bluez_discovery::IFACE_DEVICE1;
 use crate::state::{BluezPairedDevice, NmState};
 
 const BLUEZ_DEST: &str = "org.bluez";
+const IFACE_ADAPTER1: &str = "org.bluez.Adapter1";
 
 /// Monitor BlueZ PropertiesChanged signals for paired device connection state.
 pub async fn monitor_bluez_signals(
     conn: Connection,
+    nm: nmrs::NetworkManager,
     state: Arc<StdMutex<NmState>>,
     notifier: EntityNotifier,
 ) -> Result<()> {
@@ -73,6 +76,20 @@ pub async fn monitor_bluez_signals(
         else {
             continue;
         };
+
+        // Adapter power changes (also driven by airplane mode) feed the
+        // airplane-mode aggregate, which re-reads rfkill on every refresh.
+        if iface == IFACE_ADAPTER1 && props.contains_key("Powered") {
+            let refresh_nm = nm.clone();
+            let refresh_state = state.clone();
+            let refresh_notifier = notifier.clone();
+            tokio::spawn(async move {
+                if airplane::refresh(&refresh_nm, &refresh_state).await {
+                    refresh_notifier.notify();
+                }
+            });
+            continue;
+        }
 
         if iface != IFACE_DEVICE1 {
             continue;

@@ -6,12 +6,14 @@
 //! - `VpnToggles` -- consolidated VPN toggle with per-connection rows
 //! - `TetheringToggles` -- tethering adapters + tethering-connection rows
 
+mod airplane;
 mod network_menu_logic;
 mod tethering;
 mod vpn;
 mod wifi;
 mod wired;
 
+pub use airplane::airplane_toggle;
 pub use tethering::TetheringToggles;
 pub use vpn::VpnToggles;
 pub use wifi::WifiToggles;

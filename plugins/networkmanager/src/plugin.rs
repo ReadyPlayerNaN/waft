@@ -10,9 +10,10 @@ use anyhow::{Context, Result};
 use log::{debug, error, info, warn};
 use std::sync::{Arc, Mutex as StdMutex};
 use waft_plugin::entity::network::{
-    ADAPTER_ENTITY_TYPE, AdapterKind, ETHERNET_CONNECTION_ENTITY_TYPE, IpMethod, MeteredState,
-    NetworkAdapter, SecurityType, TETHERING_CONNECTION_ENTITY_TYPE, TetheringConnection,
-    VPN_ENTITY_TYPE, VpnState as EntityVpnState, WIFI_NETWORK_ENTITY_TYPE, WiFiNetwork,
+    ADAPTER_ENTITY_TYPE, AIRPLANE_MODE_ENTITY_TYPE, AdapterKind, ETHERNET_CONNECTION_ENTITY_TYPE,
+    IpMethod, MeteredState, NetworkAdapter, SecurityType, TETHERING_CONNECTION_ENTITY_TYPE,
+    TetheringConnection, VPN_ENTITY_TYPE, VpnState as EntityVpnState, WIFI_NETWORK_ENTITY_TYPE,
+    WiFiNetwork,
 };
 use waft_plugin::*;
 use zbus::Connection;
@@ -28,6 +29,7 @@ fn i18n() -> &'static waft_i18n::I18n {
     &I18N
 }
 
+use crate::airplane;
 use crate::bluez_discovery::discover_bluez_paired_devices;
 use crate::bluez_signal_monitor::monitor_bluez_signals;
 use crate::dbus_property::{DEVICE_TYPE_ETHERNET, DEVICE_TYPE_WIFI};
@@ -335,6 +337,11 @@ impl NetworkManagerPlugin {
             network_action_lock: Arc::new(tokio::sync::Mutex::new(())),
             scan_tx,
         };
+
+        // Initial airplane-mode aggregate (NM radios + BlueZ + rfkill).
+        // Read failure keeps the cache empty; the toggle stays hidden until
+        // the next monitor-driven refresh succeeds.
+        airplane::refresh(&plugin.nm, &plugin.state).await;
 
         Ok(plugin)
     }
@@ -799,6 +806,11 @@ impl Plugin for NetworkManagerPlugin {
             entities.push(vpn_to_entity(vpn));
         }
 
+        if let Some(airplane_state) = &state.airplane {
+            let urn = Urn::new("networkmanager", AIRPLANE_MODE_ENTITY_TYPE, "host");
+            entities.push(Entity::new(urn, AIRPLANE_MODE_ENTITY_TYPE, airplane_state));
+        }
+
         let bluez_connected = state.any_tethering_device_connected();
         let tethering_active = state.tethering_connections.iter().any(|c| c.active);
         if (bluez_connected || tethering_active) && !state.tethering_connections.is_empty() {
@@ -841,6 +853,16 @@ impl Plugin for NetworkManagerPlugin {
                 let uuid = urn.id();
                 self.handle_tethering_connection_action(uuid, &action)
                     .await?;
+            }
+            "airplane-mode" => match action.as_str() {
+                "enable" | "disable" => {
+                    let enabled = action == "enable";
+                    airplane::set(&self.nm, &self.shared_state(), enabled).await?;
+                    self.notifier.notify();
+                }
+                _ => {
+                    debug!("[nm] Unknown airplane-mode action: {action}");
+                }
             }
             _ => {
                 debug!("[nm] Unknown entity type: {entity_type}");
@@ -1766,13 +1788,14 @@ pub fn run() -> Result<()> {
         "networkmanager",
         &[
             ADAPTER_ENTITY_TYPE,
+            AIRPLANE_MODE_ENTITY_TYPE,
             WIFI_NETWORK_ENTITY_TYPE,
             ETHERNET_CONNECTION_ENTITY_TYPE,
             VPN_ENTITY_TYPE,
             TETHERING_CONNECTION_ENTITY_TYPE,
         ],
     )
-    .exclusive(&["connect", "disconnect", "activate", "deactivate"])
+    .exclusive(&["connect", "disconnect", "activate", "deactivate", "enable", "disable"])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<()>(4);
@@ -1800,17 +1823,20 @@ pub fn run() -> Result<()> {
             .await
         });
 
-        // Monitor BlueZ D-Bus signals (paired device connection state for tethering).
+        // Monitor BlueZ D-Bus signals (paired device connection state for tethering,
+        // adapter power for the airplane-mode aggregate).
         // Uses a dedicated system bus connection — sharing the NM connection causes
         // missed signals due to match rule/stream contention in zbus.
         let bluez_state = shared_state.clone();
         let bluez_notifier = notifier.clone();
+        let bluez_nm = plugin.nm.clone();
         spawn_monitored("nm/bluez-monitor", async move {
             loop {
                 match Connection::system().await {
                     Ok(bluez_conn) => {
                         if let Err(error) = monitor_bluez_signals(
                             bluez_conn,
+                            bluez_nm.clone(),
                             bluez_state.clone(),
                             bluez_notifier.clone(),
                         )
