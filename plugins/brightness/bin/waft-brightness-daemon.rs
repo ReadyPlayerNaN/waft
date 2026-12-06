@@ -11,11 +11,9 @@
 
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
-use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use log::{debug, info, warn};
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::process::Stdio;
 use waft_plugin::*;
 
@@ -447,7 +445,7 @@ fn match_i2c_bus_to_connector(i2c_bus: u32) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Backlight inotify watcher
+// Backlight poll(2) watcher
 // ---------------------------------------------------------------------------
 
 /// Read current brightness from sysfs as a fraction (0.0 to 1.0).
@@ -462,89 +460,81 @@ fn read_sysfs_brightness(device_name: &str) -> Option<f64> {
 
 /// Watch sysfs backlight files for external brightness changes.
 ///
-/// Uses inotify (via `notify` crate) on `/sys/class/backlight/{device}/actual_brightness`.
-/// On modify events, reads sysfs directly and updates shared state.
-/// 50ms debounce coalesces rapid changes during key-repeat.
+/// inotify does not work on sysfs. The backlight class core instead wakes
+/// pollers explicitly: every brightness change — whether written by external
+/// tools (swayosd, brightnessctl, key bindings) or by hardware hotkeys —
+/// calls `sysfs_notify()` on `actual_brightness` and emits a `KOBJ_CHANGE`
+/// uevent (see `backlight_generate_event()` in
+/// `drivers/video/backlight/backlight.c`). An `AsyncFd` on the attribute
+/// file blocks on the kernel notification, so this is event-driven with no
+/// polling loop (kernfs implements the poll method, so epoll works on sysfs
+/// attributes).
+///
+/// No debounce: wakeups only happen on real changes, and skipping a wake
+/// would risk leaving the entity stale at the burst's final value. Devices
+/// are served round-robin; events are level-triggered, so nothing is lost,
+/// only coalesced while another device is being awaited.
 async fn watch_backlight_brightness(
     backlight_devices: Vec<String>,
     displays: Arc<StdMutex<Vec<Display>>>,
     notifier: EntityNotifier,
 ) -> Result<()> {
-    let (tx, rx) = std::sync::mpsc::channel::<notify::Result<notify::Event>>();
+    use tokio::io::unix::AsyncFd;
+    use tokio::io::Interest;
 
-    let mut watcher = RecommendedWatcher::new(tx, notify::Config::default())
-        .map_err(|e| anyhow!("failed to create brightness watcher: {e}"))?;
-
+    let mut fds: Vec<AsyncFd<std::fs::File>> = Vec::new();
     for device_name in &backlight_devices {
         let path = Path::new("/sys/class/backlight")
             .join(device_name)
             .join("actual_brightness");
-        if path.exists() {
-            if let Err(e) = watcher.watch(&path, RecursiveMode::NonRecursive) {
-                warn!("[brightness] Could not watch {}: {e}", path.display());
-            } else {
-                debug!("[brightness] Watching {}", path.display());
-            }
-        }
+        let file = std::fs::File::open(&path)
+            .map_err(|e| anyhow!("Could not open {}: {e}", path.display()))?;
+        let fd = AsyncFd::with_interest(file, Interest::READABLE | Interest::PRIORITY)
+            .map_err(|e| anyhow!("Could not poll {}: {e}", path.display()))?;
+        debug!("[brightness] Watching {} via poll notification", path.display());
+        fds.push(fd);
+    }
+    if fds.is_empty() {
+        warn!("[brightness] No backlight devices to watch");
+        return Ok(());
     }
 
-    tokio::task::spawn_blocking(move || {
-        let _watcher = watcher; // Keep watcher alive
-        let mut last_notify = Instant::now() - Duration::from_secs(1);
-        let debounce = Duration::from_millis(50);
-
-        for result in rx {
-            match result {
-                Ok(event) => {
-                    if !matches!(event.kind, EventKind::Modify(_)) {
-                        continue;
-                    }
-
-                    // Debounce: skip if too soon after last notification
-                    let now = Instant::now();
-                    if now.duration_since(last_notify) < debounce {
-                        continue;
-                    }
-
-                    // Update brightness from sysfs for all backlight devices
-                    let mut changed = false;
-                    {
-                        let mut state = displays.lock_or_recover();
-                        for display in state.iter_mut() {
-                            if display.display_type != DisplayType::Backlight {
-                                continue;
-                            }
-                            let device_name =
-                                display.id.strip_prefix("backlight:").unwrap_or(&display.id);
-                            if let Some(brightness) = read_sysfs_brightness(device_name)
-                                && (display.brightness - brightness).abs() > 0.001
-                            {
-                                display.brightness = brightness;
-                                changed = true;
-                            }
-                        }
-                    }
-
-                    if changed {
-                        last_notify = now;
-                        if !notifier.notify() {
-                            debug!("[brightness] runtime stopped, exiting watcher");
-                            break;
-                        }
-                        debug!("[brightness] brightness updated from sysfs");
-                    }
-                }
+    loop {
+        for fd in &fds {
+            let mut guard = match fd.readable().await {
+                Ok(guard) => guard,
                 Err(e) => {
-                    warn!("[brightness] watcher error: {e}");
+                    warn!("[brightness] backlight poll failed: {e}");
+                    return Ok(());
+                }
+            };
+            guard.clear_ready();
+
+            let mut changed = false;
+            {
+                let mut state = displays.lock_or_recover();
+                for display in state.iter_mut() {
+                    if display.display_type != DisplayType::Backlight {
+                        continue;
+                    }
+                    let device_name =
+                        display.id.strip_prefix("backlight:").unwrap_or(&display.id);
+                    if let Some(brightness) = read_sysfs_brightness(device_name)
+                        && (display.brightness - brightness).abs() > 0.001
+                    {
+                        display.brightness = brightness;
+                        changed = true;
+                    }
                 }
             }
-        }
-        debug!("[brightness] watcher channel closed");
-    })
-    .await
-    .map_err(|e| anyhow!("brightness watcher thread panicked: {e}"))?;
 
-    Ok(())
+            if changed && !notifier.notify() {
+                debug!("[brightness] runtime stopped, exiting watcher");
+                return Ok(());
+            }
+            debug!("[brightness] brightness updated from sysfs");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

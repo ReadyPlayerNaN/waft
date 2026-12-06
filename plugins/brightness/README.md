@@ -37,7 +37,7 @@ Device IDs are prefixed by backend:
 
 ## External Brightness Change Detection
 
-Backlight devices are monitored via inotify on `/sys/class/backlight/{device}/actual_brightness`. When brightness is changed by other tools (e.g. hardware keys, power management), the plugin detects the change within 50ms and updates the entity. This uses the `notify` crate with a debounce window to coalesce rapid sysfs writes.
+Backlight devices are monitored via a kernel notification on `/sys/class/backlight/{device}/actual_brightness`: the backlight class core calls `sysfs_notify()` on every brightness change (written by any tool — swayosd, brightnessctl, key bindings — or changed by hardware hotkeys), which wakes the plugin's `AsyncFd` poller. The watcher is event-driven with no polling loop; the entity updates as soon as the kernel reports the change.
 
 ## Connector Resolution
 
@@ -79,5 +79,5 @@ No plugin-specific configuration options. Displays are sorted with backlights fi
 
 ## Known Limitations
 
-- **DDC/CI monitors do not detect external brightness changes.** DDC/CI has no notification mechanism, so brightness changes made by other tools (OSD buttons, other DDC utilities) are not reflected until the next manual interaction. Only backlight devices support automatic external change detection via inotify on sysfs.
+- **DDC/CI monitors do not detect external brightness changes.** DDC/CI has no notification mechanism, so brightness changes made by other tools (OSD buttons, other DDC utilities) are not reflected until the next manual interaction. Only backlight devices support automatic external change detection (via the kernel's `sysfs_notify()` poll notification).
 - **Connector resolution may fail** if sysfs topology is unusual or if the DRM subsystem does not expose the expected symlinks. In that case, the `connector` field is `None` and the display appears as a standalone group in settings.

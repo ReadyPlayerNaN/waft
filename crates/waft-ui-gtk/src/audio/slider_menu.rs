@@ -93,7 +93,9 @@ impl AudioSliderMenu {
                 rows.push((device.urn.clone(), row));
             }
         }
-        // Reorder container children to match props order.
+        // Reorder container children to match props order. All rows are
+        // already children of menu_box, so use reorder: insert_child_after
+        // requires an unparented child and would assert on every apply.
         let mut previous: Option<gtk::Widget> = None;
         for device in &props.devices {
             let (_, row) = rows
@@ -101,7 +103,9 @@ impl AudioSliderMenu {
                 .find(|(urn, _)| urn == &device.urn)
                 .expect("row exists after insert/update pass");
             let widget = row.widget();
-            self.menu_box.insert_child_after(&widget, previous.as_ref());
+            if previous.as_ref() != Some(&widget) {
+                self.menu_box.reorder_child_after(&widget, previous.as_ref());
+            }
             previous = Some(widget);
         }
     }
