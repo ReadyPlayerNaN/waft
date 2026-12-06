@@ -138,18 +138,35 @@ fn split_vevents(ical_str: &str) -> Vec<String> {
 /// each string into individual VEVENT blocks before expanding.
 ///
 /// Recurring events (those with RRULE) are expanded into individual
-/// occurrences within `range`.  Non-recurring events pass through as-is.
+/// occurrences within `range`, with EXDATE exclusions plus RECURRENCE-ID
+/// overrides: a detached exception instance (a single occurrence moved to a
+/// different time) replaces its original master slot, which is dropped —
+/// otherwise both the old and the new slot would appear in the agenda.
+/// Non-recurring events pass through as-is.
 pub fn parse_ical_events(
     icals: &[String],
     range: TimeRange,
 ) -> Vec<entity::calendar::CalendarEvent> {
-    icals
+    let vevents: Vec<String> = icals
         .iter()
-        .flat_map(|ical| {
-            split_vevents(ical)
-                .into_iter()
-                .flat_map(move |vevent| expand_vevent(&vevent, range))
-        })
+        .flat_map(|ical| split_vevents(ical))
+        .collect();
+
+    // First pass: collect overridden master slots (uid, original occurrence
+    // start) from every detached exception instance. Exceptions may arrive in
+    // a separate object from their master, so the set must span all VEVENTs.
+    let mut overrides: std::collections::HashSet<(String, i64)> = Default::default();
+    for vevent in &vevents {
+        if let Some(raw) = parse_vevent_raw(vevent)
+            && let Some(recurrence_id) = raw.recurrence_id
+        {
+            overrides.insert((raw.uid, recurrence_id));
+        }
+    }
+
+    vevents
+        .into_iter()
+        .flat_map(move |vevent| expand_vevent(&vevent, range, &overrides))
         .collect()
 }
 
@@ -190,6 +207,10 @@ struct RawVevent {
     rrule: Option<String>,
     /// EXDATE timestamps to exclude from recurrence.
     exdates: HashSet<i64>,
+    /// UTC timestamp of RECURRENCE-ID for detached exception instances
+    /// (a single occurrence moved to a different time). Identifies the
+    /// master's occurrence slot this instance replaces.
+    recurrence_id: Option<i64>,
 }
 
 /// Parse a single iCalendar VEVENT string into a `RawVevent`.
@@ -208,6 +229,7 @@ fn parse_vevent_raw(ical_str: &str) -> Option<RawVevent> {
     let mut attendees: Vec<entity::calendar::CalendarEventAttendee> = Vec::new();
     let mut rrule: Option<String> = None;
     let mut exdates: HashSet<i64> = HashSet::new();
+    let mut recurrence_id: Option<i64> = None;
     // Keep the raw DTSTART pieces for TZ-correct expansion.
     let mut dtstart_naive: Option<chrono::NaiveDateTime> = None;
     let mut dtstart_tz: Option<chrono_tz::Tz> = None;
@@ -265,6 +287,9 @@ fn parse_vevent_raw(ical_str: &str) -> Option<RawVevent> {
                     exdates.insert(ts);
                 }
             }
+        } else if line.starts_with("RECURRENCE-ID") {
+            let (params, value) = split_ical_property(line, "RECURRENCE-ID");
+            recurrence_id = parse_ical_datetime(&value, &params);
         } else if line.starts_with("DESCRIPTION") {
             let (_params, value) = split_ical_property(line, "DESCRIPTION");
             if !value.is_empty() {
@@ -302,6 +327,7 @@ fn parse_vevent_raw(ical_str: &str) -> Option<RawVevent> {
         utc: dtstart_utc_flag,
         rrule,
         exdates,
+        recurrence_id,
     })
 }
 
@@ -474,8 +500,14 @@ fn extract_tzid(params: &str) -> Option<chrono_tz::Tz> {
 ///
 /// Non-recurring events produce a single entity.  Recurring events (RRULE)
 /// are expanded into individual occurrences within `range`, with EXDATE
-/// exclusions applied.
-fn expand_vevent(ical_str: &str, range: TimeRange) -> Vec<entity::calendar::CalendarEvent> {
+/// exclusions and RECURRENCE-ID overrides applied: `overrides` holds
+/// (uid, original start) pairs of detached exception instances whose original
+/// master slots must not be generated.
+fn expand_vevent(
+    ical_str: &str,
+    range: TimeRange,
+    overrides: &std::collections::HashSet<(String, i64)>,
+) -> Vec<entity::calendar::CalendarEvent> {
     let Some(raw) = parse_vevent_raw(ical_str) else {
         warn_invalid_calendar_item();
         return Vec::new();
@@ -548,8 +580,12 @@ fn expand_vevent(ical_str: &str, range: TimeRange) -> Vec<entity::calendar::Cale
                 return occurrences;
             }
 
-            // Skip if before range or excluded.
-            if occ_end > range.start && !raw.exdates.contains(&occ_start) {
+            // Skip if before range, excluded, or overridden by a detached
+            // exception instance (the moved occurrence lives at its new time).
+            if occ_end > range.start
+                && !raw.exdates.contains(&occ_start)
+                && !overrides.contains(&(raw.uid.clone(), occ_start))
+            {
                 occurrences.push(entity::calendar::CalendarEvent {
                     uid: raw.uid.clone(),
                     source_uid: String::new(),
@@ -979,6 +1015,7 @@ mod tests {
                 start: range_start,
                 end: range_end,
             },
+            &Default::default(),
         );
 
         // Should produce exactly 1 occurrence on Feb 17 (a Tuesday).
@@ -1039,6 +1076,7 @@ mod tests {
                 start: range_start,
                 end: range_end,
             },
+            &Default::default(),
         );
 
         assert_eq!(
@@ -1092,6 +1130,7 @@ mod tests {
                 start: range_start,
                 end: range_end,
             },
+            &Default::default(),
         );
 
         // Feb 17 excluded → only Feb 10 and Feb 24.
@@ -1143,7 +1182,7 @@ mod tests {
             "daily@test",
         );
         let range = prague_range((2026, 2, 15), (2026, 2, 18));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         // Feb 15, 16, 17 = 3 days.
         assert_eq!(events.len(), 3, "daily should produce 3 occurrences");
     }
@@ -1159,7 +1198,7 @@ mod tests {
         );
         // Range: Feb 1 → Feb 16. Occurrences: Feb 1, 4, 7, 10, 13 = 5.
         let range = prague_range((2026, 2, 1), (2026, 2, 16));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 5, "every-3-days in 15 days = 5");
     }
 
@@ -1174,7 +1213,7 @@ mod tests {
         );
         // Range: Feb 1 → Mar 15. Occurrences: Feb 3, Feb 17, Mar 3 = 3.
         let range = prague_range((2026, 2, 1), (2026, 3, 15));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 3, "biweekly TU in 6 weeks = 3");
     }
 
@@ -1189,7 +1228,7 @@ mod tests {
         );
         // Range: Feb 1 → May 1. Occurrences: Feb 15, Mar 15, Apr 15 = 3.
         let range = prague_range((2026, 2, 1), (2026, 5, 1));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 3, "monthly from Feb→May = 3");
     }
 
@@ -1206,7 +1245,7 @@ mod tests {
         // Range: Jan 1 → May 1.
         // Jan 31 ✓, Feb 28 (clamped) ✓, Mar 31 ✓, Apr 30 (clamped) ✓ = 4.
         let range = prague_range((2026, 1, 1), (2026, 5, 1));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 4, "monthly-31 with clamping = 4");
     }
 
@@ -1220,7 +1259,7 @@ mod tests {
         );
         // Range: 2026-01 → 2029-01. Occurrences: Jun 14 2026, 2027, 2028 = 3.
         let range = prague_range((2026, 1, 1), (2029, 1, 1));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 3, "yearly from 2026→2029 = 3");
     }
 
@@ -1237,7 +1276,7 @@ mod tests {
         );
         // Range is wide, but COUNT=5 limits to Feb 10–14.
         let range = prague_range((2026, 2, 1), (2026, 3, 1));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 5, "COUNT=5 should cap at 5 occurrences");
     }
 
@@ -1252,7 +1291,7 @@ mod tests {
         );
         // Range starts at Feb 12, so only Feb 12 falls in range (COUNT ends at Feb 12).
         let range = prague_range((2026, 2, 12), (2026, 3, 1));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 1, "only 1 of 3 counted occurrences in range");
     }
 
@@ -1267,7 +1306,7 @@ mod tests {
         );
         // Feb 3, 10, 17 are before UNTIL; Feb 24 is after.
         let range = prague_range((2026, 2, 1), (2026, 3, 1));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 3, "UNTIL=Feb 20 should include Feb 3, 10, 17");
     }
 
@@ -1284,7 +1323,7 @@ mod tests {
             + "END:VEVENT\r\n"
             + "END:VCALENDAR\r\n";
         let range = prague_range((2026, 2, 17), (2026, 2, 18));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].summary, "One-off meeting");
         assert_eq!(events[0].uid, "single@test");
@@ -1303,8 +1342,116 @@ mod tests {
             + "END:VEVENT\r\n"
             + "END:VCALENDAR\r\n";
         let range = prague_range((2026, 2, 17), (2026, 2, 18));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 1, "non-recurring always passes through");
+    }
+
+    // ── RECURRENCE-ID overrides (moved recurring instances) ───────────────
+
+    /// Helper: a detached exception instance for a moved occurrence.
+    fn exception_ical(
+        recurrence_id: &str,
+        dtstart: &str,
+        dtend: &str,
+        uid: &str,
+        summary: &str,
+    ) -> String {
+        "BEGIN:VCALENDAR\r\n".to_string()
+            + "BEGIN:VEVENT\r\n"
+            + &format!("RECURRENCE-ID;TZID=Europe/Prague:{recurrence_id}\r\n")
+            + &format!("DTSTART;TZID=Europe/Prague:{dtstart}\r\n")
+            + &format!("DTEND;TZID=Europe/Prague:{dtend}\r\n")
+            + &format!("SUMMARY:{summary}\r\n")
+            + &format!("UID:{uid}\r\n")
+            + "END:VEVENT\r\n"
+            + "END:VCALENDAR\r\n"
+    }
+
+    #[test]
+    fn moved_instance_replaces_master_slot_across_objects() {
+        // Daily 10:45 event; the Feb 11 occurrence moved to 11:00. EDS hands
+        // master and detached exception out as separate objects.
+        let master = recurring_ical(
+            "20260209T104500",
+            "20260209T110000",
+            "FREQ=DAILY;COUNT=5",
+            "joober@test",
+        );
+        let exception = exception_ical(
+            "20260211T104500",
+            "20260211T110000",
+            "20260211T111500",
+            "joober@test",
+            "Joober daily",
+        );
+        let range = prague_range((2026, 2, 9), (2026, 2, 14));
+        let events = parse_ical_events(&[master, exception], range);
+        use chrono::{Datelike, Timelike};
+
+        let starts_on_day_at_hour = |e: &entity::calendar::CalendarEvent, day: u32, hour: u32| {
+            let t = chrono::DateTime::from_timestamp(e.start_time, 0)
+                .expect("expected value")
+                .with_timezone(&chrono_tz::Europe::Prague);
+            t.day() == day && t.hour() == hour
+        };
+
+        let old_slot: Vec<_> = events
+            .iter()
+            .filter(|e| starts_on_day_at_hour(e, 11, 10))
+            .collect();
+        assert!(
+            old_slot.is_empty(),
+            "old 10:45 slot must be gone, got {old_slot:?}"
+        );
+        assert_eq!(
+            events.iter().filter(|e| starts_on_day_at_hour(e, 11, 11)).count(),
+            1,
+            "moved instance lives at 11:00"
+        );
+        // Untouched days stay intact: Feb 9, 10, 12, 13 at 10:45.
+        let untouched: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                let t = chrono::DateTime::from_timestamp(e.start_time, 0)
+                    .expect("expected value")
+                    .with_timezone(&chrono_tz::Europe::Prague);
+                t.hour() == 10 && t.day() != 11
+            })
+            .collect();
+        assert_eq!(untouched.len(), 4, "Feb 9, 10, 12, 13 at 10:45");
+        assert_eq!(events.len(), 5, "4 original slots + 1 moved instance");
+    }
+
+    #[test]
+    fn moved_instance_master_and_exception_arrive_together() {
+        // EDS may also hand master and exception out as ONE multi-VEVENT blob.
+        let master = recurring_ical(
+            "20260209T104500",
+            "20260209T110000",
+            "FREQ=DAILY;COUNT=5",
+            "together@test",
+        );
+        let exception = exception_ical(
+            "20260211T104500",
+            "20260211T110000",
+            "20260211T111500",
+            "together@test",
+            "Joober daily",
+        );
+        let combined = master
+            .replace("END:VCALENDAR\r\n", "")
+            + &exception
+                .replace("BEGIN:VCALENDAR\r\n", "")
+                .replace("END:VCALENDAR\r\n", "")
+            + "END:VCALENDAR\r\n";
+        let range = prague_range((2026, 2, 11), (2026, 2, 12));
+        let events = parse_ical_events(&[combined], range);
+        use chrono::{Datelike, Timelike};
+        assert_eq!(events.len(), 1, "only the moved 11:00 instance on Feb 11");
+        let t = chrono::DateTime::from_timestamp(events[0].start_time, 0)
+            .expect("expected value")
+            .with_timezone(&chrono_tz::Europe::Prague);
+        assert_eq!((t.day(), t.hour()), (11, 11));
     }
 
     // ── RRULE expansion: BYDAY with multiple days ────────────────────────────
@@ -1320,7 +1467,7 @@ mod tests {
         );
         // One week: Feb 9–15. Should have Mon 9, Wed 11, Fri 13 = 3.
         let range = prague_range((2026, 2, 9), (2026, 2, 16));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 3, "MO,WE,FR in 1 week = 3");
     }
 
@@ -1335,7 +1482,7 @@ mod tests {
             "preserve-uid@test",
         );
         let range = prague_range((2026, 2, 10), (2026, 2, 25));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(events.len(), 3); // Feb 10, 17, 24
         for event in &events {
             assert_eq!(event.uid, "preserve-uid@test");
@@ -1689,7 +1836,7 @@ mod tests {
             + "END:VEVENT\r\n"
             + "END:VCALENDAR\r\n";
         let range = prague_range((2026, 2, 17), (2026, 2, 18));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert!(
             events.is_empty(),
             "VEVENT without UID must be dropped, not partially parsed"
@@ -1708,7 +1855,7 @@ mod tests {
             + "END:VEVENT\r\n"
             + "END:VCALENDAR\r\n";
         let range = prague_range((2026, 2, 17), (2026, 2, 18));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert!(
             events.is_empty(),
             "VEVENT without DTSTART must be dropped, not partially parsed"
@@ -1747,7 +1894,7 @@ mod tests {
             + "END:VEVENT\r\n"
             + "END:VCALENDAR\r\n";
 
-        let events_30 = expand_vevent(&ical, range_30);
+        let events_30 = expand_vevent(&ical, range_30, &Default::default());
         assert_eq!(
             events_30.len(),
             1,
@@ -1757,7 +1904,7 @@ mod tests {
         // This test documents that expand_vevent itself doesn't filter non-recurring events —
         // the filtering happens at the EDS query level (occur-in-time-range?).
 
-        let events_60 = expand_vevent(&ical, range_60);
+        let events_60 = expand_vevent(&ical, range_60, &Default::default());
         assert_eq!(
             events_60.len(),
             1,
@@ -1780,7 +1927,7 @@ mod tests {
             "exhausted-count@test",
         );
         let range = prague_range((2026, 2, 23), (2026, 3, 25));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(
             events.len(),
             0,
@@ -1801,7 +1948,7 @@ mod tests {
             "biweekly-1on1@test",
         );
         let range = prague_range((2026, 2, 23), (2026, 4, 24));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert_eq!(
             events.len(),
             5,
@@ -2009,7 +2156,7 @@ mod tests {
         );
         // Query window starts after the series ends.
         let range = prague_range((2026, 2, 1), (2026, 3, 1));
-        let events = expand_vevent(&ical, range);
+        let events = expand_vevent(&ical, range, &Default::default());
         assert!(
             events.is_empty(),
             "recurring event series that ended before the range must produce 0 occurrences"
