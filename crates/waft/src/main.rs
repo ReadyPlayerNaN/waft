@@ -78,7 +78,28 @@ fn run_daemon() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         info!("starting daemon at {}", socket_path.display());
 
         let daemon = WaftDaemon::new(&socket_path)?;
-        daemon.run().await?;
+
+        // Exit cleanly on SIGTERM/SIGINT instead of dying from the signal:
+        // systemd keeps units that died from a signal in the failed state,
+        // which blocks later D-Bus re-activation until reset-failed. A clean
+        // exit leaves the unit restartable on the next activation request.
+        let mut sigterm = tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::terminate(),
+        )?;
+        let mut sigint =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+
+        tokio::select! {
+            result = daemon.run() => {
+                result?;
+            }
+            _ = sigterm.recv() => {
+                info!("received SIGTERM, shutting down cleanly");
+            }
+            _ = sigint.recv() => {
+                info!("received SIGINT, shutting down cleanly");
+            }
+        }
 
         // Keep the D-Bus connection alive for the daemon's lifetime
         drop(dbus_conn);

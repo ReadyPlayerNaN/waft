@@ -37,11 +37,17 @@ pub async fn daemon_connection_task(
     entity_types: &[&str],
 ) {
     let mut activation_requested = false;
+    let mut failed_attempts = 0u32;
 
     loop {
-        // Request D-Bus activation on first attempt to auto-start the daemon
+        // Request D-Bus activation up front, and re-request periodically
+        // while the daemon stays unreachable: brokers route activation
+        // through a systemd unit whose failed state can refuse earlier
+        // requests, so the request must keep coming or a crashed daemon
+        // would never come back without a session restart.
         if !activation_requested {
             activation_requested = true;
+            failed_attempts = 0;
             if let Err(e) = request_dbus_activation().await {
                 log::warn!("[waft-client] D-Bus activation failed: {e}");
             } else {
@@ -102,12 +108,19 @@ pub async fn daemon_connection_task(
             }
             Err(e) => {
                 log::debug!("[waft-client] connection attempt failed: {e}");
+                failed_attempts += 1;
+                if failed_attempts >= ACTIVATION_RETRY_ATTEMPTS {
+                    activation_requested = false;
+                }
             }
         }
 
         tokio::time::sleep(RECONNECT_INTERVAL).await;
     }
 }
+
+/// Failed connection attempts before the client re-requests D-Bus activation.
+const ACTIVATION_RETRY_ATTEMPTS: u32 = 10;
 
 /// Lock a mutex, recovering from poison with a warning log.
 fn lock_or_recover<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
