@@ -781,6 +781,12 @@ async fn create_view(
     let data = events.clone();
     let completion = complete.clone();
     let done = completed.clone();
+    // Raw objects accumulate across ObjectsAdded batches: detached exception
+    // instances (RECURRENCE-ID) and their master may arrive in separate
+    // signals, and the parser needs the complete set in one pass to drop
+    // overridden master slots. Parsing happens once at Complete.
+    let raw_items = Arc::new(Mutex::new(Vec::new()));
+    let pending_items = raw_items.clone();
     let owner = backend.owner.clone();
     let source_uid = uid.to_string();
     let mut view = View {
@@ -832,22 +838,7 @@ async fn create_view(
             match header.member().map(zbus::names::MemberName::as_str) {
                 Some("ObjectsAdded") if !steady.load(Ordering::SeqCst) => {
                     if let Ok((items,)) = message.body().deserialize::<(Vec<String>,)>() {
-                        let (parsed, malformed) =
-                            ical::parse_ical_events_with_diagnostics(&items, range);
-                        if malformed {
-                            invalid.store(true, Ordering::SeqCst);
-                        }
-                        let mut data = data.lock_or_recover();
-                        for mut event in parsed {
-                            event.source_uid = source_uid.clone();
-                            let id = format!(
-                                "v2::{}::{}::{}",
-                                source_registry::encode_identifier(&source_uid),
-                                source_registry::encode_identifier(&event.uid),
-                                event.start_time
-                            );
-                            data.insert(id, event);
-                        }
+                        pending_items.lock_or_recover().extend(items);
                     } else {
                         revision.fetch_add(1, Ordering::SeqCst);
                     }
@@ -858,6 +849,29 @@ async fn create_view(
                         .deserialize::<(String, String)>()
                         .is_ok_and(|(name, message)| name.is_empty() && message.is_empty());
                     steady.store(success, Ordering::SeqCst);
+                    // Parse the accumulated object set in one pass so
+                    // RECURRENCE-ID overrides match their masters regardless of
+                    // which ObjectsAdded batch each object arrived in.
+                    let items = pending_items.lock_or_recover().clone();
+                    let (parsed, malformed) =
+                        ical::parse_ical_events_with_diagnostics(&items, range);
+                    if malformed {
+                        invalid.store(true, Ordering::SeqCst);
+                    }
+                    {
+                        let mut data = data.lock_or_recover();
+                        data.clear();
+                        for mut event in parsed {
+                            event.source_uid = source_uid.clone();
+                            let id = format!(
+                                "v2::{}::{}::{}",
+                                source_registry::encode_identifier(&source_uid),
+                                source_registry::encode_identifier(&event.uid),
+                                event.start_time
+                            );
+                            data.insert(id, event);
+                        }
+                    }
                     completion.store(if success { 1 } else { 2 }, Ordering::SeqCst);
                     done.notify_one();
                 }

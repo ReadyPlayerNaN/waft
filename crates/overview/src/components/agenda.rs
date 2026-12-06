@@ -92,8 +92,12 @@ fn sort_and_deduplicate(events: &mut Vec<(Urn, entity::calendar::CalendarEvent)>
     events.sort_by(|(ua, a), (ub, b)| {
         (a.start_time, a.end_time, ua.as_str()).cmp(&(b.start_time, b.end_time, ub.as_str()))
     });
+    let before = events.len();
     let mut seen = std::collections::HashSet::new();
     events.retain(|(_, e)| e.uid.is_empty() || seen.insert((e.uid.clone(), e.start_time)));
+    if events.len() != before {
+        log::info!("[agenda] deduplicated {} -> {} occurrences", before, events.len());
+    }
 }
 
 fn use_selected_mode(selected_date: Option<NaiveDate>, today_date: NaiveDate) -> bool {
