@@ -8,7 +8,7 @@
 //! All access is GTK main thread only (`RefCell`, not `RwLock`).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use uuid::Uuid;
 
@@ -49,6 +49,11 @@ pub struct EntityStore {
     cache: RefCell<HashMap<String, CachedEntity>>,
     /// Per-entity-type subscribers: entity_type -> list of callbacks
     subscribers: SubscriberMap,
+    /// Entity types that have at least one local subscriber. Lets the app
+    /// derive its daemon-side subscription set from actual component usage
+    /// instead of a hand-maintained list that rots when a component adds a
+    /// new type.
+    subscribed_types: RefCell<BTreeSet<String>>,
     /// Callbacks invoked when an action error is received from the daemon.
     action_error_callbacks: ActionErrorCallbacks,
     action_error_details_callbacks: ActionErrorDetailsCallbacks,
@@ -64,6 +69,7 @@ impl EntityStore {
         Self {
             cache: RefCell::new(HashMap::new()),
             subscribers: RefCell::new(HashMap::new()),
+            subscribed_types: RefCell::new(BTreeSet::new()),
             action_error_callbacks: RefCell::new(Vec::new()),
             action_error_details_callbacks: RefCell::new(Vec::new()),
             action_success_callbacks: RefCell::new(Vec::new()),
@@ -158,6 +164,18 @@ impl EntityStore {
             .entry(entity_type.to_string())
             .or_default()
             .push(Rc::new(callback));
+        self.subscribed_types
+            .borrow_mut()
+            .insert(entity_type.to_string());
+    }
+
+    /// Entity types with at least one local subscriber, sorted and deduped.
+    ///
+    /// The daemon-side subscription set should be derived from this on every
+    /// (re)connect, so a component that starts subscribing to a new type is
+    /// picked up without touching any hand-maintained list.
+    pub fn subscribed_types(&self) -> Vec<String> {
+        self.subscribed_types.borrow().iter().cloned().collect()
     }
 
     /// Register a callback invoked when an action error is received from the daemon.
@@ -330,6 +348,16 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use waft_protocol::entity;
+
+    #[test]
+    fn subscribed_types_track_registrations_sorted_and_deduped() {
+        let store = EntityStore::new();
+        assert!(store.subscribed_types().is_empty());
+        store.subscribe_type("b", || {});
+        store.subscribe_type("a", || {});
+        store.subscribe_type("b", || {});
+        assert_eq!(store.subscribed_types(), vec!["a".to_string(), "b".to_string()]);
+    }
 
     #[test]
     fn equal_reconnected_value_confirms_recovery_without_deleting_cached_rows() {

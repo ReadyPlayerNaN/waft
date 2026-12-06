@@ -22,45 +22,9 @@ use waft_client::{
 };
 use waft_protocol::{Urn, entity};
 
-/// All entity types the overview subscribes to.
-const ENTITY_TYPES: &[&str] = &[
-    entity::clock::ENTITY_TYPE,
-    entity::display::DARK_MODE_ENTITY_TYPE,
-    entity::display::DISPLAY_ENTITY_TYPE,
-    entity::display::NIGHT_LIGHT_ENTITY_TYPE,
-    entity::display::WALLPAPER_MANAGER_ENTITY_TYPE,
-    entity::session::SLEEP_INHIBITOR_ENTITY_TYPE,
-    entity::power::ENTITY_TYPE,
-    entity::power::POWER_PROFILE_ENTITY_TYPE,
-    entity::keyboard::ENTITY_TYPE,
-    entity::audio::ENTITY_TYPE,
-    entity::bluetooth::BluetoothAdapter::ENTITY_TYPE,
-    entity::bluetooth::BluetoothDevice::ENTITY_TYPE,
-    entity::network::ADAPTER_ENTITY_TYPE,
-    entity::network::AIRPLANE_MODE_ENTITY_TYPE,
-    entity::network::WIFI_NETWORK_ENTITY_TYPE,
-    entity::network::ETHERNET_CONNECTION_ENTITY_TYPE,
-    entity::network::VPN_ENTITY_TYPE,
-    entity::network::TETHERING_CONNECTION_ENTITY_TYPE,
-    entity::weather::ENTITY_TYPE,
-    entity::ai::ENTITY_TYPE,
-    entity::ai::CONFIG_ENTITY_TYPE,
-    entity::session::SESSION_ENTITY_TYPE,
-    entity::notification::NOTIFICATION_ENTITY_TYPE,
-    entity::notification::DND_ENTITY_TYPE,
-    entity::calendar::ENTITY_TYPE,
-    entity::calendar::CALENDAR_SYNC_ENTITY_TYPE,
-    entity::calendar::CALENDAR_SOURCE_STATUS_ENTITY_TYPE,
-    entity::storage::BACKUP_METHOD_ENTITY_TYPE,
-    entity::app::ENTITY_TYPE,
-];
-
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod tests {
-    use super::ENTITY_TYPES;
-    use waft_protocol::entity;
-
     #[test]
     fn calendar_refresh_intent_survives_late_singleton_and_failed_dispatch() {
         use std::{
@@ -93,25 +57,6 @@ mod tests {
             1,
             "one retained intent, not one request per status signal"
         );
-    }
-    #[test]
-    fn entity_types_include_power_profiles() {
-        assert!(ENTITY_TYPES.contains(&entity::power::ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&entity::power::POWER_PROFILE_ENTITY_TYPE));
-    }
-
-    #[test]
-    fn entity_types_include_toggled_entities() {
-        // Every entity type rendered by the feature toggle grid must be
-        // subscribed, or the daemon never routes it to the overview and the
-        // toggle stays hidden.
-        assert!(ENTITY_TYPES.contains(&entity::network::AIRPLANE_MODE_ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&entity::notification::DND_ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&entity::session::SLEEP_INHIBITOR_ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&entity::display::DARK_MODE_ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&entity::display::NIGHT_LIGHT_ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&entity::display::WALLPAPER_MANAGER_ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&entity::storage::BACKUP_METHOD_ENTITY_TYPE));
     }
 }
 
@@ -258,13 +203,16 @@ pub async fn setup() -> Result<adw::Application> {
     let waft_client_handle: Arc<Mutex<Option<WaftClient>>> = Arc::new(Mutex::new(None));
 
     // Spawn the long-running connection management task on tokio.
-    // Handles initial connection, reconnection, subscription, and notification forwarding.
+    // Handles initial connection, reconnection, and notification forwarding.
+    // Daemon-side subscriptions are derived from component registrations at
+    // each ClientEvent::Connected (see the daemon event loop below), so there
+    // is no hand-maintained entity type list to forget to extend.
     {
         let client_handle = waft_client_handle.clone();
         tokio::spawn(daemon_connection_task(
             daemon_event_tx,
             client_handle,
-            ENTITY_TYPES,
+            &[],
         ));
     }
 
@@ -573,6 +521,7 @@ pub async fn setup() -> Result<adw::Application> {
             if let Ok(mut rx_slot) = daemon_event_rx_slot.lock()
                 && let Some(event_rx) = rx_slot.take() {
                     let store_for_events = entity_store.clone();
+                    let waft_client_for_events = waft_client_slot.clone();
                     let toast_manager = toast_manager.clone();
                     let clip_for_events = main_window.clip.clone();
                     let urn_for_connect = calendar_sync_urn.clone();
@@ -617,6 +566,25 @@ pub async fn setup() -> Result<adw::Application> {
                                     log::info!("[app] daemon connected, enabling UI");
                                     action_gate.clear();
                                     clip_for_events.set_sensitive(true);
+                                    // Subscribe daemon-side to every entity type a
+                                    // component registered with the store, then pull
+                                    // the cached snapshot for each. Derived from actual
+                                    // component usage on every (re)connect.
+                                    {
+                                        let guard = match waft_client_for_events.lock() {
+                                            Ok(g) => g,
+                                            Err(e) => {
+                                                warn!("[app] WaftClient mutex poisoned, recovering: {e}");
+                                                e.into_inner()
+                                            }
+                                        };
+                                        if let Some(ref client) = *guard {
+                                            for entity_type in store_for_events.subscribed_types() {
+                                                client.subscribe(&entity_type);
+                                                client.request_status(&entity_type);
+                                            }
+                                        }
+                                    }
                                     dispatch_calendar_refresh(
                                         &urn_for_connect,
                                         &pending_for_connect,
