@@ -139,7 +139,7 @@ impl<'a> PluginRunner<'a> {
             .enable_all()
             .build()
             .context("failed to create tokio runtime")?;
-        rt.block_on(async {
+        let result = rt.block_on(async {
             let (notifier, notifier_rx) = EntityNotifier::new_pair();
             // Keep a clone of the notifier alive for the duration of the
             // runtime. Plugins that don't need background notifications
@@ -152,7 +152,14 @@ impl<'a> PluginRunner<'a> {
             let plugin = build(notifier).await?;
             let runtime = PluginRuntime::from_parts(self.name, plugin, notifier_rx);
             runtime.run().await
-        })
+        });
+        // Detach the runtime instead of dropping it: Runtime::drop waits for
+        // spawn_blocking tasks, and a stubborn one (a watcher parked on a
+        // channel fed by its own watcher, a long-running on_click command)
+        // would keep the whole plugin process alive forever after the daemon
+        // connection is gone. Blocking tasks die with the process instead.
+        rt.shutdown_background();
+        result
     }
 }
 
