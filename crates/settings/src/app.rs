@@ -11,73 +11,8 @@ use gtk::prelude::*;
 use waft_client::{
     ActionGate, ClientEvent, EntityActionCallback, EntityStore, WaftClient, daemon_connection_task,
 };
-use waft_protocol::entity::accounts::{
-    ONLINE_ACCOUNT_ENTITY_TYPE, ONLINE_ACCOUNT_PROVIDER_ENTITY_TYPE,
-    ONLINE_ACCOUNTS_STATUS_ENTITY_TYPE,
-};
-use waft_protocol::entity::ai::CONFIG_ENTITY_TYPE as PROVIDER_CONFIG_ENTITY_TYPE;
-use waft_protocol::entity::appearance::GTK_APPEARANCE_ENTITY_TYPE;
-use waft_protocol::entity::audio;
-use waft_protocol::entity::bluetooth::{BluetoothAdapter, BluetoothDevice};
-use waft_protocol::entity::display::{
-    DARK_MODE_AUTOMATION_CONFIG_ENTITY_TYPE, DARK_MODE_ENTITY_TYPE, DISPLAY_ENTITY_TYPE,
-    DISPLAY_OUTPUT_ENTITY_TYPE, NIGHT_LIGHT_CONFIG_ENTITY_TYPE, NIGHT_LIGHT_ENTITY_TYPE,
-    WALLPAPER_MANAGER_ENTITY_TYPE,
-};
-use waft_protocol::entity::keyboard::{
-    CONFIG_ENTITY_TYPE as KEYBOARD_CONFIG_ENTITY_TYPE, ENTITY_TYPE as KEYBOARD_ENTITY_TYPE,
-};
-use waft_protocol::entity::network::{ADAPTER_ENTITY_TYPE, EthernetConnection, WiFiNetwork};
-use waft_protocol::entity::notification::{DND_ENTITY_TYPE, RECORDING_ENTITY_TYPE};
-use waft_protocol::entity::notification_filter::{
-    ACTIVE_PROFILE_ENTITY_TYPE, NOTIFICATION_GROUP_ENTITY_TYPE, NOTIFICATION_PROFILE_ENTITY_TYPE,
-    SOUND_CONFIG_ENTITY_TYPE,
-};
-use waft_protocol::entity::notification_sound::NOTIFICATION_SOUND_ENTITY_TYPE;
-use waft_protocol::entity::plugin::ENTITY_TYPE as PLUGIN_STATUS_ENTITY_TYPE;
-use waft_protocol::entity::power::{ENTITY_TYPE as BATTERY_ENTITY_TYPE, POWER_PROFILE_ENTITY_TYPE};
-use waft_protocol::entity::session;
-use waft_protocol::entity::weather;
 
 use crate::window::SettingsWindow;
-
-/// Entity types the settings app subscribes to.
-const ENTITY_TYPES: &[&str] = &[
-    audio::ENTITY_TYPE,
-    audio::CARD_ENTITY_TYPE,
-    BluetoothAdapter::ENTITY_TYPE,
-    BluetoothDevice::ENTITY_TYPE,
-    ADAPTER_ENTITY_TYPE,
-    WiFiNetwork::ENTITY_TYPE,
-    EthernetConnection::ENTITY_TYPE,
-    DISPLAY_ENTITY_TYPE,
-    DISPLAY_OUTPUT_ENTITY_TYPE,
-    DARK_MODE_ENTITY_TYPE,
-    DARK_MODE_AUTOMATION_CONFIG_ENTITY_TYPE,
-    NIGHT_LIGHT_ENTITY_TYPE,
-    NIGHT_LIGHT_CONFIG_ENTITY_TYPE,
-    WALLPAPER_MANAGER_ENTITY_TYPE,
-    GTK_APPEARANCE_ENTITY_TYPE,
-    BATTERY_ENTITY_TYPE,
-    POWER_PROFILE_ENTITY_TYPE,
-    KEYBOARD_CONFIG_ENTITY_TYPE,
-    KEYBOARD_ENTITY_TYPE,
-    weather::ENTITY_TYPE,
-    NOTIFICATION_GROUP_ENTITY_TYPE,
-    NOTIFICATION_PROFILE_ENTITY_TYPE,
-    ACTIVE_PROFILE_ENTITY_TYPE,
-    DND_ENTITY_TYPE,
-    SOUND_CONFIG_ENTITY_TYPE,
-    NOTIFICATION_SOUND_ENTITY_TYPE,
-    RECORDING_ENTITY_TYPE,
-    session::USER_SERVICE_ENTITY_TYPE,
-    session::USER_TIMER_ENTITY_TYPE,
-    PLUGIN_STATUS_ENTITY_TYPE,
-    PROVIDER_CONFIG_ENTITY_TYPE,
-    ONLINE_ACCOUNT_ENTITY_TYPE,
-    ONLINE_ACCOUNT_PROVIDER_ENTITY_TYPE,
-    ONLINE_ACCOUNTS_STATUS_ENTITY_TYPE,
-];
 
 pub async fn setup(
     initial_page: Option<String>,
@@ -177,9 +112,12 @@ pub async fn setup(
             .expect("[settings] action writer already started");
 
         // Spawn daemon connection task on the tokio runtime.
+        // Daemon-side subscriptions are derived from page registrations at
+        // each ClientEvent::Connected (see the entity event loop below), so
+        // there is no hand-maintained entity type list to forget to extend.
         let client_for_task = Arc::clone(&client_handle);
         rt_handle.spawn(async move {
-            daemon_connection_task(event_tx, client_for_task, ENTITY_TYPES).await;
+            daemon_connection_task(event_tx, client_for_task, &[]).await;
             log::warn!("[settings] daemon connection task exited");
         });
 
@@ -220,6 +158,7 @@ pub async fn setup(
 
         // Spawn entity event handler (glib context)
         let store = entity_store.clone();
+        let client_for_events = Arc::clone(&client_handle);
         let event_rx_clone = event_rx.clone();
         let action_gate_for_events = action_gate.clone();
         gtk::glib::spawn_future_local(async move {
@@ -228,6 +167,20 @@ pub async fn setup(
                     ClientEvent::Connected => {
                         log::info!("[settings] connected to daemon");
                         action_gate_for_events.clear();
+                        // Subscribe daemon-side to every entity type a page
+                        // registered with the store, then pull the cached
+                        // snapshot for each. Derived from actual page usage on
+                        // every (re)connect.
+                        let guard = client_for_events.lock().unwrap_or_else(|e| {
+                            log::warn!("[settings] client mutex poisoned, recovering: {e}");
+                            e.into_inner()
+                        });
+                        if let Some(ref client) = *guard {
+                            for entity_type in store.subscribed_types() {
+                                client.subscribe(&entity_type);
+                                client.request_status(&entity_type);
+                            }
+                        }
                     }
                     ClientEvent::Disconnected => {
                         log::warn!("[settings] disconnected from daemon");
@@ -266,29 +219,5 @@ fn load_css() {
         log::info!("[settings] CSS loaded successfully");
     } else {
         log::warn!("[settings] Failed to load CSS: no display found");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ENTITY_TYPES, PROVIDER_CONFIG_ENTITY_TYPE};
-    use waft_protocol::entity::accounts::{
-        ONLINE_ACCOUNT_ENTITY_TYPE, ONLINE_ACCOUNT_PROVIDER_ENTITY_TYPE,
-    };
-    use waft_protocol::entity::power::{
-        ENTITY_TYPE as BATTERY_ENTITY_TYPE, POWER_PROFILE_ENTITY_TYPE,
-    };
-
-    #[test]
-    fn entity_types_include_online_accounts_and_providers() {
-        assert!(ENTITY_TYPES.contains(&ONLINE_ACCOUNT_ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&ONLINE_ACCOUNT_PROVIDER_ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&PROVIDER_CONFIG_ENTITY_TYPE));
-    }
-
-    #[test]
-    fn entity_types_include_power_entities() {
-        assert!(ENTITY_TYPES.contains(&BATTERY_ENTITY_TYPE));
-        assert!(ENTITY_TYPES.contains(&POWER_PROFILE_ENTITY_TYPE));
     }
 }
