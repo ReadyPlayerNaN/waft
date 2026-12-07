@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use adw::prelude::*;
 use crate::i18n::t;
 use crate::keyed_widget_list::reorder_children;
 use crate::search_index::SearchIndex;
@@ -15,12 +16,13 @@ use crate::wifi::available_networks_group::{AvailableNetworksGroup, AvailableNet
 use crate::wifi::known_networks_group::KnownNetworksGroup;
 use crate::wifi::password_dialog::show_password_dialog;
 use crate::wifi::share_dialog::show_share_dialog;
-use gtk::prelude::*;
 use waft_client::{EntityActionCallback, EntityStore};
 use waft_protocol::Urn;
 use waft_protocol::entity::network::{
-    ADAPTER_ENTITY_TYPE, AdapterKind, NetworkAdapter, WiFiNetwork,
+    ADAPTER_ENTITY_TYPE, AdapterKind, AirplaneMode, NetworkAdapter, TetheringConnection,
+    TETHERING_CONNECTION_ENTITY_TYPE, WiFiNetwork,
 };
+use waft_protocol::entity::network::AIRPLANE_MODE_ENTITY_TYPE;
 
 /// Smart container for the WiFi settings page.
 pub struct WiFiPage {
@@ -63,6 +65,33 @@ impl WiFiPage {
     ) -> Self {
         let root = crate::page_layout::page_root();
 
+        // -- Airplane mode (top): one toggle over all radios --
+        let airplane_group = adw::PreferencesGroup::builder()
+            .title(t("wifi-airplane"))
+            .build();
+        let airplane_row = adw::SwitchRow::builder()
+            .title(t("wifi-airplane"))
+            .build();
+        airplane_group.add(&airplane_row);
+        root.append(&airplane_group);
+        let airplane_updating = Rc::new(std::cell::Cell::new(false));
+        let airplane_urn: Rc<RefCell<Option<Urn>>> = Rc::new(RefCell::new(None));
+        {
+            let updating = airplane_updating.clone();
+            let urn_slot = airplane_urn.clone();
+            let cb = action_callback.clone();
+            airplane_row.connect_active_notify(move |row| {
+                if updating.get() {
+                    return;
+                }
+                let Some(urn) = urn_slot.borrow().clone() else {
+                    return;
+                };
+                let action = if row.is_active() { "enable" } else { "disable" };
+                cb(urn, action.to_string(), serde_json::Value::Null);
+            });
+        }
+
         let adapters_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(24)
@@ -74,6 +103,15 @@ impl WiFiPage {
 
         let available_group = AvailableNetworksGroup::new();
         root.append(&available_group.root);
+
+        // -- Tethering (bottom): hotspot profiles with activate/deactivate --
+        let tethering_group = adw::PreferencesGroup::builder()
+            .title(t("wifi-tethering"))
+            .build();
+        tethering_group.set_visible(false);
+        root.append(&tethering_group);
+        let tethering_rows: Rc<RefCell<HashMap<String, crate::wired::connection_row::WiredConnectionRow>>> =
+            Rc::new(RefCell::new(HashMap::new()));
 
         // Backfill search entry widgets
         {
@@ -169,7 +207,7 @@ impl WiFiPage {
             pending_share_ssid: pending_share_ssid.clone(),
         }));
 
-        // Subscribe to both adapter and network changes
+        // Subscribe to adapter, network, airplane and tethering changes
         crate::subscription::subscribe_dual_entities::<NetworkAdapter, WiFiNetwork, _>(
             entity_store,
             ADAPTER_ENTITY_TYPE,
@@ -185,6 +223,44 @@ impl WiFiPage {
                     );
                     Self::reconcile_adapters(&state, &adapters, &cb);
                     Self::reconcile_networks(&state, &networks, &adapters, &cb);
+                }
+            },
+        );
+
+        crate::subscription::subscribe_entities::<AirplaneMode, _>(
+            entity_store,
+            AIRPLANE_MODE_ENTITY_TYPE,
+            {
+                let urn_slot = airplane_urn.clone();
+                let updating = airplane_updating.clone();
+                let row = airplane_row.clone();
+                move |airplanes| {
+                    let Some((urn, airplane)) = airplanes.first() else {
+                        return;
+                    };
+                    *urn_slot.borrow_mut() = Some(urn.clone());
+                    updating.set(true);
+                    row.set_active(airplane.enabled);
+                    updating.set(false);
+                    let subtitle = if airplane.any_hardware_killed {
+                        t("wifi-airplane-hardware")
+                    } else {
+                        String::new()
+                    };
+                    row.set_subtitle(&subtitle);
+                }
+            },
+        );
+
+        crate::subscription::subscribe_entities::<TetheringConnection, _>(
+            entity_store,
+            TETHERING_CONNECTION_ENTITY_TYPE,
+            {
+                let group = tethering_group.clone();
+                let rows = tethering_rows.clone();
+                let cb = action_callback.clone();
+                move |tetherings| {
+                    Self::reconcile_tethering(&group, &rows, &tetherings, &cb);
                 }
             },
         );
@@ -331,6 +407,64 @@ impl WiFiPage {
                     &network.ssid,
                     &state.available_group.root,
                 );
+            }
+        }
+    }
+
+    /// Reconcile tethering profile rows with current tethering connections.
+    fn reconcile_tethering(
+        group: &adw::PreferencesGroup,
+        rows: &Rc<RefCell<HashMap<String, crate::wired::connection_row::WiredConnectionRow>>>,
+        tetherings: &[(Urn, TetheringConnection)],
+        action_callback: &EntityActionCallback,
+    ) {
+        let mut rows = rows.borrow_mut();
+
+        group.set_visible(!tetherings.is_empty());
+
+        // Remove rows for profiles no longer present.
+        let seen: std::collections::HashSet<String> = tetherings
+            .iter()
+            .map(|(urn, _)| urn.as_str().to_string())
+            .collect();
+        let to_remove: Vec<String> = rows
+            .keys()
+            .filter(|k| !seen.contains(*k))
+            .cloned()
+            .collect();
+        for key in to_remove {
+            if let Some(row) = rows.remove(&key) {
+                group.remove(&row.widget());
+            }
+        }
+
+        for (urn, tethering) in tetherings {
+            let urn_str = urn.as_str().to_string();
+            if let Some(row) = rows.get_mut(&urn_str) {
+                row.update(&crate::wired::connection_row::ConnectionRowProps {
+                    name: tethering.name.clone(),
+                    active: tethering.active,
+                });
+            } else {
+                let row = crate::wired::connection_row::WiredConnectionRow::build(
+                    &crate::wired::connection_row::ConnectionRowProps {
+                        name: tethering.name.clone(),
+                        active: tethering.active,
+                    },
+                );
+                let row_urn = urn.clone();
+                let cb = action_callback.clone();
+                row.connect_output(move |output| {
+                    let action = match output {
+                        crate::wired::connection_row::ConnectionRowOutput::Activate => "activate",
+                        crate::wired::connection_row::ConnectionRowOutput::Deactivate => {
+                            "deactivate"
+                        }
+                    };
+                    cb(row_urn.clone(), action.to_string(), serde_json::Value::Null);
+                });
+                group.add(&row.widget());
+                rows.insert(urn_str, row);
             }
         }
     }

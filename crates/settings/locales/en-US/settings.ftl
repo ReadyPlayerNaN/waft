@@ -687,3 +687,11 @@ scheduler-day-thu = Thu
 scheduler-day-fri = Fri
 scheduler-day-sat = Sat
 scheduler-day-sun = Sun
+
+# Airplane mode + tethering (WiFi page), VPN page
+wifi-airplane = Airplane Mode
+wifi-airplane-hardware = Blocked by a hardware switch
+wifi-tethering = Tethering
+vpn-none = No VPN connections
+vpn-connecting = Connecting…
+vpn-disconnecting = Disconnecting…

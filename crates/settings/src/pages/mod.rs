@@ -14,6 +14,7 @@ pub mod scheduler;
 pub mod services;
 pub mod sounds;
 pub mod startup;
+pub mod vpn;
 pub mod wallpaper;
 pub mod weather;
 pub mod wifi;

@@ -30,6 +30,7 @@ use crate::pages::scheduler::SchedulerPage;
 use crate::pages::services::ServicesPage;
 use crate::pages::sounds::SoundsPage;
 use crate::pages::startup::StartupPage;
+use crate::pages::vpn::VpnPage;
 use crate::pages::wallpaper::WallpaperPage;
 use crate::pages::weather::WeatherPage;
 use crate::pages::wifi::WiFiPage;
@@ -58,6 +59,7 @@ fn page_title(page_id: &str) -> String {
         "bluetooth" => "settings-bluetooth",
         "wifi" => "settings-wifi",
         "wired" => "settings-wired",
+        "vpn" => "settings-vpn",
         "online-accounts" => "settings-online-accounts",
         "appearance" => "settings-appearance",
         "display" => "settings-display",
@@ -153,6 +155,7 @@ impl SettingsWindow {
             idx.add_page("bluetooth", &t("settings-bluetooth"), "settings-bluetooth");
             idx.add_page("wifi", &t("settings-wifi"), "settings-wifi");
             idx.add_page("wired", &t("settings-wired"), "settings-wired");
+            idx.add_page("vpn", &t("settings-vpn"), "settings-vpn");
             idx.add_page(
                 "online-accounts",
                 &t("settings-online-accounts"),
@@ -249,6 +252,7 @@ impl SettingsWindow {
             entity_page_factory!(f, "audio", AudioPage);
             entity_page_factory!(f, "bluetooth", BluetoothPage);
             entity_page_factory!(f, "wired", WiredPage);
+            entity_page_factory!(f, "vpn", VpnPage);
             entity_page_factory!(f, "weather", WeatherPage);
             entity_page_factory!(f, "wallpaper", WallpaperPage);
             entity_page_factory!(f, "keyboard", KeyboardPage);
@@ -530,7 +534,7 @@ impl SettingsWindow {
         {
             let store = entity_store.clone();
             let sidebar_for_sub = sidebar_ref.clone();
-            let stack_for_wifi = stack;
+            let stack_for_wifi = stack.clone();
 
             entity_store.subscribe_type(ADAPTER_ENTITY_TYPE, move || {
                 let adapters: Vec<(Urn, NetworkAdapter)> =
@@ -550,6 +554,32 @@ impl SettingsWindow {
                     stack_for_wifi.set_visible_child_name("bluetooth");
                 }
             });
+
+            // -- VPN sidebar visibility based on VPN entity presence. Subscribed
+            // at window level: the VPN page factory is lazy, so the page itself
+            // cannot prime the daemon-side subscription before its first visit.
+            {
+                let store = entity_store.clone();
+                let sidebar_for_vpn = sidebar_ref.clone();
+                let stack_for_vpn = stack.clone();
+                entity_store.subscribe_type(
+                    waft_protocol::entity::network::VPN_ENTITY_TYPE,
+                    move || {
+                        let has_vpn = !store
+                            .get_entities_typed::<waft_protocol::entity::network::Vpn>(
+                                waft_protocol::entity::network::VPN_ENTITY_TYPE,
+                            )
+                            .is_empty();
+                        sidebar_for_vpn.set_vpn_visible(has_vpn);
+                        if !has_vpn
+                            && let Some(name) = stack_for_vpn.visible_child_name()
+                            && name == "vpn"
+                        {
+                            stack_for_vpn.set_visible_child_name("bluetooth");
+                        }
+                    },
+                );
+            }
 
             // Initial WiFi/Wired visibility check
             {

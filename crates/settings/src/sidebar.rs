@@ -84,6 +84,12 @@ fn categories() -> Vec<SidebarCategory> {
                     visible: false,
                 },
                 SidebarItem {
+                    page_id: "vpn",
+                    title: t("settings-vpn"),
+                    icon: "network-vpn-symbolic",
+                    visible: false,
+                },
+                SidebarItem {
                     page_id: "online-accounts",
                     title: t("settings-online-accounts"),
                     icon: "contacts-symbolic",
@@ -223,6 +229,7 @@ pub struct Sidebar {
     output_cb: OutputCallback,
     wifi_row: adw::ActionRow,
     wired_row: adw::ActionRow,
+    vpn_row: adw::ActionRow,
     list_boxes: Vec<gtk::ListBox>,
     search_index: Rc<RefCell<SearchIndex>>,
 }
@@ -259,6 +266,7 @@ impl Sidebar {
         let mut list_boxes: Vec<gtk::ListBox> = Vec::new();
         let mut wifi_row_slot: Option<adw::ActionRow> = None;
         let mut wired_row_slot: Option<adw::ActionRow> = None;
+        let mut vpn_row_slot: Option<adw::ActionRow> = None;
 
         for (cat_idx, category) in categories().into_iter().enumerate() {
             // Category header label
@@ -297,6 +305,9 @@ impl Sidebar {
                 }
                 if item.page_id == "wired" {
                     wired_row_slot = Some(row.clone());
+                }
+                if item.page_id == "vpn" {
+                    vpn_row_slot = Some(row.clone());
                 }
 
                 list_box.append(&row);
@@ -452,6 +463,7 @@ impl Sidebar {
 
         let wifi_row = wifi_row_slot.expect("WiFi row must exist in category definitions");
         let wired_row = wired_row_slot.expect("Wired row must exist in category definitions");
+        let vpn_row = vpn_row_slot.expect("VPN row must exist in category definitions");
 
         Self {
             root: container,
@@ -459,6 +471,7 @@ impl Sidebar {
             output_cb,
             wifi_row,
             wired_row,
+            vpn_row,
             list_boxes,
             search_index,
         }
@@ -498,6 +511,23 @@ impl Sidebar {
             && let Some(selected) = connectivity_box.selected_row()
             && let Some(action_row) = selected.downcast_ref::<adw::ActionRow>()
             && action_row.widget_name() == "wired"
+            && let Some(bt_row) = connectivity_box.row_at_index(0)
+        {
+            connectivity_box.select_row(Some(&bt_row));
+        }
+    }
+
+    pub fn set_vpn_visible(&self, visible: bool) {
+        self.vpn_row.set_visible(visible);
+        self.search_index
+            .borrow_mut()
+            .set_page_visible("vpn", visible);
+
+        if !visible
+            && let Some(connectivity_box) = self.list_boxes.first()
+            && let Some(selected) = connectivity_box.selected_row()
+            && let Some(action_row) = selected.downcast_ref::<adw::ActionRow>()
+            && action_row.widget_name() == "vpn"
             && let Some(bt_row) = connectivity_box.row_at_index(0)
         {
             connectivity_box.select_row(Some(&bt_row));

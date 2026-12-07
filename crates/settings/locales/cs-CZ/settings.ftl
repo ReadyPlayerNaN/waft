@@ -682,3 +682,11 @@ scheduler-day-thu = Čt
 scheduler-day-fri = Pá
 scheduler-day-sat = So
 scheduler-day-sun = Ne
+
+# Airplane mode + tethering (WiFi page), VPN page
+wifi-airplane = Režim letadla
+wifi-airplane-hardware = Blokováno hardwarovým přepínačem
+wifi-tethering = Tethering
+vpn-none = Žádná VPN připojení
+vpn-connecting = Připojování…
+vpn-disconnecting = Odpojování…
