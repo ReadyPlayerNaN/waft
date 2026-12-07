@@ -23,6 +23,8 @@ pub type EntityActionCallback = Rc<dyn Fn(Urn, String, serde_json::Value) -> Opt
 /// Type alias for subscriber map to reduce complexity.
 type SubscriberMap = RefCell<HashMap<String, Vec<Rc<dyn Fn()>>>>;
 
+type SubscriptionRequester = RefCell<Option<Rc<dyn Fn(&str)>>>;
+
 /// Type alias for action error callback list to reduce complexity.
 type ActionErrorCallbacks = RefCell<Vec<Rc<dyn Fn(Uuid, String)>>>;
 type ActionErrorDetailsCallbacks =
@@ -54,6 +56,13 @@ pub struct EntityStore {
     /// instead of a hand-maintained list that rots when a component adds a
     /// new type.
     subscribed_types: RefCell<BTreeSet<String>>,
+    /// Optional hook invoked when a component registers the FIRST local
+    /// subscriber for an entity type. Apps install a hook that immediately
+    /// sends the daemon-side Subscribe + Status pull, so lazily constructed
+    /// components (settings pages are created on first navigation) start
+    /// receiving entities without waiting for the next (re)connect. The
+    /// Connected handler still derives the full set on every reconnect.
+    subscription_requester: SubscriptionRequester,
     /// Callbacks invoked when an action error is received from the daemon.
     action_error_callbacks: ActionErrorCallbacks,
     action_error_details_callbacks: ActionErrorDetailsCallbacks,
@@ -70,6 +79,7 @@ impl EntityStore {
             cache: RefCell::new(HashMap::new()),
             subscribers: RefCell::new(HashMap::new()),
             subscribed_types: RefCell::new(BTreeSet::new()),
+            subscription_requester: RefCell::new(None),
             action_error_callbacks: RefCell::new(Vec::new()),
             action_error_details_callbacks: RefCell::new(Vec::new()),
             action_success_callbacks: RefCell::new(Vec::new()),
@@ -150,6 +160,14 @@ impl EntityStore {
             .push(Rc::new(callback));
     }
 
+    /// Install the hook invoked when a component registers the FIRST local
+    /// subscriber for an entity type. The hook should send the daemon-side
+    /// Subscribe and pull the current snapshot (Status) for that type; it is
+    /// called from the GTK main thread wherever `subscribe_type` runs.
+    pub fn set_subscription_requester<F: Fn(&str) + 'static>(&self, requester: F) {
+        *self.subscription_requester.borrow_mut() = Some(Rc::new(requester));
+    }
+
     /// Subscribe to changes for a specific entity type.
     ///
     /// The callback is invoked whenever entities of the given type are added,
@@ -164,9 +182,19 @@ impl EntityStore {
             .entry(entity_type.to_string())
             .or_default()
             .push(Rc::new(callback));
-        self.subscribed_types
+        let first_registration = self
+            .subscribed_types
             .borrow_mut()
             .insert(entity_type.to_string());
+        // Mid-session registrations must reach the daemon right away; the
+        // Connected handler covers only the (re)connect-time derivation and
+        // runs before lazy components exist.
+        if first_registration {
+            let requester = self.subscription_requester.borrow().clone();
+            if let Some(requester) = requester {
+                requester(entity_type);
+            }
+        }
     }
 
     /// Entity types with at least one local subscriber, sorted and deduped.

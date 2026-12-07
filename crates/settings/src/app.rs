@@ -149,6 +149,24 @@ pub async fn setup(
             let gate = action_gate.clone();
             entity_store.on_action_error(move |action_id, _| gate.release(action_id));
         }
+        // Mid-session subscriptions: when a lazily constructed page registers a
+        // new entity type, subscribe daemon-side and pull its snapshot right
+        // away. Without this, types registered after the Connected event
+        // (every page — factories build widgets on first navigation) would
+        // never reach the daemon and the page would stay empty.
+        {
+            let client_for_hooks = Arc::clone(&client_handle);
+            entity_store.set_subscription_requester(move |entity_type| {
+                let guard = client_for_hooks.lock().unwrap_or_else(|e| {
+                    log::warn!("[settings] client mutex poisoned, recovering: {e}");
+                    e.into_inner()
+                });
+                if let Some(ref client) = *guard {
+                    client.subscribe(entity_type);
+                    client.request_status(entity_type);
+                }
+            });
+        }
         let settings_window = SettingsWindow::new(
             app,
             &entity_store,
