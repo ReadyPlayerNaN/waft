@@ -56,6 +56,9 @@ impl WiredToggles {
                 settings_available_ref.set(is_available);
                 let entries = entries_ref.borrow();
                 for entry in entries.iter() {
+                    if let Some(ref separator) = entry.settings_separator {
+                        separator.set_visible(is_available);
+                    }
                     if let Some(ref btn) = entry.settings_button {
                         if let Some(ref label) = entry.settings_button_label {
                             btn.update(&FeatureToggleMenuSettingsButtonProps {
@@ -163,9 +166,13 @@ impl WiredToggles {
                             }
                         });
 
-                        // Create settings button
+                        // Create settings button under a separator; both are
+                        // reordered to the bottom of the menu after updates.
                         let has_settings = settings_tracker_for_adapter.is_available();
                         let label = crate::i18n::t("wired-settings-button");
+                        let settings_separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                        settings_separator.set_visible(has_settings);
+                        menu.append(&settings_separator);
                         let btn = settings_tracker_for_adapter.build_settings_button(
                             &cb,
                             "wired",
@@ -184,7 +191,7 @@ impl WiredToggles {
                             connected,
                             settings_button: Some(btn),
                             settings_button_label: Some(label),
-                            settings_separator: None,
+                            settings_separator: Some(settings_separator),
                         };
 
                         // Initialize IP info rows
@@ -357,12 +364,8 @@ fn update_ethernet_menus(
             });
         }
 
-        // Re-append settings button to keep it last in the menu
-        if let Some(ref btn_container) = entry.settings_button {
-            entry
-                .menu
-                .reorder_child_after(&btn_container.widget(), entry.menu.last_child().as_ref());
-        }
+        // Keep the separator + settings button last in the menu
+        entry.move_settings_to_bottom();
     }
 }
 

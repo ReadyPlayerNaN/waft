@@ -51,6 +51,21 @@ pub(super) struct ToggleEntry {
     settings_separator: Option<gtk::Separator>,
 }
 
+impl ToggleEntry {
+    /// Reorder the separator and the settings button to the end of the menu
+    /// so the button stays the last item under a line after row updates.
+    pub(super) fn move_settings_to_bottom(&self) {
+        if let Some(ref separator) = self.settings_separator {
+            self.menu
+                .reorder_child_after(separator, self.menu.last_child().as_ref());
+        }
+        if let Some(ref button) = self.settings_button {
+            self.menu
+                .reorder_child_after(&button.widget(), self.menu.last_child().as_ref());
+        }
+    }
+}
+
 /// A single network row in the menu.
 pub(super) enum NetworkRow {
     /// WiFi rows using the reusable WiFi network widget.
