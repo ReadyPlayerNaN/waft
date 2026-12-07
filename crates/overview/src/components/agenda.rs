@@ -178,7 +178,7 @@ impl AgendaComponent {
             .icon_name("task-past-due-symbolic")
             .tooltip_text(crate::i18n::t("agenda-hide-past-tooltip"))
             .css_classes(["agenda-show-past-pill"])
-            .active(true) // Start with past events visible
+            .active(false) // Start with past events hidden
             .build();
         let show_tomorrow_btn = gtk::ToggleButton::builder()
             .icon_name("media-seek-forward-symbolic")
@@ -200,7 +200,7 @@ impl AgendaComponent {
         let past_revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
             .transition_duration(200)
-            .reveal_child(true) // Start revealed
+            .reveal_child(false) // Start collapsed (past hidden)
             .build();
         past_revealer.set_child(Some(&past_box));
 
