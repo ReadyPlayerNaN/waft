@@ -160,3 +160,6 @@ action-logout = Log out
 action-suspend = Suspend
 action-reboot = Reboot
 action-shutdown = Shut down
+
+# VPN toggle menu
+vpn-settings-button = Settings

@@ -19,8 +19,10 @@ use waft_ui_gtk::widgets::feature_toggle::{
 };
 
 use super::{NetworkRow, ToggleEntry};
+use crate::components::toggles::settings_app_tracker::SettingsAppTracker;
 use crate::layout::types::WidgetFeatureToggle;
 use crate::ui::feature_toggles::menu::FeatureToggleMenuWidget;
+use crate::ui::feature_toggles::menu_settings::FeatureToggleMenuSettingsButtonProps;
 
 /// Dynamic toggle for VPN connections.
 pub struct VpnToggles {
@@ -127,6 +129,29 @@ impl VpnToggles {
         rebuild_callback: &Rc<dyn Fn()>,
     ) -> Self {
         let entries: Rc<RefCell<Vec<ToggleEntry>>> = Rc::new(RefCell::new(Vec::new()));
+        let settings_available: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+
+        // Track waft-settings app availability for the settings button.
+        let settings_tracker: Rc<SettingsAppTracker> = {
+            let entries_ref = entries.clone();
+            let settings_available_ref = settings_available.clone();
+            Rc::new(SettingsAppTracker::new(store, move |is_available| {
+                settings_available_ref.set(is_available);
+                let entries = entries_ref.borrow();
+                for entry in entries.iter() {
+                    if let Some(ref btn) = entry.settings_button {
+                        if let Some(ref label) = entry.settings_button_label {
+                            btn.update(&FeatureToggleMenuSettingsButtonProps {
+                                label: label.clone(),
+                                visible: is_available,
+                            });
+                        }
+                        let has_children = !entry.network_rows.borrow().is_empty();
+                        entry.toggle.set_expandable(has_children || is_available);
+                    }
+                }
+            }))
+        };
 
         // Subscribe to VPN changes - single consolidated toggle
         {
@@ -192,6 +217,9 @@ impl VpnToggles {
 
                     // Update VPN menu rows
                     update_vpn_menu_rows(entry, &vpns, &cb, &vpn_states);
+                    entry
+                        .toggle
+                        .set_expandable(!vpns.is_empty() || settings_available.get());
                 } else {
                     // Create consolidated VPN toggle
                     let widget_id = "vpn-toggle-consolidated";
@@ -238,6 +266,17 @@ impl VpnToggles {
                         }
                     });
 
+                    // Settings button (opens the VPN page in waft-settings)
+                    let has_settings = settings_tracker.is_available();
+                    let settings_label = crate::i18n::t("vpn-settings-button");
+                    let settings_button = settings_tracker.build_settings_button(
+                        &cb,
+                        "vpn",
+                        settings_label.clone(),
+                        has_settings,
+                    );
+                    menu.append(&settings_button.widget());
+
                     let entry = ToggleEntry {
                         urn_str: "vpn-consolidated".to_string(),
                         toggle,
@@ -246,8 +285,8 @@ impl VpnToggles {
                         info_rows: RefCell::new(Vec::new()),
                         weight: 160,
                         connected: Rc::new(Cell::new(summary.active)),
-                        settings_button: None,
-                        settings_button_label: None,
+                        settings_button: Some(settings_button),
+                        settings_button_label: Some(settings_label),
                     };
 
                     // Populate VPN menu rows

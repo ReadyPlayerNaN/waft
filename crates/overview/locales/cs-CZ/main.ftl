@@ -164,3 +164,6 @@ action-logout = Odhlásit se
 action-suspend = Uspat
 action-reboot = Restartovat
 action-shutdown = Vypnout
+
+# VPN toggle menu
+vpn-settings-button = Nastavení
