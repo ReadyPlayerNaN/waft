@@ -34,10 +34,6 @@ Each regression is tracked in its own doc with facts, hypotheses, diagnostics, a
 
 ---
 
-# Brightness: external changes must update waft
-
-Changing the brightness externally must update the value in waft, currently I am changing brightness via `swayosd-client` and waft does not see the value change
-
 # `waft-settings` display device merging
 
 I have brightness controls for "Built-in Display" and diplay controls for "California Institute of Technology 0x1413". These are the same displays and should manifest as same UI in the waft-settings - the brightness controls should be in the same "device box" as the other settings like resolution
