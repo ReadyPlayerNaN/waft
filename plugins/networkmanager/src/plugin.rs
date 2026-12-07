@@ -1179,8 +1179,20 @@ impl NetworkManagerPlugin {
                     .find(|conn| matches!(&conn.summary, nmrs::models::SettingsSummary::Wifi { ssid: saved_ssid, .. } if saved_ssid == ssid))
                     .ok_or_else(|| anyhow::anyhow!("No saved connection for SSID: {ssid}"))?;
 
+                // Send the FULL merged settings dict: NM `Update` replaces the
+                // whole profile, so the nmrs delta would fail with
+                // `MissingProperty: connection.id` (and any delta that passed
+                // would drop absent sections like the PSK).
                 let patch = build_wifi_settings_patch(params);
-                self.nm.update_saved_connection(&conn.uuid, patch).await?;
+                let existing = self.nm.get_saved_connection_raw(&conn.uuid).await?;
+                crate::settings_update::update_connection_full(
+                    &self.conn,
+                    conn.path.as_str(),
+                    &existing,
+                    patch.raw_overlay.unwrap_or_default(),
+                    patch.autoconnect,
+                )
+                .await?;
                 info!("[nm] Updated settings for WiFi network: {ssid}");
             }
             "share" => {
@@ -1359,11 +1371,11 @@ impl NetworkManagerPlugin {
                     );
             }
         }
-        crate::vpn::update_wg_connection(
+        crate::settings_update::update_connection_full(
             &self.conn,
             &conn_path,
             &existing,
-            &overlay,
+            overlay,
             update.autoconnect,
         )
         .await?;

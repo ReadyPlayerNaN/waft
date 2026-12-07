@@ -11,6 +11,7 @@ pub mod ethernet;
 pub mod ip_config;
 pub mod nmrs_adapter;
 pub mod plugin;
+pub mod settings_update;
 pub mod signal_monitor;
 pub mod state;
 pub mod tethering;

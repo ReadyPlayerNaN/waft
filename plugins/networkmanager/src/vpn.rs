@@ -7,11 +7,9 @@ use anyhow::{Context, Result};
 #[cfg(test)]
 use nmrs::models::DeviceState as NmDeviceState;
 use zbus::Connection;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 
-use crate::dbus_property::{
-    NM_INTERFACE, NM_PATH, NM_SERVICE, NM_SETTINGS_CONNECTION_INTERFACE, NM_VPN_CONNECTION_INTERFACE,
-};
+use crate::dbus_property::{NM_INTERFACE, NM_PATH, NM_SERVICE, NM_VPN_CONNECTION_INTERFACE};
 
 use crate::state::{NmState, VpnConnectionInfo, VpnState};
 
@@ -149,52 +147,6 @@ fn parse_dns_list(s: &str) -> Vec<u32> {
         .filter_map(parse_ipv4_to_u32)
         .collect()
 }
-
-/// Apply an overlay (and an optional autoconnect change) to a connection by
-/// sending the FULL settings dict to NM `Update`.
-///
-/// NM's `Update` replaces the whole profile, so a delta-only dict fails with
-/// `MissingProperty: connection.id`. Secret-flagged properties (e.g. the
-/// peer private key) are absent from `existing` and are preserved by NM
-/// across updates.
-pub async fn update_wg_connection(
-    conn: &Connection,
-    connection_path: &str,
-    existing: &std::collections::HashMap<String, std::collections::HashMap<String, zbus::zvariant::OwnedValue>>,
-    overlay: &std::collections::HashMap<String, std::collections::HashMap<String, zbus::zvariant::OwnedValue>>,
-    autoconnect: Option<bool>,
-) -> Result<()> {
-    let mut full = existing.clone();
-    if let Some(autoconnect) = autoconnect {
-        full.entry("connection".to_string())
-            .or_default()
-            .insert("autoconnect".to_string(), OwnedValue::from(autoconnect));
-    }
-    for (section, entries) in overlay {
-        let target = full.entry(section.clone()).or_default();
-        for (key, value) in entries {
-            target.insert(key.clone(), value.clone());
-        }
-    }
-
-    let proxy = zbus::Proxy::new(
-        conn,
-        NM_SERVICE,
-        connection_path,
-        NM_SETTINGS_CONNECTION_INTERFACE,
-    )
-    .await
-    .context("Failed to create Settings.Connection proxy")?;
-    proxy
-        .call::<_, std::collections::HashMap<String, std::collections::HashMap<String, OwnedValue>>, ()>(
-            "Update",
-            &full,
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("NM connection Update failed: {e}"))?;
-    Ok(())
-}
-
 
 /// Extract WireGuard profile settings from a raw NM `GetSettings` map.
 /// Missing keys stay `None`; peer fields describe the first peer.
