@@ -715,3 +715,6 @@ vpn-allowed-ips-hint = Povolené IP peera, oddělené čárkami
 vpn-keepalive = Keepalive
 vpn-mtu = MTU
 vpn-apply = Použít
+vpn-detail-remove = Odstranit profil
+vpn-detail-remove-confirm-title = Odstranit VPN profil?
+vpn-detail-remove-confirm-body = Konfigurace profilu bude odstraněna ze NetworkManageru. Nelze vrátit zpět.

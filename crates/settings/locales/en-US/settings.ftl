@@ -720,3 +720,6 @@ vpn-allowed-ips-hint = Peer allowed IPs, comma separated
 vpn-keepalive = Keepalive
 vpn-mtu = MTU
 vpn-apply = Apply
+vpn-detail-remove = Delete Profile
+vpn-detail-remove-confirm-title = Delete VPN profile?
+vpn-detail-remove-confirm-body = The profile configuration is removed from NetworkManager. This cannot be undone.

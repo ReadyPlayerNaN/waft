@@ -51,6 +51,7 @@ impl From<&Vpn> for VpnDetailProps {
 #[derive(Debug, Clone)]
 pub enum VpnDetailOutput {
     UpdateSettings { settings: serde_json::Value },
+    Remove,
 }
 
 /// Stateful detail page for a single VPN profile.
@@ -65,6 +66,7 @@ pub struct VpnDetailPage {
     allowed_ips_entry: adw::EntryRow,
     keepalive_row: adw::SpinRow,
     mtu_row: adw::SpinRow,
+    _delete_button: gtk::Button,
     output_cb: OutputCallback,
 }
 
@@ -136,7 +138,25 @@ impl VpnDetailPage {
         wg_group.add(&apply_button);
         root.append(&wg_group);
 
+        // -- Danger zone: delete profile (destructive) --
+        let danger_group = adw::PreferencesGroup::builder().build();
+        let delete_button = gtk::Button::builder()
+            .label(t("vpn-detail-remove"))
+            .css_classes(["destructive-action"])
+            .build();
+        danger_group.add(&delete_button);
+        root.append(&danger_group);
+
         let output_cb: OutputCallback = Rc::new(RefCell::new(None));
+
+        {
+            let cb_ref = output_cb.clone();
+            delete_button.connect_clicked(move |_| {
+                if let Some(ref cb) = *cb_ref.borrow() {
+                    cb(VpnDetailOutput::Remove);
+                }
+            });
+        }
 
         let cb_ref = output_cb.clone();
         let autoconnect_handler = autoconnect_row.connect_active_notify(move |row| {
@@ -182,6 +202,7 @@ impl VpnDetailPage {
             allowed_ips_entry,
             keepalive_row,
             mtu_row,
+            _delete_button: delete_button,
             output_cb,
         };
         page.update(props);

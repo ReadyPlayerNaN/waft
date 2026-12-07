@@ -1,4 +1,4 @@
-//! VPN connection profile row: connect/disconnect action plus delete button.
+//! VPN connection profile row: connect/disconnect action button.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -22,7 +22,6 @@ pub struct VpnRowProps {
 pub enum VpnRowOutput {
     Activate,
     Deactivate,
-    Remove,
 }
 
 type OutputCallback = Rc<RefCell<Option<Box<dyn Fn(VpnRowOutput)>>>>;
@@ -51,9 +50,6 @@ impl VpnRow {
         let active_icon_slot: gtk::Box = builder
             .object("active_icon_slot")
             .expect("vpn-row.ui must contain active_icon_slot");
-        let delete_button: gtk::Button = builder
-            .object("delete_button")
-            .expect("vpn-row.ui must contain delete_button");
         let active_icon = IconWidget::from_name("emblem-default-symbolic", 16);
         active_icon_slot.append(active_icon.widget());
         let connected = Rc::new(Cell::new(false));
@@ -78,14 +74,6 @@ impl VpnRow {
                 };
                 if let Some(callback) = output_cb.borrow().as_ref() {
                     callback(output);
-                }
-            });
-        }
-        {
-            let output_cb = output_cb.clone();
-            delete_button.connect_clicked(move |_| {
-                if let Some(callback) = output_cb.borrow().as_ref() {
-                    callback(VpnRowOutput::Remove);
                 }
             });
         }

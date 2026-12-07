@@ -11,11 +11,5 @@
         <property name="css-classes">flat</property>
       </object>
     </child>
-    <child type="suffix">
-      <object class="GtkButton" id="delete_button">
-        <property name="css-classes">flat</property>
-        <property name="icon-name">user-trash-symbolic</property>
-      </object>
-    </child>
   </object>
 </interface>
