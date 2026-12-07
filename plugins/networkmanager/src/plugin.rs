@@ -1359,6 +1359,18 @@ impl NetworkManagerPlugin {
             if new_name.is_empty() {
                 anyhow::bail!("Profile name must not be empty");
             }
+            // A profile name becomes the entity id, so duplicates would make
+            // two connections collide on one URN in the daemon cache.
+            let name_taken = {
+                let state = self.lock_state();
+                state
+                    .vpn_connections
+                    .iter()
+                    .any(|v| &v.name == new_name && v.uuid != uuid)
+            };
+            if name_taken {
+                anyhow::bail!("Profile name '{new_name}' is already in use");
+            }
             if new_name != vpn_name {
                 overlay
                     .entry("connection".to_string())
