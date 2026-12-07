@@ -416,11 +416,11 @@ impl MainWindowWidget {
             /* Unified feature toggle - default (non-expandable) state.
                One fixed min-height for every variant so the details line
                never stretches individual toggles. Theme border adds ~6px,
-               so 42px CSS renders as a 48px button. */
+               so 46px CSS renders as a 52px button. */
             .feature-toggle .toggle-main {{
                 background: @card_bg_color;
                 border-radius: 28px;
-                min-height: 42px;
+                min-height: 46px;
                 padding: 2px 20px 2px 12px;
             }}
 
@@ -544,7 +544,7 @@ impl MainWindowWidget {
                 background: @card_bg_color;
                 border-radius: 0 28px 28px 0;
                 padding: 2px 16px 2px 8px;
-                min-height: 42px;
+                min-height: 46px;
                 min-width: 32px;
                 border-left: 1px solid alpha(@window_fg_color, 0.1);
             }}
