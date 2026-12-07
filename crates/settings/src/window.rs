@@ -555,19 +555,22 @@ impl SettingsWindow {
                 }
             });
 
-            // -- VPN sidebar visibility based on VPN entity presence. Subscribed
-            // at window level: the VPN page factory is lazy, so the page itself
-            // cannot prime the daemon-side subscription before its first visit.
+            // -- VPN sidebar visibility based on the vpn-manager singleton. The
+            // manager entity is emitted whenever the networkmanager plugin
+            // runs, so the page (and its import action) is available even with
+            // zero saved profiles. Subscribed at window level because page
+            // factories are lazy and the page itself cannot prime the
+            // daemon-side subscription before its first visit.
             {
                 let store = entity_store.clone();
                 let sidebar_for_vpn = sidebar_ref.clone();
                 let stack_for_vpn = stack.clone();
                 entity_store.subscribe_type(
-                    waft_protocol::entity::network::VPN_ENTITY_TYPE,
+                    waft_protocol::entity::network::VPN_MANAGER_ENTITY_TYPE,
                     move || {
                         let has_vpn = !store
-                            .get_entities_typed::<waft_protocol::entity::network::Vpn>(
-                                waft_protocol::entity::network::VPN_ENTITY_TYPE,
+                            .get_entities_typed::<waft_protocol::entity::network::VpnManager>(
+                                waft_protocol::entity::network::VPN_MANAGER_ENTITY_TYPE,
                             )
                             .is_empty();
                         sidebar_for_vpn.set_vpn_visible(has_vpn);

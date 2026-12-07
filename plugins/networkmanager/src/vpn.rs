@@ -28,6 +28,60 @@ pub struct VpnProfileInfo {
     pub conn_type: String,
 }
 
+// ---------------------------------------------------------------------------
+// VPN profile management (import / remove)
+
+/// VPN configuration flavour of an import file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VpnImportType {
+    OpenVpn,
+    WireGuard,
+}
+
+/// Detect the VPN import flavour from a configuration file extension.
+pub fn detect_import_type(path: &str) -> Result<VpnImportType> {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "ovpn" => Ok(VpnImportType::OpenVpn),
+        "conf" => Ok(VpnImportType::WireGuard),
+        other => Err(anyhow::anyhow!(
+            "Unsupported VPN configuration extension: .{other} (expected .ovpn or .conf)"
+        )),
+    }
+}
+
+/// Import a VPN configuration file into NetworkManager via `nmcli`.
+///
+/// nmcli imports the profile without activating it; `.ovpn` maps to OpenVPN,
+/// `.conf` to WireGuard.
+pub async fn import_vpn_config(path: &str) -> Result<()> {
+    let type_name = match detect_import_type(path)? {
+        VpnImportType::OpenVpn => "openvpn",
+        VpnImportType::WireGuard => "wireguard",
+    };
+    let output = tokio::process::Command::new("nmcli")
+        .args(["connection", "import", "type", type_name, "file", path])
+        .output()
+        .await
+        .context("Failed to run nmcli")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anyhow::bail!("nmcli import failed: {}", stderr.trim());
+    }
+    Ok(())
+}
+
+/// Delete a saved VPN profile from NetworkManager.
+pub async fn remove_vpn_profile(nm: &nmrs::NetworkManager, name: &str) -> Result<()> {
+    nm.forget_vpn(name)
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to delete VPN profile '{name}': {e}"))
+}
+
 /// List all saved VPN connection profiles from NetworkManager.
 pub async fn get_vpn_profiles(nm: &nmrs::NetworkManager) -> Result<Vec<VpnProfileInfo>> {
     let saved = nm.list_saved_connections().await?;
@@ -325,6 +379,36 @@ mod tests {
         assert_eq!(VpnState::from_vpn_state(5), VpnState::Connected);
         assert_eq!(VpnState::from_vpn_state(6), VpnState::Disconnected);
         assert_eq!(VpnState::from_vpn_state(7), VpnState::Disconnected);
+    }
+
+    #[test]
+    fn detects_openvpn_import_type() {
+        assert_eq!(
+            detect_import_type("/home/user/vpn/office.ovpn").ok(),
+            Some(VpnImportType::OpenVpn)
+        );
+        assert_eq!(
+            detect_import_type("/home/user/UPPER.OVPN").ok(),
+            Some(VpnImportType::OpenVpn)
+        );
+    }
+
+    #[test]
+    fn detects_wireguard_import_type() {
+        assert_eq!(
+            detect_import_type("/home/user/wg/kiwi.conf").ok(),
+            Some(VpnImportType::WireGuard)
+        );
+        assert_eq!(
+            detect_import_type("tunnel.CONF").ok(),
+            Some(VpnImportType::WireGuard)
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_import_extensions() {
+        assert!(detect_import_type("/tmp/config.txt").is_err());
+        assert!(detect_import_type("/tmp/noextension").is_err());
     }
 }
 

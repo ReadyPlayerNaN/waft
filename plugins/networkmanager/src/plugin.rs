@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use waft_plugin::entity::network::{
     ADAPTER_ENTITY_TYPE, AIRPLANE_MODE_ENTITY_TYPE, AdapterKind, ETHERNET_CONNECTION_ENTITY_TYPE,
     IpMethod, MeteredState, NetworkAdapter, SecurityType, TETHERING_CONNECTION_ENTITY_TYPE,
-    TetheringConnection, VPN_ENTITY_TYPE, VpnState as EntityVpnState, WIFI_NETWORK_ENTITY_TYPE,
-    WiFiNetwork,
+    TetheringConnection, VPN_ENTITY_TYPE, VPN_MANAGER_ENTITY_TYPE, VpnManager,
+    VpnState as EntityVpnState, WIFI_NETWORK_ENTITY_TYPE, WiFiNetwork,
 };
 use waft_plugin::*;
 use zbus::Connection;
@@ -46,7 +46,7 @@ use crate::tethering::{
 };
 use crate::vpn::{
     activate_vpn_by_uuid, deactivate_vpn_by_uuid, get_active_vpn_connections, get_vpn_profiles,
-    refresh_vpn_states,
+    import_vpn_config, refresh_vpn_states, remove_vpn_profile,
 };
 use crate::wifi::{
     activate_connection, add_and_activate_connection, build_wifi_qr_string, connect_wired_dbus,
@@ -806,6 +806,16 @@ impl Plugin for NetworkManagerPlugin {
             entities.push(vpn_to_entity(vpn));
         }
 
+        // VPN manager singleton: hosts import/remove actions and signals that
+        // VPN management is available (even with zero saved profiles).
+        entities.push(Entity::new(
+            Urn::new("networkmanager", VPN_MANAGER_ENTITY_TYPE, "host"),
+            VPN_MANAGER_ENTITY_TYPE,
+            &VpnManager {
+                profile_count: state.vpn_connections.len() as u32,
+            },
+        ));
+
         if let Some(airplane_state) = &state.airplane {
             let urn = Urn::new("networkmanager", AIRPLANE_MODE_ENTITY_TYPE, "host");
             entities.push(Entity::new(urn, AIRPLANE_MODE_ENTITY_TYPE, airplane_state));
@@ -848,6 +858,45 @@ impl Plugin for NetworkManagerPlugin {
             "vpn" => {
                 let vpn_id = urn.id();
                 self.handle_vpn_action(vpn_id, &action).await?;
+            }
+            "vpn-manager" => match action.as_str() {
+                "import" => {
+                    let path = params
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .context("import requires a 'path' parameter")?
+                        .to_string();
+                    info!("[nm] Importing VPN config from {path}");
+                    import_vpn_config(&path).await?;
+                    refresh_vpn_states(
+                        &self.conn,
+                        &self.nm,
+                        &self.state,
+                        &self.vpn_refresh_lock,
+                    )
+                    .await?;
+                    self.notifier.notify();
+                }
+                "remove" => {
+                    let name = params
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .context("remove requires a 'name' parameter")?
+                        .to_string();
+                    info!("[nm] Removing VPN profile {name}");
+                    remove_vpn_profile(&self.nm, &name).await?;
+                    refresh_vpn_states(
+                        &self.conn,
+                        &self.nm,
+                        &self.state,
+                        &self.vpn_refresh_lock,
+                    )
+                    .await?;
+                    self.notifier.notify();
+                }
+                _ => {
+                    debug!("[nm] Unknown vpn-manager action: {action}");
+                }
             }
             "tethering-connection" => {
                 let uuid = urn.id();
@@ -1792,10 +1841,13 @@ pub fn run() -> Result<()> {
             WIFI_NETWORK_ENTITY_TYPE,
             ETHERNET_CONNECTION_ENTITY_TYPE,
             VPN_ENTITY_TYPE,
+            VPN_MANAGER_ENTITY_TYPE,
             TETHERING_CONNECTION_ENTITY_TYPE,
         ],
     )
-    .exclusive(&["connect", "disconnect", "activate", "deactivate", "enable", "disable"])
+    .exclusive(&[
+        "connect", "disconnect", "activate", "deactivate", "enable", "disable", "import", "remove",
+    ])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         let (scan_tx, scan_rx) = tokio::sync::mpsc::channel::<()>(4);

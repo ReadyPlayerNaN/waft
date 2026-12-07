@@ -19,6 +19,7 @@
     <file preprocess="xml-stripblanks">bluetooth-adapter-group.ui</file>
     <file preprocess="xml-stripblanks">wifi-adapter-group.ui</file>
     <file preprocess="xml-stripblanks">connection-row.ui</file>
+    <file preprocess="xml-stripblanks">vpn-row.ui</file>
     <file preprocess="xml-stripblanks">wired-adapter-group.ui</file>
     <file preprocess="xml-stripblanks">section-toggle.ui</file>
     <file preprocess="xml-stripblanks">section-combo.ui</file>

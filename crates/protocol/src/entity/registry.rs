@@ -1112,6 +1112,37 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
             ],
         },
         EntityTypeInfo {
+            entity_type: super::network::VPN_MANAGER_ENTITY_TYPE,
+            domain: "network",
+            description: "VPN profile management singleton (import and remove saved profiles)",
+            urn_pattern: "{plugin}/vpn-manager/host",
+            properties: &[prop(
+                "profile_count",
+                "u32",
+                "Number of saved VPN profiles",
+            )],
+            actions: &[
+                action_p(
+                    "import",
+                    "Import a VPN configuration file (OpenVPN .ovpn or WireGuard .conf)",
+                    &[req_param(
+                        "path",
+                        "string",
+                        "Absolute path of the configuration file to import",
+                    )],
+                ),
+                action_p(
+                    "remove",
+                    "Delete a saved VPN profile",
+                    &[req_param(
+                        "name",
+                        "string",
+                        "Profile name (matches the vpn entity id)",
+                    )],
+                ),
+            ],
+        },
+        EntityTypeInfo {
             entity_type: super::network::WIFI_NETWORK_ENTITY_TYPE,
             domain: "network",
             description: "A WiFi network",
@@ -1654,6 +1685,7 @@ mod tests {
             super::super::network::WIFI_NETWORK_ENTITY_TYPE,
             super::super::network::ETHERNET_CONNECTION_ENTITY_TYPE,
             super::super::network::VPN_ENTITY_TYPE,
+            super::super::network::VPN_MANAGER_ENTITY_TYPE,
             super::super::network::TETHERING_CONNECTION_ENTITY_TYPE,
             super::super::network::AIRPLANE_MODE_ENTITY_TYPE,
             super::super::notification::NOTIFICATION_ENTITY_TYPE,

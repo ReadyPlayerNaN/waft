@@ -695,3 +695,10 @@ wifi-tethering = Tethering
 vpn-none = No VPN connections
 vpn-connecting = Connecting…
 vpn-disconnecting = Disconnecting…
+
+# VPN page
+settings-vpn = VPN
+vpn-import = Import VPN…
+vpn-import-cancel = Cancel
+vpn-config-filter = VPN configuration files
+vpn-remove = Delete profile

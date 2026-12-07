@@ -12,6 +12,9 @@ pub const ETHERNET_CONNECTION_ENTITY_TYPE: &str = "ethernet-connection";
 /// Entity type identifier for VPN connections.
 pub const VPN_ENTITY_TYPE: &str = "vpn";
 
+/// Entity type identifier for the VPN manager singleton (import/remove profiles).
+pub const VPN_MANAGER_ENTITY_TYPE: &str = "vpn-manager";
+
 /// Entity type identifier for tethering connections (nested under tethering adapter).
 pub const TETHERING_CONNECTION_ENTITY_TYPE: &str = "tethering-connection";
 
@@ -175,6 +178,15 @@ pub enum VpnState {
     Connecting,
     Connected,
     Disconnecting,
+}
+
+/// VPN profile management singleton.
+///
+/// URN: `networkmanager/vpn-manager/host`. Hosts the `import` and `remove`
+/// actions; `profile_count` mirrors the number of saved VPN profiles.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VpnManager {
+    pub profile_count: u32,
 }
 
 /// A tethering connection profile (child entity of tethering adapter).

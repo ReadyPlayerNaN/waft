@@ -690,3 +690,10 @@ wifi-tethering = Tethering
 vpn-none = Žádná VPN připojení
 vpn-connecting = Připojování…
 vpn-disconnecting = Odpojování…
+
+# VPN page
+settings-vpn = VPN
+vpn-import = Importovat VPN…
+vpn-import-cancel = Zrušit
+vpn-config-filter = Konfigurační soubory VPN
+vpn-remove = Odstranit profil

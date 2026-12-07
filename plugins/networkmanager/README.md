@@ -10,6 +10,7 @@ Manages WiFi, Ethernet, VPN, and Bluetooth tethering connections via NetworkMana
 | `wifi-network` | `networkmanager/network-adapter/{interface}/wifi-network/{ssid}` | Visible WiFi network with signal strength, security, and connection settings |
 | `ethernet-connection` | `networkmanager/network-adapter/{interface}/ethernet-connection/{uuid}` | Saved Ethernet connection profile |
 | `vpn` | `networkmanager/vpn/{name}` | VPN connection with state (disconnected/connecting/connected/disconnecting) |
+| `vpn-manager` | `networkmanager/vpn-manager/host` | VPN profile management singleton (`profile_count`, import/remove actions) |
 | `tethering-connection` | `networkmanager/network-adapter/tethering/tethering-connection/{uuid}` | Bluetooth tethering profile |
 | `airplane-mode` | `networkmanager/airplane-mode/host` | Aggregate radio state across Wi-Fi, WWAN, Bluetooth, and kernel rfkill |
 
@@ -80,6 +81,13 @@ The optional settings fields (`autoconnect`, `metered`, `dns_servers`, `ip_metho
 |---|---|
 | `connect` | Activate the VPN connection |
 | `disconnect` | Deactivate the VPN connection |
+
+### vpn-manager
+
+| Action | Params | Description |
+|---|---|---|
+| `import` | `path: string` | Import a VPN configuration file via `nmcli connection import`. `.ovpn` maps to OpenVPN, `.conf` to WireGuard. Imports without activating. |
+| `remove` | `name: string` | Delete a saved VPN profile via NM `DeleteConnection`. Profile name matches the `vpn` entity id. |
 
 ### tethering-connection
 

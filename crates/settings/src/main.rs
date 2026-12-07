@@ -28,6 +28,7 @@ mod sidebar;
 mod sounds;
 mod startup;
 mod subscription;
+mod vpn;
 mod wallpaper;
 mod weather;
 mod wifi;
