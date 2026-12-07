@@ -154,12 +154,36 @@ impl EthernetConnection {
 }
 
 /// A VPN connection.
+///
+/// WireGuard-only profile settings are optional fields; they are omitted for
+/// other VPN technologies and populated from the NM profile for wireguard.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Vpn {
     pub name: String,
     pub state: VpnState,
     #[serde(default)]
     pub vpn_type: VpnType,
+    /// Autoconnect this profile when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autoconnect: Option<bool>,
+    /// Tunnel address in CIDR form, e.g. "10.99.99.2/32" (first address).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_address: Option<String>,
+    /// DNS servers, whitespace separated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_dns: Option<String>,
+    /// Interface MTU (0 = automatic).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_mtu: Option<u32>,
+    /// First peer endpoint, "host:port".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_endpoint: Option<String>,
+    /// First peer allowed IPs, comma separated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_allowed_ips: Option<String>,
+    /// First peer persistent keepalive interval in seconds (0 = off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_keepalive: Option<u32>,
 }
 
 /// VPN technology type.
@@ -358,6 +382,13 @@ mod tests {
             name: "Work VPN".to_string(),
             state: VpnState::Connected,
             vpn_type: VpnType::Vpn,
+            autoconnect: None,
+            wg_address: None,
+            wg_dns: None,
+            wg_mtu: None,
+            wg_endpoint: None,
+            wg_allowed_ips: None,
+            wg_keepalive: None,
         };
         let json = serde_json::to_value(&vpn).expect("expected value");
         let decoded: Vpn = serde_json::from_value(json).expect("expected value");
@@ -370,6 +401,13 @@ mod tests {
             name: "WG Tunnel".to_string(),
             state: VpnState::Disconnected,
             vpn_type: VpnType::Wireguard,
+            autoconnect: Some(true),
+            wg_address: Some("10.99.99.2/32".to_string()),
+            wg_dns: Some("10.99.99.1".to_string()),
+            wg_mtu: Some(1420),
+            wg_endpoint: Some("192.0.2.1:51820".to_string()),
+            wg_allowed_ips: Some("10.99.99.0/24".to_string()),
+            wg_keepalive: Some(25),
         };
         let json = serde_json::to_value(&vpn).expect("expected value");
         let decoded: Vpn = serde_json::from_value(json).expect("expected value");

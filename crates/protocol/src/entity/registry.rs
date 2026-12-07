@@ -1105,10 +1105,66 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                     "enum(vpn, wireguard)",
                     "Connection technology type",
                 ),
+                prop("autoconnect", "bool", "Autoconnect when available (optional)"),
+                prop(
+                    "wg_address",
+                    "string",
+                    "WireGuard tunnel address in CIDR form, e.g. 10.0.0.2/32 (optional)",
+                ),
+                prop(
+                    "wg_dns",
+                    "string",
+                    "WireGuard DNS servers, whitespace separated (optional)",
+                ),
+                prop("wg_mtu", "u32", "WireGuard interface MTU, 0 = auto (optional)"),
+                prop(
+                    "wg_endpoint",
+                    "string",
+                    "WireGuard peer endpoint, host:port (optional)"
+                ),
+                prop(
+                    "wg_allowed_ips",
+                    "string",
+                    "WireGuard peer allowed IPs, comma separated (optional)",
+                ),
+                prop(
+                    "wg_keepalive",
+                    "u32",
+                    "WireGuard persistent keepalive seconds, 0 = off (optional)",
+                ),
             ],
             actions: &[
                 action("connect", "Connect to the VPN"),
                 action("disconnect", "Disconnect from the VPN"),
+                action_p(
+                    "update-settings",
+                    "Update WireGuard profile settings (wireguard profiles only)",
+                    &[
+                        param("autoconnect", "bool", "Autoconnect when available"),
+                        param(
+                            "address",
+                            "string",
+                            "Tunnel address in CIDR form, e.g. 10.0.0.2/32",
+                        ),
+                        param(
+                            "dns",
+                            "string",
+                            "DNS servers, whitespace separated; empty string clears",
+                        ),
+                        param("mtu", "u32", "Interface MTU, 0 = auto"),
+                        param("endpoint", "string", "Peer endpoint, host:port"),
+                        param(
+                            "allowed_ips",
+                            "string",
+                            "Peer allowed IPs, comma separated",
+                        ),
+                        param(
+                            "keepalive",
+                            "u32",
+                            "Persistent keepalive seconds, 0 = off",
+                        ),
+                    ],
+                ),
             ],
         },
         EntityTypeInfo {

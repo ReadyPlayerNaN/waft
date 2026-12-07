@@ -81,6 +81,7 @@ The optional settings fields (`autoconnect`, `metered`, `dns_servers`, `ip_metho
 |---|---|
 | `connect` | Activate the VPN connection |
 | `disconnect` | Deactivate the VPN connection |
+| `update-settings` | `{ "autoconnect": bool, "address": "10.0.0.2/32", "dns": "1.1.1.1", "mtu": u32, "endpoint": "host:port", "allowed_ips": "10.0.0.0/24", "keepalive": u32 }` — Update WireGuard profile settings (wireguard profiles only). All fields optional; peer fields modify the first peer while preserving its keys. Triggers a full VPN refresh. |
 
 ### vpn-manager
 

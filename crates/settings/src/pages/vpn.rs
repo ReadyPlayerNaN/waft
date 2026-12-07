@@ -1,10 +1,11 @@
-//! VPN page: lists VPN connections with connect/disconnect/remove actions and
-//! profile import.
+//! VPN page: lists VPN connections with connect/disconnect/remove actions,
+//! profile import, and a per-profile settings detail sub-page.
 //!
 //! Smart container over the `vpn` and `vpn-manager` entity types. The manager
 //! singleton hosts the `import`/`remove` actions; its presence (subscribed at
 //! window level for sidebar visibility) toggles the import button. Rows use
-//! the VPN-specific row widget (connect/disconnect + delete); the daemon-side
+//! the VPN-specific row widget (connect/disconnect + delete) and push a
+//! detail sub-page onto the NavigationView on activation. The daemon-side
 //! subscription set is derived from this page's store registration.
 
 use std::cell::RefCell;
@@ -18,18 +19,29 @@ use waft_protocol::entity::network::{
 };
 use waft_protocol::Urn;
 
+use crate::display::settings_sub_page::SettingsSubPage;
 use crate::i18n::t;
 use crate::search_index::SearchIndex;
 use crate::subscription::subscribe_entities;
+use crate::vpn::vpn_detail::{VpnDetailOutput, VpnDetailPage, VpnDetailProps};
 use crate::vpn::vpn_row::{VpnRow, VpnRowOutput, VpnRowProps};
 
 pub struct VpnPage {
     pub root: gtk::Box,
 }
 
+/// One VPN profile: list row plus its detail sub-page.
+struct VpnEntry {
+    row: VpnRow,
+    detail_page: VpnDetailPage,
+    sub_page: Rc<SettingsSubPage>,
+    nav_fn: Rc<dyn Fn()>,
+}
+
 struct VpnPageState {
     group: adw::PreferencesGroup,
-    rows: HashMap<String, VpnRow>,
+    navigation_view: adw::NavigationView,
+    entries: HashMap<String, VpnEntry>,
 }
 
 impl VpnPage {
@@ -37,6 +49,7 @@ impl VpnPage {
         entity_store: &Rc<EntityStore>,
         action_callback: &EntityActionCallback,
         search_index: &Rc<RefCell<SearchIndex>>,
+        navigation_view: &adw::NavigationView,
     ) -> Self {
         let root = crate::page_layout::page_root();
 
@@ -56,7 +69,8 @@ impl VpnPage {
 
         let state = Rc::new(RefCell::new(VpnPageState {
             group,
-            rows: HashMap::new(),
+            navigation_view: navigation_view.clone(),
+            entries: HashMap::new(),
         }));
 
         subscribe_entities::<Vpn, _>(entity_store, VPN_ENTITY_TYPE, {
@@ -108,20 +122,21 @@ impl VpnPage {
             (a.name.as_str(), ua.as_str()).cmp(&(b.name.as_str(), ub.as_str()))
         });
 
-        // Remove rows for VPNs no longer present.
+        // Remove rows and sub-pages for VPNs no longer present.
         let seen: std::collections::HashSet<String> = ordered
             .iter()
             .map(|(urn, _)| urn.as_str().to_string())
             .collect();
         let to_remove: Vec<String> = st
-            .rows
+            .entries
             .keys()
             .filter(|k| !seen.contains(*k))
             .cloned()
             .collect();
         for key in to_remove {
-            if let Some(row) = st.rows.remove(&key) {
-                st.group.remove(&row.widget());
+            if let Some(entry) = st.entries.remove(&key) {
+                st.navigation_view.remove(&entry.sub_page.root);
+                st.group.remove(&entry.row.widget());
             }
         }
 
@@ -134,15 +149,38 @@ impl VpnPage {
         for (urn, vpn) in ordered {
             let urn_str = urn.as_str().to_string();
             let connected = vpn.state == VpnState::Connected;
-            if let Some(row) = st.rows.get(&urn_str) {
-                row.update(&VpnRowProps {
+            let detail_props = VpnDetailProps::from(vpn);
+
+            if let Some(entry) = st.entries.get_mut(&urn_str) {
+                entry.row.update(&VpnRowProps {
                     name: vpn.name.clone(),
                     connected,
+                    on_navigate: Some(entry.nav_fn.clone()),
                 });
+                entry.detail_page.update(&detail_props);
             } else {
+                // Detail sub-page: pushed when the row is activated.
+                let detail_page = VpnDetailPage::new(&detail_props);
+                {
+                    let cb = action_callback.clone();
+                    let row_urn = urn.clone();
+                    detail_page.connect_output(move |output| match output {
+                        VpnDetailOutput::UpdateSettings { settings } => {
+                            cb(row_urn.clone(), "update-settings".to_string(), settings);
+                        }
+                    });
+                }
+                let sub_page = Rc::new(SettingsSubPage::new(&vpn.name, &detail_page.root));
+                let navigation_view = st.navigation_view.clone();
+                let sub_page_for_nav = sub_page.clone();
+                let nav_fn: Rc<dyn Fn()> = Rc::new(move || {
+                    navigation_view.push(&sub_page_for_nav.root);
+                });
+
                 let row = VpnRow::build(&VpnRowProps {
                     name: vpn.name.clone(),
                     connected,
+                    on_navigate: Some(nav_fn.clone()),
                 });
                 let row_urn = urn.clone();
                 let vpn_name = vpn.name.clone();
@@ -167,20 +205,28 @@ impl VpnPage {
                     }
                 });
                 st.group.add(&row.widget());
-                st.rows.insert(urn_str.clone(), row);
+                st.entries.insert(
+                    urn_str.clone(),
+                    VpnEntry {
+                        row,
+                        detail_page,
+                        sub_page,
+                        nav_fn,
+                    },
+                );
             }
 
-            let row = st
-                .rows
+            let entry = st
+                .entries
                 .get(&urn_str)
-                .expect("vpn row exists after insert/update");
+                .expect("vpn entry exists after insert/update");
             let subtitle = match vpn.state {
                 VpnState::Connected => t("wired-connected"),
                 VpnState::Connecting => t("vpn-connecting"),
                 VpnState::Disconnecting => t("vpn-disconnecting"),
                 VpnState::Disconnected => String::new(),
             };
-            row.set_subtitle(&subtitle);
+            entry.row.set_subtitle(&subtitle);
         }
     }
 }

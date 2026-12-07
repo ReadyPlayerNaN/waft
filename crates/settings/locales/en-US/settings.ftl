@@ -702,3 +702,20 @@ vpn-import = Import VPN…
 vpn-import-cancel = Cancel
 vpn-config-filter = VPN configuration files
 vpn-remove = Delete profile
+
+# VPN detail sub-page
+vpn-autoconnect = Autoconnect
+vpn-detail-general = General
+vpn-detail-wireguard = WireGuard Settings
+vpn-detail-wireguard-hint = Applies to the first peer of the tunnel
+vpn-address = Address
+vpn-address-hint = Tunnel address in CIDR form, e.g. 10.0.0.2/32
+vpn-dns = DNS
+vpn-dns-hint = DNS servers, whitespace separated
+vpn-endpoint = Endpoint
+vpn-endpoint-hint = Peer endpoint, host:port
+vpn-allowed-ips = Allowed IPs
+vpn-allowed-ips-hint = Peer allowed IPs, comma separated
+vpn-keepalive = Keepalive
+vpn-mtu = MTU
+vpn-apply = Apply

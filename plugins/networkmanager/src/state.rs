@@ -119,6 +119,29 @@ pub struct VpnConnectionInfo {
     pub state: VpnState,
     /// Active connection D-Bus path when connected/connecting.
     pub active_path: Option<String>,
+    /// WireGuard profile settings, read from NM at refresh time. `None` for
+    /// non-WireGuard VPN types (and when the profile read fails).
+    pub wg_details: Option<WgProfileDetails>,
+}
+
+/// WireGuard profile settings surfaced on the `vpn` entity and editable via
+/// the `update-settings` action. All fields mirror the NM connection profile;
+/// peer settings describe the FIRST peer (single-peer tunnels).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WgProfileDetails {
+    pub autoconnect: Option<bool>,
+    /// Tunnel address in CIDR form, e.g. "10.99.99.2/32".
+    pub address: Option<String>,
+    /// DNS servers, whitespace separated.
+    pub dns: Option<String>,
+    /// Interface MTU (0 = automatic).
+    pub mtu: Option<u32>,
+    /// First peer endpoint, "host:port".
+    pub endpoint: Option<String>,
+    /// First peer allowed IPs, comma separated.
+    pub allowed_ips: Option<String>,
+    /// First peer persistent keepalive seconds (0 = off).
+    pub keepalive: Option<u32>,
 }
 
 /// A saved Bluetooth tethering connection profile.

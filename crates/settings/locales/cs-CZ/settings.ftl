@@ -697,3 +697,20 @@ vpn-import = Importovat VPN…
 vpn-import-cancel = Zrušit
 vpn-config-filter = Konfigurační soubory VPN
 vpn-remove = Odstranit profil
+
+# VPN detail sub-page
+vpn-autoconnect = Automatické připojování
+vpn-detail-general = Obecné
+vpn-detail-wireguard = Nastavení WireGuard
+vpn-detail-wireguard-hint = Platí pro první peer tunelu
+vpn-address = Adresa
+vpn-address-hint = Adresa tunelu ve tvaru CIDR, např. 10.0.0.2/32
+vpn-dns = DNS
+vpn-dns-hint = DNS servery, oddělené mezerami
+vpn-endpoint = Endpoint
+vpn-endpoint-hint = Endpoint peera, host:port
+vpn-allowed-ips = Povolené IP
+vpn-allowed-ips-hint = Povolené IP peera, oddělené čárkami
+vpn-keepalive = Keepalive
+vpn-mtu = MTU
+vpn-apply = Použít

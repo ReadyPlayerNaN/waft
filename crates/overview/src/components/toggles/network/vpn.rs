@@ -387,6 +387,13 @@ mod tests {
                 name: name.to_string(),
                 state,
                 vpn_type: entity::network::VpnType::Wireguard,
+                autoconnect: None,
+                wg_address: None,
+                wg_dns: None,
+                wg_mtu: None,
+                wg_endpoint: None,
+                wg_allowed_ips: None,
+                wg_keepalive: None,
             },
         )
     }

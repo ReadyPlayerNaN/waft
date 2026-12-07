@@ -7,9 +7,11 @@ use anyhow::{Context, Result};
 #[cfg(test)]
 use nmrs::models::DeviceState as NmDeviceState;
 use zbus::Connection;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 
-use crate::dbus_property::{NM_INTERFACE, NM_PATH, NM_SERVICE, NM_VPN_CONNECTION_INTERFACE};
+use crate::dbus_property::{
+    NM_INTERFACE, NM_PATH, NM_SERVICE, NM_SETTINGS_CONNECTION_INTERFACE, NM_VPN_CONNECTION_INTERFACE,
+};
 
 use crate::state::{NmState, VpnConnectionInfo, VpnState};
 
@@ -80,6 +82,339 @@ pub async fn remove_vpn_profile(nm: &nmrs::NetworkManager, name: &str) -> Result
     nm.forget_vpn(name)
         .await
         .map_err(|e| anyhow::anyhow!("Failed to delete VPN profile '{name}': {e}"))
+}
+
+// ---------------------------------------------------------------------------
+// WireGuard profile settings (read + update)
+
+/// Read WireGuard profile settings from NM for a saved connection.
+/// Returns `None` when the profile read fails (logged by the caller) or the
+/// profile is not WireGuard.
+pub async fn get_wg_details(
+    nm: &nmrs::NetworkManager,
+    uuid: &str,
+) -> Option<crate::state::WgProfileDetails> {
+    let raw = nm.get_saved_connection_raw(uuid).await.ok()?;
+    Some(extract_wg_details(&raw))
+}
+
+fn owned_str(v: &zbus::zvariant::OwnedValue) -> Option<String> {
+    String::try_from(v.clone()).ok()
+}
+
+fn owned_u32(v: &zbus::zvariant::OwnedValue) -> Option<u32> {
+    u32::try_from(v.clone()).ok()
+}
+
+fn owned_bool(v: &zbus::zvariant::OwnedValue) -> Option<bool> {
+    bool::try_from(v.clone()).ok()
+}
+
+/// Format an NM IPv4 u32 as dotted quad.
+///
+/// NM's D-Bus `ipv4` u32 fields surface through zbus in the byte order the
+/// wire carries them; on this stack the dotted quad is the little-endian
+/// interpretation (verified against `busctl GetSettings` for a profile with
+/// DNS 192.168.3.1). This matches nmrs' own IPv4 handling elsewhere.
+fn ipv4_u32_to_string(ip: u32) -> String {
+    let [a, b, c, d] = ip.to_le_bytes();
+    format!("{a}.{b}.{c}.{d}")
+}
+
+/// Parse a dotted quad into an NM IPv4 u32 (little-endian byte order).
+fn parse_ipv4_to_u32(s: &str) -> Option<u32> {
+    let parts: Vec<u8> = s.split('.').filter_map(|p| p.parse().ok()).collect();
+    if parts.len() == 4 {
+        Some(u32::from_le_bytes([parts[0], parts[1], parts[2], parts[3]]))
+    } else {
+        None
+    }
+}
+
+/// Parse a CIDR address like "10.99.99.2/32" into (NM IPv4 u32, prefix).
+fn parse_cidr_address(s: &str) -> Option<(u32, u32)> {
+    let (ip, prefix) = s.split_once('/')?;
+    let prefix: u32 = prefix.parse().ok()?;
+    if prefix > 32 {
+        return None;
+    }
+    Some((parse_ipv4_to_u32(ip)?, prefix))
+}
+
+/// Parse a whitespace/comma separated DNS list into NM IPv4 u32s.
+fn parse_dns_list(s: &str) -> Vec<u32> {
+    s.split([',', ' '])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .filter_map(parse_ipv4_to_u32)
+        .collect()
+}
+
+/// Apply an overlay (and an optional autoconnect change) to a connection by
+/// sending the FULL settings dict to NM `Update`.
+///
+/// NM's `Update` replaces the whole profile, so a delta-only dict fails with
+/// `MissingProperty: connection.id`. Secret-flagged properties (e.g. the
+/// peer private key) are absent from `existing` and are preserved by NM
+/// across updates.
+pub async fn update_wg_connection(
+    conn: &Connection,
+    connection_path: &str,
+    existing: &std::collections::HashMap<String, std::collections::HashMap<String, zbus::zvariant::OwnedValue>>,
+    overlay: &std::collections::HashMap<String, std::collections::HashMap<String, zbus::zvariant::OwnedValue>>,
+    autoconnect: Option<bool>,
+) -> Result<()> {
+    let mut full = existing.clone();
+    if let Some(autoconnect) = autoconnect {
+        full.entry("connection".to_string())
+            .or_default()
+            .insert("autoconnect".to_string(), OwnedValue::from(autoconnect));
+    }
+    for (section, entries) in overlay {
+        let target = full.entry(section.clone()).or_default();
+        for (key, value) in entries {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+
+    let proxy = zbus::Proxy::new(
+        conn,
+        NM_SERVICE,
+        connection_path,
+        NM_SETTINGS_CONNECTION_INTERFACE,
+    )
+    .await
+    .context("Failed to create Settings.Connection proxy")?;
+    proxy
+        .call::<_, std::collections::HashMap<String, std::collections::HashMap<String, OwnedValue>>, ()>(
+            "Update",
+            &full,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("NM connection Update failed: {e}"))?;
+    Ok(())
+}
+
+
+/// Extract WireGuard profile settings from a raw NM `GetSettings` map.
+/// Missing keys stay `None`; peer fields describe the first peer.
+pub fn extract_wg_details(
+    raw: &std::collections::HashMap<String, std::collections::HashMap<String, zbus::zvariant::OwnedValue>>,
+) -> crate::state::WgProfileDetails {
+    use crate::state::WgProfileDetails;
+
+    // NM's default for a missing `autoconnect` key is enabled.
+    let mut details = WgProfileDetails {
+        autoconnect: raw
+            .get("connection")
+            .and_then(|connection| connection.get("autoconnect"))
+            .and_then(owned_bool)
+            .or(Some(true)),
+        ..Default::default()
+    };
+
+    if let Some(ipv4) = raw.get("ipv4") {
+        if let Some(addresses) = ipv4.get("addresses")
+            && let Ok(rows) = Vec::<Vec<u32>>::try_from(addresses.clone())
+            && let Some(first) = rows.first()
+            && first.len() >= 2
+        {
+            details.address = Some(format!(
+                "{}/{}",
+                ipv4_u32_to_string(first[0]),
+                first[1]
+            ));
+        }
+        if let Some(dns) = ipv4.get("dns")
+            && let Ok(servers) = Vec::<u32>::try_from(dns.clone())
+            && !servers.is_empty()
+        {
+            details.dns = Some(
+                servers
+                    .iter()
+                    .map(|ip| ipv4_u32_to_string(*ip))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+    }
+
+    if let Some(wireguard) = raw.get("wireguard")
+        && let Some(peers_val) = wireguard.get("peers")
+        && let Ok(peers) = Vec::<std::collections::HashMap<String, zbus::zvariant::OwnedValue>>::try_from(peers_val.clone())
+        && let Some(peer) = peers.first()
+    {
+        details.endpoint = peer.get("endpoint").and_then(owned_str);
+        if let Some(allowed) = peer.get("allowed-ips")
+            && let Ok(ips) = Vec::<String>::try_from(allowed.clone())
+        {
+            details.allowed_ips = Some(ips.join(", "));
+        }
+        details.keepalive = peer.get("persistent-keepalive").and_then(owned_u32);
+    }
+    // WireGuard MTU lives in the wireguard setting, not ipv4.mtu.
+    if let Some(wireguard) = raw.get("wireguard") {
+        details.mtu = wireguard.get("mtu").and_then(owned_u32);
+    }
+
+    details
+}
+
+/// Parsed `update-settings` action parameters for a WireGuard profile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WgSettingsUpdate {
+    pub autoconnect: Option<bool>,
+    pub address: Option<String>,
+    pub dns: Option<String>,
+    pub mtu: Option<u32>,
+    pub endpoint: Option<String>,
+    pub allowed_ips: Option<String>,
+    pub keepalive: Option<u32>,
+}
+
+/// Parse `update-settings` action parameters. Absent keys stay `None` (no
+/// change); present keys are applied.
+pub fn parse_wg_settings_update(params: &serde_json::Value) -> WgSettingsUpdate {
+    WgSettingsUpdate {
+        autoconnect: params.get("autoconnect").and_then(serde_json::Value::as_bool),
+        address: params
+            .get("address")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        dns: params
+            .get("dns")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        mtu: params
+            .get("mtu")
+            .and_then(serde_json::Value::as_u64)
+            .map(|v| v.min(u32::MAX as u64) as u32),
+        endpoint: params
+            .get("endpoint")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        allowed_ips: params
+            .get("allowed_ips")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        keepalive: params
+            .get("keepalive")
+            .and_then(serde_json::Value::as_u64)
+            .map(|v| v.min(u32::MAX as u64) as u32),
+    }
+}
+
+/// Build the NM settings overlay for a `update-settings` request.
+///
+/// Peer settings modify the FIRST existing peer in place (preserving its
+/// public key and preshared key); when the profile has no peers yet a fresh
+/// peer dict is created from the requested fields alone.
+pub fn build_wg_settings_overlay(
+    existing: &std::collections::HashMap<String, std::collections::HashMap<String, zbus::zvariant::OwnedValue>>,
+    update: &WgSettingsUpdate,
+) -> Result<
+    std::collections::HashMap<String, std::collections::HashMap<String, zbus::zvariant::OwnedValue>>,
+> {
+    use anyhow::bail;
+    use zbus::zvariant::{OwnedValue, Value};
+
+    let mut overlay: std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, OwnedValue>,
+    > = std::collections::HashMap::new();
+
+    if let Some(address) = &update.address {
+        let Some((ip, prefix)) = parse_cidr_address(address) else {
+            bail!("Invalid tunnel address '{address}' (expected CIDR form, e.g. 10.0.0.2/32)");
+        };
+        let rows = vec![vec![ip, prefix, 0u32]];
+        overlay
+            .entry("ipv4".to_string())
+            .or_default()
+            .insert(
+                "addresses".to_string(),
+                Value::from(rows)
+                    .try_into()
+                    .expect("Vec<Vec<u32>> is a valid zvariant Value"),
+            );
+    }
+
+    if let Some(dns) = &update.dns {
+        let servers = parse_dns_list(dns);
+        overlay
+            .entry("ipv4".to_string())
+            .or_default()
+            .insert(
+                "dns".to_string(),
+                Value::from(servers)
+                    .try_into()
+                    .expect("Vec<u32> is a valid zvariant Value"),
+            );
+    }
+
+    if let Some(mtu) = update.mtu {
+        overlay
+            .entry("wireguard".to_string())
+            .or_default()
+            .insert("mtu".to_string(), OwnedValue::from(mtu));
+    }
+
+    let peer_update_requested = update.endpoint.is_some()
+        || update.allowed_ips.is_some()
+        || update.keepalive.is_some();
+    if peer_update_requested {
+        // Preserve the existing first peer (public key, preshared key, ...).
+        let mut peer: std::collections::HashMap<String, OwnedValue> = existing
+            .get("wireguard")
+            .and_then(|wg| wg.get("peers"))
+            .and_then(|peers_val| {
+                Vec::<std::collections::HashMap<String, OwnedValue>>::try_from(peers_val.clone())
+                    .ok()
+            })
+            .and_then(|peers| peers.first().cloned())
+            .unwrap_or_default();
+
+        if let Some(endpoint) = &update.endpoint {
+            peer.insert(
+                "endpoint".to_string(),
+                Value::from(endpoint.as_str())
+                    .try_into()
+                    .expect("String is a valid zvariant Value"),
+            );
+        }
+        if let Some(allowed) = &update.allowed_ips {
+            let ips: Vec<String> = allowed
+                .split([',', ' '])
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect();
+            peer.insert(
+                "allowed-ips".to_string(),
+                Value::from(ips)
+                    .try_into()
+                    .expect("Vec<String> is a valid zvariant Value"),
+            );
+        }
+        if let Some(keepalive) = update.keepalive {
+            peer.insert(
+                "persistent-keepalive".to_string(),
+                OwnedValue::from(keepalive),
+            );
+        }
+        let peers = vec![peer];
+        overlay
+            .entry("wireguard".to_string())
+            .or_default()
+            .insert(
+                "peers".to_string(),
+                Value::from(peers)
+                    .try_into()
+                    .expect("Vec<HashMap> is a valid zvariant Value"),
+            );
+    }
+
+    Ok(overlay)
 }
 
 /// List all saved VPN connection profiles from NetworkManager.
@@ -297,9 +632,20 @@ pub async fn refresh_vpn_states(
         let profiles = get_vpn_profiles(nm).await?;
         let active_vpns = get_active_vpn_connections(conn).await?;
 
-        let new_connections = profiles
-            .into_iter()
-            .map(|profile| VpnConnectionInfo {
+        let mut new_connections = Vec::new();
+        for profile in profiles {
+            let wg_details = if profile.conn_type == "wireguard" {
+                match get_wg_details(nm, &profile.uuid).await {
+                    Some(details) => Some(details),
+                    None => {
+                        log::warn!("[nm] Failed to read WireGuard details for {}", profile.name);
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            new_connections.push(VpnConnectionInfo {
                 state: active_vpns
                     .get(&profile.uuid)
                     .cloned()
@@ -309,8 +655,9 @@ pub async fn refresh_vpn_states(
                 name: profile.name,
                 conn_type: profile.conn_type,
                 active_path: None,
-            })
-            .collect();
+                wg_details,
+            });
+        }
 
         let mut st = match state.lock() {
             Ok(g) => g,
@@ -409,6 +756,201 @@ mod tests {
     fn rejects_unknown_import_extensions() {
         assert!(detect_import_type("/tmp/config.txt").is_err());
         assert!(detect_import_type("/tmp/noextension").is_err());
+    }
+
+    // -- WireGuard profile settings --
+
+    use std::collections::HashMap;
+
+    use zbus::zvariant::{OwnedValue, Value};
+
+    fn raw_with(
+        sections: &[(&str, &[(&str, &str)])],
+        peers: Option<Vec<HashMap<String, OwnedValue>>>,
+    ) -> HashMap<String, HashMap<String, OwnedValue>> {
+        let mut raw: HashMap<String, HashMap<String, OwnedValue>> = HashMap::new();
+        for (section, entries) in sections {
+            let sec = raw.entry((*section).to_string()).or_default();
+            for (key, val) in *entries {
+                sec.insert(
+                    (*key).to_string(),
+                    Value::from(*val)
+                        .try_into()
+                        .expect("str is a valid OwnedValue"),
+                );
+            }
+        }
+        if let Some(peers) = peers {
+            raw.entry("wireguard".to_string())
+                .or_default()
+                .insert(
+                    "peers".to_string(),
+                    Value::from(peers)
+                        .try_into()
+                        .expect("peers are a valid OwnedValue"),
+                );
+        }
+        raw
+    }
+
+    fn wg_peer(endpoint: &str, allowed: Vec<&str>, keepalive: u32) -> HashMap<String, OwnedValue> {
+        let mut peer: HashMap<String, OwnedValue> = HashMap::new();
+        peer.insert(
+            "public-key".to_string(),
+            Value::from("PUBKEY").try_into().expect("test fixture is valid"),
+        );
+        peer.insert(
+            "endpoint".to_string(),
+            Value::from(endpoint).try_into().expect("test fixture is valid"),
+        );
+        peer.insert(
+            "allowed-ips".to_string(),
+            Value::from(allowed).try_into().expect("test fixture is valid"),
+        );
+        peer.insert(
+            "persistent-keepalive".to_string(),
+            Value::from(keepalive).try_into().expect("test fixture is valid"),
+        );
+        peer
+    }
+
+    #[test]
+    fn parses_ipv4_helpers() {
+        assert_eq!(parse_ipv4_to_u32("10.99.99.2"), Some(0x0263630a));
+        assert_eq!(parse_ipv4_to_u32("not-an-ip"), None);
+        assert_eq!(parse_cidr_address("10.99.99.2/32"), Some((0x0263630a, 32)));
+        assert_eq!(parse_cidr_address("10.99.99.2"), None);
+        assert_eq!(parse_cidr_address("10.99.99.2/99"), None);
+        assert_eq!(
+            parse_dns_list("1.1.1.1 8.8.8.8,9.9.9.9"),
+            vec![0x01010101, 0x08080808, 0x09090909]
+        );
+        assert_eq!(ipv4_u32_to_string(0x0263630a), "10.99.99.2");
+    }
+
+    #[test]
+    fn extract_wg_details_reads_all_sections() {
+        let mut raw = raw_with(&[], Some(vec![wg_peer("192.0.2.1:51820", vec!["10.99.99.0/24"], 25)]));
+        // NM delivers typed values, not strings: inject them properly.
+        raw.entry("connection".to_string())
+            .or_default()
+            .insert(
+                "autoconnect".to_string(),
+                Value::from(true).try_into().expect("test fixture is valid"),
+            );
+        raw.entry("wireguard".to_string())
+            .or_default()
+            .insert(
+                "mtu".to_string(),
+                Value::from(1420u32).try_into().expect("test fixture is valid"),
+            );
+        let ipv4 = raw.entry("ipv4".to_string()).or_default();
+        ipv4.insert(
+            "addresses".to_string(),
+            Value::from(vec![vec![0x0263630au32, 32u32, 0u32]])
+                .try_into()
+                .expect("test fixture is valid"),
+        );
+        ipv4.insert(
+            "dns".to_string(),
+            Value::from(vec![0x01010101u32, 0x08080808u32])
+                .try_into()
+                .expect("test fixture is valid"),
+        );
+
+        let details = extract_wg_details(&raw);
+        assert_eq!(details.autoconnect, Some(true));
+        assert_eq!(details.address.as_deref(), Some("10.99.99.2/32"));
+        assert_eq!(details.dns.as_deref(), Some("1.1.1.1 8.8.8.8"));
+        assert_eq!(details.mtu, Some(1420));
+        assert_eq!(details.endpoint.as_deref(), Some("192.0.2.1:51820"));
+        assert_eq!(details.allowed_ips.as_deref(), Some("10.99.99.0/24"));
+        assert_eq!(details.keepalive, Some(25));
+    }
+
+    #[test]
+    fn extract_wg_details_tolerates_missing_sections() {
+        // Missing sections stay None; autoconnect follows the NM default (on).
+        let details = extract_wg_details(&HashMap::new());
+        assert_eq!(details.autoconnect, Some(true));
+        assert_eq!(details.address, None);
+        assert_eq!(details.endpoint, None);
+    }
+
+    #[test]
+    fn parse_wg_settings_update_reads_known_keys() {
+        let update = parse_wg_settings_update(&serde_json::json!({
+            "autoconnect": true,
+            "address": "10.0.0.2/24",
+            "dns": "1.1.1.1",
+            "mtu": 1420,
+            "endpoint": "vpn.example.com:51820",
+            "allowed_ips": "10.0.0.0/24",
+            "keepalive": 25
+        }));
+        assert_eq!(update.autoconnect, Some(true));
+        assert_eq!(update.address.as_deref(), Some("10.0.0.2/24"));
+        assert_eq!(update.dns.as_deref(), Some("1.1.1.1"));
+        assert_eq!(update.mtu, Some(1420));
+        assert_eq!(update.endpoint.as_deref(), Some("vpn.example.com:51820"));
+        assert_eq!(update.allowed_ips.as_deref(), Some("10.0.0.0/24"));
+        assert_eq!(update.keepalive, Some(25));
+
+        let empty = parse_wg_settings_update(&serde_json::json!({}));
+        assert_eq!(empty, WgSettingsUpdate::default());
+    }
+
+    #[test]
+    fn build_wg_settings_overlay_sets_ipv4_and_peer() {
+        let existing = raw_with(
+            &[],
+            Some(vec![wg_peer("192.0.2.1:51820", vec!["10.99.99.0/24"], 0)]),
+        );
+        let update = WgSettingsUpdate {
+            address: Some("10.99.99.2/32".to_string()),
+            dns: Some("1.1.1.1".to_string()),
+            mtu: Some(1380),
+            endpoint: Some("vpn.example.com:51820".to_string()),
+            allowed_ips: Some("10.0.0.0/24, 192.168.1.0/24".to_string()),
+            keepalive: Some(25),
+            ..Default::default()
+        };
+        let overlay = build_wg_settings_overlay(&existing, &update).expect("valid update");
+
+        let ipv4 = &overlay["ipv4"];
+        let addresses = Vec::<Vec<u32>>::try_from(ipv4["addresses"].clone()).expect("test fixture is valid");
+        assert_eq!(addresses, vec![vec![0x0263630a, 32, 0]]);
+        let dns = Vec::<u32>::try_from(ipv4["dns"].clone()).expect("test fixture is valid");
+        assert_eq!(dns, vec![0x01010101]);
+
+        let peers = Vec::<HashMap<String, OwnedValue>>::try_from(
+            overlay["wireguard"]["peers"].clone(),
+        )
+        .expect("test fixture is valid");
+        assert_eq!(peers.len(), 1);
+        assert_eq!(
+            String::try_from(peers[0]["endpoint"].clone()).expect("test fixture is valid"),
+            "vpn.example.com:51820"
+        );
+        // Existing peer keys beyond the update survive.
+        assert_eq!(String::try_from(peers[0]["public-key"].clone()).expect("test fixture is valid"), "PUBKEY");
+        let ips = Vec::<String>::try_from(peers[0]["allowed-ips"].clone()).expect("test fixture is valid");
+        assert_eq!(ips, vec!["10.0.0.0/24", "192.168.1.0/24"]);
+        let wireguard_section = &overlay["wireguard"];
+        assert_eq!(
+            u32::try_from(wireguard_section["mtu"].clone()).expect("test fixture is valid"),
+            1380
+        );
+        assert_eq!(u32::try_from(peers[0]["persistent-keepalive"].clone()).expect("test fixture is valid"), 25);
+    }
+
+    #[test]
+    fn build_wg_settings_overlay_rejects_bad_address() {
+        let update = WgSettingsUpdate {
+            address: Some("not-an-ip".to_string()),
+            ..Default::default()
+        };
+        assert!(build_wg_settings_overlay(&HashMap::new(), &update).is_err());
     }
 }
 

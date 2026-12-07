@@ -252,7 +252,6 @@ impl SettingsWindow {
             entity_page_factory!(f, "audio", AudioPage);
             entity_page_factory!(f, "bluetooth", BluetoothPage);
             entity_page_factory!(f, "wired", WiredPage);
-            entity_page_factory!(f, "vpn", VpnPage);
             entity_page_factory!(f, "weather", WeatherPage);
             entity_page_factory!(f, "wallpaper", WallpaperPage);
             entity_page_factory!(f, "keyboard", KeyboardPage);
@@ -318,6 +317,16 @@ impl SettingsWindow {
                 f.insert(
                     "wifi".into(),
                     Box::new(move || clamped(&WiFiPage::new(&es, &ac, &si, &nv).root)),
+                );
+            }
+            {
+                let es = entity_store.clone();
+                let ac = action_callback.clone();
+                let si = search_index.clone();
+                let nv = navigation_view.clone();
+                f.insert(
+                    "vpn".into(),
+                    Box::new(move || clamped(&VpnPage::new(&es, &ac, &si, &nv).root)),
                 );
             }
 

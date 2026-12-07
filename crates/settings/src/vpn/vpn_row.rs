@@ -9,10 +9,13 @@ use waft_ui_gtk::icons::IconWidget;
 use crate::i18n::t;
 
 /// Props for creating or updating a VPN row.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct VpnRowProps {
     pub name: String,
     pub connected: bool,
+    /// Navigate callback (opens the profile detail sub-page). `None` makes
+    /// the row non-activatable.
+    pub on_navigate: Option<Rc<dyn Fn()>>,
 }
 
 /// Output events from a VPN row.
@@ -23,6 +26,7 @@ pub enum VpnRowOutput {
 }
 
 type OutputCallback = Rc<RefCell<Option<Box<dyn Fn(VpnRowOutput)>>>>;
+type NavigateCallback = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 
 /// A VPN connection row with XML-defined structure (action + delete buttons).
 pub struct VpnRow {
@@ -31,6 +35,7 @@ pub struct VpnRow {
     active_icon_slot: gtk::Box,
     _active_icon: IconWidget,
     connected: Rc<Cell<bool>>,
+    navigate_cb: NavigateCallback,
     output_cb: OutputCallback,
 }
 
@@ -52,7 +57,16 @@ impl VpnRow {
         let active_icon = IconWidget::from_name("emblem-default-symbolic", 16);
         active_icon_slot.append(active_icon.widget());
         let connected = Rc::new(Cell::new(false));
+        let navigate_cb: NavigateCallback = Rc::new(RefCell::new(None));
         let output_cb: OutputCallback = Rc::new(RefCell::new(None));
+        {
+            let navigate_cb = navigate_cb.clone();
+            root.connect_activated(move |_| {
+                if let Some(callback) = navigate_cb.borrow().as_ref() {
+                    callback();
+                }
+            });
+        }
         {
             let output_cb = output_cb.clone();
             let connected = connected.clone();
@@ -81,6 +95,7 @@ impl VpnRow {
             active_icon_slot,
             _active_icon: active_icon,
             connected,
+            navigate_cb,
             output_cb,
         };
         row.update(props);
@@ -97,6 +112,8 @@ impl VpnRow {
         self.action_button.set_label(&label);
         self.active_icon_slot.set_visible(props.connected);
         self.connected.set(props.connected);
+        *self.navigate_cb.borrow_mut() = props.on_navigate.clone();
+        self.root.set_activatable(props.on_navigate.is_some());
     }
 
     /// Update only the state subtitle without touching title/buttons.

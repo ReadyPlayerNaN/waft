@@ -244,11 +244,25 @@ impl NetworkManagerPlugin {
 
                     state.vpn_connections.push(crate::state::VpnConnectionInfo {
                         path: profile.path,
-                        uuid: profile.uuid,
-                        name: profile.name,
-                        conn_type: profile.conn_type,
+                        uuid: profile.uuid.clone(),
+                        name: profile.name.clone(),
+                        conn_type: profile.conn_type.clone(),
                         state: vpn_state,
                         active_path: None,
+                        wg_details: if profile.conn_type == "wireguard" {
+                            match crate::vpn::get_wg_details(&nm, &profile.uuid).await {
+                                Some(details) => Some(details),
+                                None => {
+                                    warn!(
+                                        "[nm] Failed to read WireGuard details for {}",
+                                        profile.name
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        },
                     });
                 }
             }
@@ -731,10 +745,18 @@ fn vpn_to_entity(vpn: &crate::state::VpnConnectionInfo) -> Entity {
         "wireguard" => waft_plugin::entity::network::VpnType::Wireguard,
         _ => waft_plugin::entity::network::VpnType::Vpn,
     };
+    let wg = vpn.wg_details.as_ref();
     let entity = waft_plugin::entity::network::Vpn {
         name: vpn.name.clone(),
         state: to_entity_vpn_state(&vpn.state),
         vpn_type,
+        autoconnect: wg.and_then(|wg| wg.autoconnect),
+        wg_address: wg.and_then(|wg| wg.address.clone()),
+        wg_dns: wg.and_then(|wg| wg.dns.clone()),
+        wg_mtu: wg.and_then(|wg| wg.mtu),
+        wg_endpoint: wg.and_then(|wg| wg.endpoint.clone()),
+        wg_allowed_ips: wg.and_then(|wg| wg.allowed_ips.clone()),
+        wg_keepalive: wg.and_then(|wg| wg.keepalive),
     };
 
     Entity::new(
@@ -857,7 +879,11 @@ impl Plugin for NetworkManagerPlugin {
             }
             "vpn" => {
                 let vpn_id = urn.id();
-                self.handle_vpn_action(vpn_id, &action).await?;
+                if action == "update-settings" {
+                    self.handle_vpn_update_settings(vpn_id, &params).await?;
+                } else {
+                    self.handle_vpn_action(vpn_id, &action).await?;
+                }
             }
             "vpn-manager" => match action.as_str() {
                 "import" => {
@@ -1274,6 +1300,51 @@ impl NetworkManagerPlugin {
                 debug!("[nm] Unknown ethernet-connection action: {action}");
             }
         }
+        Ok(())
+    }
+
+    /// Update WireGuard profile settings via the `update-settings` action.
+    /// Reads the current NM profile, applies the requested fields on top,
+    /// and refreshes the vpn entities so clients see the new values.
+    async fn handle_vpn_update_settings(
+        &self,
+        vpn_name: &str,
+        params: &serde_json::Value,
+    ) -> anyhow::Result<()> {
+        let (uuid, conn_type, conn_path) = {
+            let state = self.lock_state();
+            state
+                .vpn_connections
+                .iter()
+                .find(|v| v.name == vpn_name)
+                .map(|v| (v.uuid.clone(), v.conn_type.clone(), v.path.clone()))
+                .ok_or_else(|| anyhow::anyhow!("VPN not found: {vpn_name}"))?
+        };
+        if conn_type != "wireguard" {
+            anyhow::bail!("update-settings is only supported for WireGuard profiles");
+        }
+
+        let update = crate::vpn::parse_wg_settings_update(params);
+        let existing = self.nm.get_saved_connection_raw(&uuid).await?;
+        let overlay = crate::vpn::build_wg_settings_overlay(&existing, &update)?;
+        crate::vpn::update_wg_connection(
+            &self.conn,
+            &conn_path,
+            &existing,
+            &overlay,
+            update.autoconnect,
+        )
+        .await?;
+        info!("[nm] Updated settings for WireGuard profile: {vpn_name}");
+
+        refresh_vpn_states(
+            &self.conn,
+            &self.nm,
+            &self.state,
+            &self.vpn_refresh_lock,
+        )
+        .await?;
+        self.notifier.notify();
         Ok(())
     }
 
