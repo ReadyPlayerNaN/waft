@@ -134,6 +134,7 @@ impl TetheringToggles {
                         });
 
                         let entry = ToggleEntry {
+                            settings_separator: None,
                             urn_str,
                             toggle,
                             menu,

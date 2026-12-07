@@ -1138,8 +1138,9 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                 action("disconnect", "Disconnect from the VPN"),
                 action_p(
                     "update-settings",
-                    "Update WireGuard profile settings (wireguard profiles only)",
+                    "Update VPN profile settings (wireguard-only fields ignored for other types)",
                     &[
+                        param("name", "string", "New profile name (rename)"),
                         param("autoconnect", "bool", "Autoconnect when available"),
                         param(
                             "address",

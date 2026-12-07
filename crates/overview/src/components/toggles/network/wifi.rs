@@ -195,6 +195,7 @@ impl WifiToggles {
                             connected,
                             settings_button: Some(btn),
                             settings_button_label: Some(label),
+                            settings_separator: None,
                         };
 
                         entries_mut.push(entry);

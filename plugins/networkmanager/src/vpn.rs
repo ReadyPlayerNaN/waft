@@ -272,6 +272,18 @@ pub struct WgSettingsUpdate {
     pub keepalive: Option<u32>,
 }
 
+/// Whether the update carries WireGuard-only fields (address, DNS, MTU,
+/// endpoint, allowed IPs, keepalive). `autoconnect` and the profile name
+/// apply to every VPN technology.
+pub fn wg_update_touches_wireguard(update: &WgSettingsUpdate) -> bool {
+    update.address.is_some()
+        || update.dns.is_some()
+        || update.mtu.is_some()
+        || update.endpoint.is_some()
+        || update.allowed_ips.is_some()
+        || update.keepalive.is_some()
+}
+
 /// Parse `update-settings` action parameters. Absent keys stay `None` (no
 /// change); present keys are applied.
 pub fn parse_wg_settings_update(params: &serde_json::Value) -> WgSettingsUpdate {

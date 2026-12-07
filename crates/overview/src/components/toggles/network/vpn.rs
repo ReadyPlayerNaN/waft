@@ -7,6 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use gtk::prelude::*;
 use waft_client::{EntityActionCallback, EntityStore};
 use waft_protocol::Urn;
 use waft_protocol::entity;
@@ -139,6 +140,9 @@ impl VpnToggles {
                 settings_available_ref.set(is_available);
                 let entries = entries_ref.borrow();
                 for entry in entries.iter() {
+                    if let Some(ref separator) = entry.settings_separator {
+                        separator.set_visible(is_available);
+                    }
                     if let Some(ref btn) = entry.settings_button {
                         if let Some(ref label) = entry.settings_button_label {
                             btn.update(&FeatureToggleMenuSettingsButtonProps {
@@ -266,9 +270,13 @@ impl VpnToggles {
                         }
                     });
 
-                    // Settings button (opens the VPN page in waft-settings)
+                    // Settings button (opens the VPN page in waft-settings),
+                    // kept as the last menu item under a separator.
                     let has_settings = settings_tracker.is_available();
                     let settings_label = crate::i18n::t("vpn-settings-button");
+                    let settings_separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                    settings_separator.set_visible(has_settings);
+                    menu.append(&settings_separator);
                     let settings_button = settings_tracker.build_settings_button(
                         &cb,
                         "vpn",
@@ -287,6 +295,7 @@ impl VpnToggles {
                         connected: Rc::new(Cell::new(summary.active)),
                         settings_button: Some(settings_button),
                         settings_button_label: Some(settings_label),
+                        settings_separator: Some(settings_separator),
                     };
 
                     // Populate VPN menu rows
@@ -397,7 +406,16 @@ fn update_vpn_menu_rows(
                 );
             });
 
-            entry.menu.append(&conn_row.widget());
+            // Insert after the last network row so the separator and the
+            // settings button stay at the bottom of the menu.
+            let sibling = network_rows.last().map(|r| match r {
+                NetworkRow::Connection { row, .. } => row.widget(),
+                NetworkRow::WifiNetwork { row, .. } => row.widget(),
+                NetworkRow::Plain { root, .. } => root.clone().upcast(),
+            });
+            entry
+                .menu
+                .insert_child_after(&conn_row.widget(), sibling.as_ref());
 
             network_rows.push(NetworkRow::Connection {
                 urn_str: vpn_urn_str,

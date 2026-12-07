@@ -699,6 +699,7 @@ vpn-config-filter = Konfigurační soubory VPN
 vpn-remove = Odstranit profil
 
 # VPN detail sub-page
+vpn-name = Název
 vpn-autoconnect = Automatické připojování
 vpn-detail-general = Obecné
 vpn-detail-wireguard = Nastavení WireGuard

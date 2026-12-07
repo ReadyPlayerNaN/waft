@@ -1320,13 +1320,45 @@ impl NetworkManagerPlugin {
                 .map(|v| (v.uuid.clone(), v.conn_type.clone(), v.path.clone()))
                 .ok_or_else(|| anyhow::anyhow!("VPN not found: {vpn_name}"))?
         };
-        if conn_type != "wireguard" {
-            anyhow::bail!("update-settings is only supported for WireGuard profiles");
-        }
 
         let update = crate::vpn::parse_wg_settings_update(params);
+        let name = params
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        let has_wg_fields = crate::vpn::wg_update_touches_wireguard(&update);
+        if has_wg_fields && conn_type != "wireguard" {
+            anyhow::bail!("WireGuard fields are only valid on wireguard profiles");
+        }
+        if update.autoconnect.is_none()
+            && name.is_none()
+            && !has_wg_fields
+        {
+            anyhow::bail!("update-settings requires at least one field");
+        }
+
         let existing = self.nm.get_saved_connection_raw(&uuid).await?;
-        let overlay = crate::vpn::build_wg_settings_overlay(&existing, &update)?;
+        let mut overlay = if conn_type == "wireguard" {
+            crate::vpn::build_wg_settings_overlay(&existing, &update)?
+        } else {
+            Default::default()
+        };
+        if let Some(new_name) = &name {
+            if new_name.is_empty() {
+                anyhow::bail!("Profile name must not be empty");
+            }
+            if new_name != vpn_name {
+                overlay
+                    .entry("connection".to_string())
+                    .or_default()
+                    .insert(
+                        "id".to_string(),
+                        zbus::zvariant::OwnedValue::from(zbus::zvariant::Str::from(
+                            new_name.as_str(),
+                        )),
+                    );
+            }
+        }
         crate::vpn::update_wg_connection(
             &self.conn,
             &conn_path,
@@ -1335,7 +1367,7 @@ impl NetworkManagerPlugin {
             update.autoconnect,
         )
         .await?;
-        info!("[nm] Updated settings for WireGuard profile: {vpn_name}");
+        info!("[nm] Updated settings for VPN profile: {vpn_name}");
 
         refresh_vpn_states(
             &self.conn,

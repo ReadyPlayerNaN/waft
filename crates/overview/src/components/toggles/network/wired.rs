@@ -184,6 +184,7 @@ impl WiredToggles {
                             connected,
                             settings_button: Some(btn),
                             settings_button_label: Some(label),
+                            settings_separator: None,
                         };
 
                         // Initialize IP info rows

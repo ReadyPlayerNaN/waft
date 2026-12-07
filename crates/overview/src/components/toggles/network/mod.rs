@@ -46,6 +46,9 @@ pub(super) struct ToggleEntry {
     settings_button: Option<FeatureToggleMenuSettingsButton>,
     /// Label for the settings button (needed for update() calls).
     settings_button_label: Option<String>,
+    /// Separator above the settings button (VPN only, keeps it as the last
+    /// item under a line).
+    settings_separator: Option<gtk::Separator>,
 }
 
 /// A single network row in the menu.

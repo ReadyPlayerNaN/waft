@@ -704,6 +704,7 @@ vpn-config-filter = VPN configuration files
 vpn-remove = Delete profile
 
 # VPN detail sub-page
+vpn-name = Name
 vpn-autoconnect = Autoconnect
 vpn-detail-general = General
 vpn-detail-wireguard = WireGuard Settings
