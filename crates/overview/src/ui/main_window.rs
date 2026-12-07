@@ -413,11 +413,14 @@ impl MainWindowWidget {
               margin: 8px 0 4px;
             }}
 
-            /* Unified feature toggle - default (non-expandable) state */
+            /* Unified feature toggle - default (non-expandable) state.
+               One fixed min-height for every variant so the details line
+               never stretches individual toggles. Theme border adds ~6px,
+               so 42px CSS renders as a 48px button. */
             .feature-toggle .toggle-main {{
                 background: @card_bg_color;
                 border-radius: 28px;
-                min-height: 48px;
+                min-height: 42px;
                 padding: 2px 20px 2px 12px;
             }}
 
@@ -434,15 +437,9 @@ impl MainWindowWidget {
             }}
 
             .feature-toggle .toggle-main .details {{
-              font-size: 14px;
+              font-size: 13px;
               margin: 0;
               padding: 0;
-            }}
-
-            .feature-toggle.has-details .toggle-main {{
-                min-height: 56px;
-                padding-top: 4px;
-                padding-bottom: 4px;
             }}
 
             .feature-toggle.active .toggle-main {{
@@ -547,7 +544,7 @@ impl MainWindowWidget {
                 background: @card_bg_color;
                 border-radius: 0 28px 28px 0;
                 padding: 2px 16px 2px 8px;
-                min-height: 48px;
+                min-height: 42px;
                 min-width: 32px;
                 border-left: 1px solid alpha(@window_fg_color, 0.1);
             }}
@@ -571,11 +568,6 @@ impl MainWindowWidget {
                   @accent_bg_color 50%,
                   @card_bg_color
                 );
-            }}
-
-            .feature-toggle.expandable.has-details .toggle-main,
-            .feature-toggle.expandable.has-details .toggle-expand {{
-                min-height: 56px;
             }}
 
             .feature-toggle-expandable .toggle-main .title {{
