@@ -207,10 +207,34 @@ mod tests {
         assert_eq!(accepted["outcome"], "launch-accepted");
         reaped(&lifecycle).await;
     }
+    /// Kill the fixture script via the pid it wrote at startup. Deterministic
+    /// alternative to racing the 250ms acceptance window: a plain `sleep`
+    /// fixture loses that race under CI load (the timer fires after the child
+    /// already exited), which used to fail the initial dispatch.
+    fn kill_fixture(pidfile: &std::path::Path) {
+        let pid = std::fs::read_to_string(pidfile)
+            .expect("fixture pidfile")
+            .trim()
+            .parse::<u32>()
+            .expect("fixture pid");
+        std::process::Command::new("kill")
+            .arg("-9")
+            .arg(pid.to_string())
+            .status()
+            .expect("kill fixture child");
+    }
+
     #[tokio::test]
     async fn cancelled_request_keeps_child_supervised_and_older_failure_cannot_overwrite_latest() {
         let dir = tempfile::tempdir().expect("fixture directory");
-        let program = script(&dir, "#!/bin/sh\nsleep 0.5\nexit 1\n");
+        let pidfile = dir.path().join("fixture.pid");
+        let program = script(
+            &dir,
+            &format!(
+                "#!/bin/sh\necho $$ > {}\nsleep 9999\n",
+                pidfile.display()
+            ),
+        );
         let (notifier, _receiver) = waft_plugin::EntityNotifier::new_pair();
         let lifecycle = GoaLifecycle::new(notifier);
         let parent_desktop = std::env::var_os("XDG_CURRENT_DESKTOP");
@@ -230,6 +254,11 @@ mod tests {
             .await
             .expect("newer dispatch");
         assert_ne!(first["launch_request_id"], latest["launch_request_id"]);
+        // The displaced first child still holds its supervision slot until
+        // it exits; kill it so reaping completes deterministically. Its
+        // failure result targets an older request and cannot overwrite the
+        // accepted newer one.
+        kill_fixture(&pidfile);
         reaped(&lifecycle).await;
         assert_eq!(
             lifecycle.state.lock_or_recover().status.launch,
@@ -250,6 +279,9 @@ mod tests {
         .expect("child spawned");
         task.abort();
         task.await.expect_err("cancel requester");
+        // The requester is gone but the child stays supervised; kill it so
+        // the supervision reaps and reports failure deterministically.
+        kill_fixture(&pidfile);
         reaped(&lifecycle).await;
         assert_eq!(
             lifecycle.state.lock_or_recover().status.launch,
