@@ -8,12 +8,12 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, anyhow};
 use flume::{Receiver, Sender};
-use log::{debug, info, warn};
+use log::{info, warn};
 use zbus::fdo;
 use zbus::names::WellKnownName;
 use zbus::object_server::SignalEmitter;
@@ -137,7 +137,6 @@ struct NotificationsService {
 struct NotificationsServiceInner {
     next_id: Arc<AtomicU32>,
     ingress_tx: Sender<IngressEvent>,
-    _last_sender: Mutex<Option<String>>,
 }
 
 impl NotificationsService {
@@ -146,7 +145,6 @@ impl NotificationsService {
             inner: Arc::new(NotificationsServiceInner {
                 next_id,
                 ingress_tx,
-                _last_sender: Mutex::new(None),
             }),
         }
     }
@@ -200,8 +198,8 @@ impl NotificationsService {
     /// Returns: (name, vendor, version, spec_version)
     fn get_server_information(&self) -> (String, String, String, String) {
         (
-            "waft-overview".to_string(),
-            "waft-overview".to_string(),
+            "waft-notifications".to_string(),
+            "waft".to_string(),
             env!("CARGO_PKG_VERSION").to_string(),
             "1.2".to_string(),
         )
@@ -211,7 +209,6 @@ impl NotificationsService {
     #[allow(clippy::too_many_arguments)]
     async fn notify(
         &self,
-        #[zbus(header)] header: zbus::message::Header<'_>,
         app_name: &str,
         replaces_id: u32,
         icon: &str,
@@ -221,34 +218,7 @@ impl NotificationsService {
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> fdo::Result<u32> {
-        let dbus_sender = header.sender().map(std::string::ToString::to_string);
-        if let Some(ref sender) = dbus_sender {
-            let mut guard = self
-                .inner
-                ._last_sender
-                .lock()
-                .expect("_last_sender mutex poisoned");
-            *guard = Some(sender.clone());
-        }
-
         let id = self.allocate_id();
-
-        // Debug: log the raw notification payload for research purposes.
-        {
-            let decoded = decode_hints(hints.clone());
-            debug!(
-                "[notifications/dbus] Notify raw payload:\n  \
-                 sender={dbus_sender:?}\n  \
-                 app_name={app_name:?}\n  \
-                 replaces_id={replaces_id}\n  \
-                 icon={icon:?}\n  \
-                 summary={summary:?}\n  \
-                 body={body:?}\n  \
-                 actions={actions:?}\n  \
-                 expire_timeout={expire_timeout}\n  \
-                 hints={decoded:#?}",
-            );
-        }
 
         let hints =
             parse_hints(&decode_hints(hints)).map_err(|e| fdo::Error::Failed(e.to_string()))?;
