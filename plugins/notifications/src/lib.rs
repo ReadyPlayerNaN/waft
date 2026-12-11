@@ -509,17 +509,30 @@ impl Plugin for NotificationsPlugin {
                     .unwrap_or("default")
                     .to_string();
 
-                // Remove notification from store
-                {
-                    let mut guard = self.state.lock_or_recover();
-                    process_op(
-                        &mut guard,
-                        NotificationOp::NotificationDismiss(id),
-                        self.i18n,
-                    );
+                // `resident` hint (freedesktop spec): the notification stays
+                // displayed after an action invocation, so only the signal is
+                // emitted and the store entry is kept.
+                let resident = {
+                    let guard = self.state.lock_or_recover();
+                    guard
+                        .get_notification(&id)
+                        .map(|n| n.resident)
+                        .unwrap_or(false)
+                };
+
+                if !resident {
+                    // Remove notification from store
+                    {
+                        let mut guard = self.state.lock_or_recover();
+                        process_op(
+                            &mut guard,
+                            NotificationOp::NotificationDismiss(id),
+                            self.i18n,
+                        );
+                    }
                 }
 
-                // Emit ActionInvoked + NotificationClosed signals
+                // Emit ActionInvoked always
                 if self
                     .outbound_tx
                     .send(OutboundEvent::ActionInvoked {
@@ -530,13 +543,14 @@ impl Plugin for NotificationsPlugin {
                 {
                     warn!("[notifications] outbound channel closed on invoke-action");
                 }
-                if self
-                    .outbound_tx
-                    .send(OutboundEvent::NotificationClosed {
-                        id: id as u32,
-                        reason: close_reasons::DISMISSED_BY_USER,
-                    })
-                    .is_err()
+                if !resident
+                    && self
+                        .outbound_tx
+                        .send(OutboundEvent::NotificationClosed {
+                            id: id as u32,
+                            reason: close_reasons::DISMISSED_BY_USER,
+                        })
+                        .is_err()
                 {
                     warn!("[notifications] outbound channel closed on invoke-action close");
                 }
@@ -974,6 +988,43 @@ mod tests {
             event2,
             OutboundEvent::NotificationClosed { id: 20, .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn handle_action_invoke_action_resident_keeps_notification() {
+        let state = Arc::new(StdMutex::new(State::new()));
+        let (tx, rx) = flume::unbounded();
+        let plugin = make_plugin(state.clone(), tx);
+
+        let mut notification = make_notification(40);
+        notification.hints.resident = true;
+        plugin.process_ingress(notification);
+
+        plugin
+            .handle_action(
+                Urn::new("notifications", "notification", "40"),
+                "invoke-action".to_string(),
+                serde_json::json!({"key": "default"}),
+            )
+            .await
+            .expect("expected value");
+
+        // Resident notification stays in the store after the action
+        assert!(
+            state
+                .lock()
+                .expect("expected value")
+                .notifications
+                .contains_key(&40)
+        );
+
+        // Only ActionInvoked is emitted, no NotificationClosed
+        let event = rx.try_recv().expect("expected value");
+        assert!(matches!(event, OutboundEvent::ActionInvoked { id: 40, .. }));
+        assert!(
+            rx.try_recv().is_err(),
+            "resident notification must not emit NotificationClosed"
+        );
     }
 
     #[test]

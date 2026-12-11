@@ -41,7 +41,7 @@ Freedesktop.org notification server that owns `org.freedesktop.Notifications` on
 |---|---|---|---|
 | `dnd` | `toggle` | - | Toggle Do Not Disturb on/off |
 | `notification` | `dismiss` | - | Dismiss a notification (emits `NotificationClosed` signal) |
-| `notification` | `invoke-action` | `{"key": "action_key"}` | Invoke a notification action (emits `ActionInvoked` + `NotificationClosed` signals) |
+| `notification` | `invoke-action` | `{"key": "action_key"}` | Invoke a notification action (emits `ActionInvoked` + `NotificationClosed` signals; with the `resident` hint only `ActionInvoked` is emitted and the notification stays) |
 | `notification-group` | `create-group` | `{group object}` | Create a new filter group |
 | `notification-group` | `update-group` | `{group object}` | Update an existing filter group |
 | `notification-group` | `delete-group` | - | Delete a filter group |
