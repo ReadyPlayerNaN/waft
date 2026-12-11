@@ -24,6 +24,9 @@ pub struct Notification {
     pub title: Arc<str>,
     pub ttl: Option<u64>,
     pub suppress_toast: bool,
+    /// `transient` hint (freedesktop spec): must not persist after initial
+    /// presentation. Enforced via a bounded panel TTL; see `derive_panel_ttl`.
+    pub transient: bool,
     pub urgency: NotificationUrgency,
     pub workspace: Option<Arc<str>>,
 }

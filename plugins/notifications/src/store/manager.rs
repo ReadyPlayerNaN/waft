@@ -163,6 +163,7 @@ fn create_notification(n: &IngressedNotification, i18n: &waft_i18n::I18n) -> Not
         resident: n.hints.resident,
         suppress_toast: false,
         title: n.title.clone(),
+        transient: n.hints.transient,
         ttl: derive_panel_ttl(n),
         urgency: n.hints.urgency,
         workspace: None,
@@ -228,12 +229,26 @@ fn derive_app_ident(
     })
 }
 
+/// Panel-lifetime bound for notifications with the `transient` hint: per the
+/// freedesktop spec they must not persist after their initial presentation.
+/// 8s keeps the entity alive for the 5s toast, then the store drops it even
+/// though the sender asked for `expire_timeout` <= 0.
+const TRANSIENT_PANEL_TTL_MS: u64 = 8000;
+
 /// Derive the panel notification TTL.
 ///
 /// - `expire_timeout > 0` → use it (already ms from D-Bus)
-/// - `expire_timeout = 0` → None (never expire, from D-Bus -1)
+/// - `expire_timeout = 0` → None (never expire)
 /// - `expire_timeout = -1` → None (server default = no expiration for panel)
+/// - transient → capped by [`TRANSIENT_PANEL_TTL_MS`]
 fn derive_panel_ttl(notification: &IngressedNotification) -> Option<u64> {
+    // Transient: bound the panel lifetime regardless of the sender deadline.
+    if notification.hints.transient {
+        let sender_ttl = notification.ttl.filter(|ttl| *ttl > 0);
+        return Some(sender_ttl.map_or(TRANSIENT_PANEL_TTL_MS, |ttl| {
+            ttl.min(TRANSIENT_PANEL_TTL_MS)
+        }));
+    }
     // Explicit TTL > 0: use it
     if let Some(ttl) = notification.ttl
         && ttl > 0
@@ -659,6 +674,55 @@ mod tests {
 
         let stored = state.notifications.get(&1).expect("expected value");
         assert_eq!(stored.ttl, Some(5000));
+    }
+
+    #[test]
+    fn test_panel_ttl_transient_gets_bounded_deadline() {
+        let mut state = State::new();
+        let mut notif = make_notification(1, NotificationUrgency::Normal, false);
+        notif.hints.transient = true;
+        process_op(
+            &mut state,
+            NotificationOp::Ingress(Box::new(notif)),
+            test_i18n(),
+        );
+
+        let stored = state.notifications.get(&1).expect("expected value");
+        assert!(stored.transient);
+        // No sender deadline: transient still gets the bounded panel TTL.
+        assert_eq!(stored.ttl, Some(8000));
+    }
+
+    #[test]
+    fn test_panel_ttl_transient_caps_long_sender_deadline() {
+        let mut state = State::new();
+        let mut notif = make_notification(1, NotificationUrgency::Normal, false);
+        notif.hints.transient = true;
+        notif.ttl = Some(60000);
+        process_op(
+            &mut state,
+            NotificationOp::Ingress(Box::new(notif)),
+            test_i18n(),
+        );
+
+        let stored = state.notifications.get(&1).expect("expected value");
+        assert_eq!(stored.ttl, Some(8000));
+    }
+
+    #[test]
+    fn test_panel_ttl_transient_keeps_shorter_sender_deadline() {
+        let mut state = State::new();
+        let mut notif = make_notification(1, NotificationUrgency::Normal, false);
+        notif.hints.transient = true;
+        notif.ttl = Some(2000);
+        process_op(
+            &mut state,
+            NotificationOp::Ingress(Box::new(notif)),
+            test_i18n(),
+        );
+
+        let stored = state.notifications.get(&1).expect("expected value");
+        assert_eq!(stored.ttl, Some(2000));
     }
 
     #[test]

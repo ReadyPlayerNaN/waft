@@ -76,6 +76,7 @@ Requests the name with `REPLACE_EXISTING` and `ALLOW_REPLACEMENT` flags. If anot
 - **Notification grouping**: Groups notifications by application identifier
 - **Deprioritization**: Category-based and app-name-based rules reduce noise from transient system notifications (screenshot tools, clipboard managers, power/battery apps, software updates)
 - **Slack workspace extraction**: Detects `[workspace] title` pattern in Slack notifications and groups per workspace
+- **Transient**: With the `transient` hint the notification leaves the overview shortly after its toast presentation (bounded panel TTL, capped at 8s) instead of persisting until dismissed
 - **Replacement**: Supports `replaces_id` to update existing notifications
 - **Spec version**: Implements freedesktop.org Desktop Notifications Specification 1.2
 - **Notification filtering**: Pattern-based groups with AND/OR combinators (8 match operators: equals, contains, starts_with, ends_with, regex, not_equals, not_contains, not_regex). Configurable profiles with hide/no_toast/no_sound rules per group.
