@@ -319,7 +319,7 @@ pub fn parse_hints(hints: &HashMap<String, HintValue>) -> Result<Hints> {
 mod tests {
     use super::*;
 
-    fn one(key: &str, value: Value<'static>) -> HashMap<String, OwnedValue> {
+    fn one(key: &str, value: &Value<'static>) -> HashMap<String, OwnedValue> {
         let mut map = HashMap::new();
         map.insert(
             key.to_string(),
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn urgency_arrives_as_byte_per_spec() {
-        let parsed = parse_hints(&decode_hints(one("urgency", Value::U8(2)))).expect("parse");
+        let parsed = parse_hints(&decode_hints(one("urgency", &Value::U8(2)))).expect("parse");
         assert_eq!(parsed.urgency, NotificationUrgency::Critical);
     }
 
@@ -345,7 +345,7 @@ mod tests {
             Value::U64(2),
         ];
         for value in widths {
-            let parsed = parse_hints(&decode_hints(one("urgency", value))).expect("parse");
+            let parsed = parse_hints(&decode_hints(one("urgency", &value))).expect("parse");
             assert_eq!(parsed.urgency, NotificationUrgency::Critical);
         }
     }
