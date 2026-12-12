@@ -15,7 +15,7 @@ use std::rc::Rc;
 use gtk::prelude::*;
 
 use waft_protocol::Urn;
-use waft_protocol::entity::notification::{NotificationAction, NotificationIconHint};
+use waft_protocol::entity::notification::{NotificationAction, NotificationIconHint, NotificationUrgency};
 
 use super::countdown_bar::{CountdownBarOutput, CountdownBarWidget};
 use super::notification_markup;
@@ -63,6 +63,7 @@ impl NotificationCard {
         description: &str,
         icon_hints: &[NotificationIconHint],
         actions: &[NotificationAction],
+        urgency: NotificationUrgency,
         toast_ttl: Option<u64>,
         expand_labels: ExpandLabels<'_>,
         window_resize_callback: Option<Rc<dyn Fn()>>,
@@ -83,6 +84,9 @@ impl NotificationCard {
             .orientation(gtk::Orientation::Vertical)
             .css_classes(["notification-card", "card"])
             .build();
+        if urgency == NotificationUrgency::Critical {
+            card_box.add_css_class("critical");
+        }
 
         // Header
         let header = gtk::Box::builder()

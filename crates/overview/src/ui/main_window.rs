@@ -638,6 +638,11 @@ impl MainWindowWidget {
                 min-height: 2px;
             }}
 
+            .notification-card.critical {{
+                outline: 1px solid alpha(@error_bg_color, 0.7);
+                outline-offset: -1px;
+            }}
+
             /* Slider control styling */
             .slider-row {{
                 background: @card_bg_color;

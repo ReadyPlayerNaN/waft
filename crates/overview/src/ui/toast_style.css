@@ -23,6 +23,12 @@
     background: color-mix(in srgb, @accent_bg_color 10%, @window_bg_color);
 }
 
+.notification-card.critical {
+    background: color-mix(in srgb, @error_bg_color 22%, @window_bg_color);
+    outline: 1px solid alpha(@error_bg_color, 0.7);
+    outline-offset: -1px;
+}
+
 .notification-close {
     opacity: 0.5;
 }

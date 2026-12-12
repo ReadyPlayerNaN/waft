@@ -15,6 +15,7 @@ use waft_protocol::Urn;
 use waft_protocol::entity::notification::{NotificationAction, NotificationIconHint};
 use waft_ui_gtk::icons::{Icon, IconWidget};
 use waft_ui_gtk::widgets::menu_chevron::{MenuChevronProps, MenuChevronWidget};
+use waft_protocol::entity::notification::NotificationUrgency;
 use waft_ui_gtk::widgets::notification_card::{ExpandLabels, NotificationCard, NotificationCardOutput};
 
 use crate::menu_state::{MenuOp, MenuStore};
@@ -38,6 +39,7 @@ pub struct NotificationData {
     pub description: String,
     pub icon_hints: Vec<NotificationIconHint>,
     pub actions: Vec<NotificationAction>,
+    pub urgency: NotificationUrgency,
 }
 
 /// A group of notifications from the same application.
@@ -293,6 +295,7 @@ impl NotificationGroup {
                     &notif.description,
                     &notif.icon_hints,
                     &notif.actions,
+                    notif.urgency,
                     None,
                     ExpandLabels {
                         show_more: &crate::i18n::t("notification-card-show-more"),

@@ -158,6 +158,7 @@ fn retired_card_ignores_late_hover_and_click() {
         "",
         &[],
         &[],
+        NotificationUrgency::Normal,
         Some(80),
         ExpandLabels {
             show_more: "Show more",

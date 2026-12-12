@@ -126,6 +126,7 @@ impl NotificationsComponent {
                             description: notif.description.clone(),
                             icon_hints: notif.icon_hints.clone(),
                             actions: notif.actions.clone(),
+                            urgency: notif.urgency,
                         })
                         .collect();
 
