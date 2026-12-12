@@ -51,10 +51,16 @@ fn decode_hint_value(v: &OwnedValue) -> Option<HintValue> {
 
     match val {
         Value::Bool(b) => Some(HintValue::Bool(b)),
+        Value::U8(u) => Some(HintValue::U32(u as u32)),
         Value::I16(i) => Some(HintValue::I32(i as i32)),
         Value::I32(i) => Some(HintValue::I32(i)),
         Value::U16(u) => Some(HintValue::U32(u as u32)),
         Value::U32(u) => Some(HintValue::U32(u)),
+        // 64-bit integers and doubles are accepted lossily: hint values are
+        // advisory metadata and nobody sends meaningful values this wide.
+        Value::I64(i) => Some(HintValue::I32(i32::try_from(i).unwrap_or(i32::MAX))),
+        Value::U64(u) => Some(HintValue::U32(u32::try_from(u).unwrap_or(u32::MAX))),
+        Value::F64(f) => Some(HintValue::I32(f as i32)),
         Value::Str(s) => Some(HintValue::String(s.to_string())),
         Value::Signature(s) => Some(HintValue::String(s.to_string())),
         Value::Array(ref a) => decode_bytes_array(a),
@@ -123,14 +129,22 @@ fn get_str_hint(hints: &HashMap<String, HintValue>, key: &str) -> Option<Arc<str
     })
 }
 
+fn urgency_from_value(urgency: u32) -> NotificationUrgency {
+    match urgency {
+        0 => NotificationUrgency::Low,
+        1 => NotificationUrgency::Normal,
+        2 => NotificationUrgency::Critical,
+        _ => NotificationUrgency::Normal,
+    }
+}
+
 fn get_urgency(hints: &HashMap<String, HintValue>) -> NotificationUrgency {
     match hints.get("urgency") {
-        Some(HintValue::U32(urgency)) => match urgency {
-            0 => NotificationUrgency::Low,
-            1 => NotificationUrgency::Normal,
-            2 => NotificationUrgency::Critical,
-            _ => NotificationUrgency::Normal,
-        },
+        Some(HintValue::U32(urgency)) => urgency_from_value(*urgency),
+        // Some senders type the hint as i32 even though the spec says byte.
+        Some(HintValue::I32(urgency)) if *urgency >= 0 => {
+            urgency_from_value(*urgency as u32)
+        }
         _ => NotificationUrgency::Normal,
     }
 }
@@ -185,4 +199,46 @@ pub fn parse_hints(hints: &HashMap<String, HintValue>) -> Result<Hints> {
         x: get_int_hint(hints, "x"),
         y: get_int_hint(hints, "y"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(key: &str, value: Value<'static>) -> HashMap<String, OwnedValue> {
+        let mut map = HashMap::new();
+        map.insert(
+            key.to_string(),
+            value.try_to_owned().expect("owned value"),
+        );
+        map
+    }
+
+    #[test]
+    fn urgency_arrives_as_byte_per_spec() {
+        let parsed = parse_hints(&decode_hints(one("urgency", Value::U8(2)))).expect("parse");
+        assert_eq!(parsed.urgency, NotificationUrgency::Critical);
+    }
+
+    #[test]
+    fn urgency_accepts_all_integer_widths() {
+        let widths: Vec<Value<'static>> = vec![
+            Value::U8(2),
+            Value::U16(2),
+            Value::U32(2),
+            Value::I32(2),
+            Value::I64(2),
+            Value::U64(2),
+        ];
+        for value in widths {
+            let parsed = parse_hints(&decode_hints(one("urgency", value))).expect("parse");
+            assert_eq!(parsed.urgency, NotificationUrgency::Critical);
+        }
+    }
+
+    #[test]
+    fn urgency_defaults_to_normal_without_hint() {
+        let parsed = parse_hints(&decode_hints(HashMap::new())).expect("parse");
+        assert_eq!(parsed.urgency, NotificationUrgency::Normal);
+    }
 }
