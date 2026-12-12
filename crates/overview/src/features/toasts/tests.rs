@@ -10,7 +10,7 @@ use waft_config::ToastPosition;
 use waft_protocol::entity::notification::{Notification, NotificationUrgency};
 use waft_protocol::{AppNotification, Urn};
 use waft_ui_gtk::widgets::countdown_bar::CountdownBarWidget;
-use waft_ui_gtk::widgets::notification_card::NotificationCard;
+use waft_ui_gtk::widgets::notification_card::{ExpandLabels, NotificationCard};
 
 use super::{ToastManager, reset_notification_session};
 
@@ -152,7 +152,19 @@ fn queued_updates_are_upserts() {
 }
 
 fn retired_card_ignores_late_hover_and_click() {
-    let card = NotificationCard::new(urn("retired"), "Test", "", &[], &[], Some(80), None);
+    let card = NotificationCard::new(
+        urn("retired"),
+        "Test",
+        "",
+        &[],
+        &[],
+        Some(80),
+        ExpandLabels {
+            show_more: "Show more",
+            show_less: "Show less",
+        },
+        None,
+    );
     let outputs = Rc::new(Cell::new(0));
     let received = outputs.clone();
     card.connect_output(move |_| received.set(received.get() + 1));

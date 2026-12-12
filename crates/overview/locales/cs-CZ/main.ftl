@@ -167,3 +167,5 @@ action-shutdown = Vypnout
 
 # VPN toggle menu
 vpn-settings-button = Nastavení
+notification-card-show-more = Zobrazit více
+notification-card-show-less = Zobrazit méně

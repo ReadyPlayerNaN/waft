@@ -34,6 +34,13 @@ pub enum NotificationCardOutput {
 }
 
 /// A notification card for the panel.
+/// Localized labels for the expand/collapse toggle of a long description.
+#[derive(Clone, Copy)]
+pub struct ExpandLabels<'a> {
+    pub show_more: &'a str,
+    pub show_less: &'a str,
+}
+
 pub struct NotificationCard {
     urn: Urn,
     pub root: gtk::Box,
@@ -43,6 +50,7 @@ pub struct NotificationCard {
     expanded_label: gtk::Label,
     expand_revealer: gtk::Revealer,
     expand_button: gtk::Button,
+    expand_more_label: Rc<RefCell<String>>,
     on_output: OutputCallback<NotificationCardOutput>,
     hidden: Rc<RefCell<bool>>,
     countdown_bar: Option<CountdownBarWidget>,
@@ -56,6 +64,7 @@ impl NotificationCard {
         icon_hints: &[NotificationIconHint],
         actions: &[NotificationAction],
         toast_ttl: Option<u64>,
+        expand_labels: ExpandLabels<'_>,
         window_resize_callback: Option<Rc<dyn Fn()>>,
     ) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -143,7 +152,7 @@ impl NotificationCard {
         expand_revealer.set_child(Some(&expanded_label));
 
         let expand_button = gtk::Button::builder()
-            .label("Show More")
+            .label(expand_labels.show_more)
             .css_classes(["flat", "notification-expand-btn"])
             .halign(gtk::Align::Start)
             .visible(false)
@@ -154,11 +163,12 @@ impl NotificationCard {
             let desc_label = description_label.clone();
             let exp_revealer = expand_revealer.clone();
             let btn = expand_button.clone();
+            let labels = (expand_labels.show_more.to_string(), expand_labels.show_less.to_string());
             expand_button.connect_clicked(move |_| {
                 let revealing = !exp_revealer.reveals_child();
                 exp_revealer.set_reveal_child(revealing);
                 desc_label.set_visible(!revealing);
-                btn.set_label(if revealing { "Show Less" } else { "Show More" });
+                btn.set_label(if revealing { &labels.1 } else { &labels.0 });
             });
         }
 
@@ -394,6 +404,7 @@ impl NotificationCard {
             expanded_label,
             expand_revealer,
             expand_button,
+            expand_more_label: Rc::new(RefCell::new(expand_labels.show_more.to_string())),
             on_output,
             hidden,
             countdown_bar,
@@ -438,12 +449,13 @@ impl NotificationCard {
         let expand_revealer = self.expand_revealer.clone();
         let expand_button = self.expand_button.clone();
         let description_label = self.description_label.clone();
+        let expand_more_label = self.expand_more_label.clone();
         gtk::glib::idle_add_local_once(move || {
             let is_ellipsized = description_label.layout().is_ellipsized();
             if !is_ellipsized && expand_revealer.reveals_child() {
                 expand_revealer.set_reveal_child(false);
                 description_label.set_visible(true);
-                expand_button.set_label("Show More");
+                expand_button.set_label(&expand_more_label.borrow());
             }
             expand_button.set_visible(is_ellipsized);
         });

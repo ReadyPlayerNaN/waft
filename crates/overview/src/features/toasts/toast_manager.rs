@@ -9,7 +9,9 @@ use serde_json::Value;
 use waft_config::ToastPosition;
 use waft_protocol::Urn;
 use waft_protocol::entity::notification::{Dnd, Notification, NotificationUrgency};
-use waft_ui_gtk::widgets::notification_card::{NotificationCard, NotificationCardOutput};
+use waft_ui_gtk::widgets::notification_card::{
+    ExpandLabels, NotificationCard, NotificationCardOutput,
+};
 
 use waft_client::EntityActionCallback;
 
@@ -186,6 +188,10 @@ impl ToastManager {
             &item.entity.icon_hints,
             &item.entity.actions,
             ttl,
+            ExpandLabels {
+                show_more: &crate::i18n::t("notification-card-show-more"),
+                show_less: &crate::i18n::t("notification-card-show-less"),
+            },
             Some(self.window_resize_callback.clone()),
         ));
 

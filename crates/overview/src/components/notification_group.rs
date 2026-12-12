@@ -15,7 +15,7 @@ use waft_protocol::Urn;
 use waft_protocol::entity::notification::{NotificationAction, NotificationIconHint};
 use waft_ui_gtk::icons::{Icon, IconWidget};
 use waft_ui_gtk::widgets::menu_chevron::{MenuChevronProps, MenuChevronWidget};
-use waft_ui_gtk::widgets::notification_card::{NotificationCard, NotificationCardOutput};
+use waft_ui_gtk::widgets::notification_card::{ExpandLabels, NotificationCard, NotificationCardOutput};
 
 use crate::menu_state::{MenuOp, MenuStore};
 use crate::ui::main_window::trigger_window_resize;
@@ -294,6 +294,10 @@ impl NotificationGroup {
                     &notif.icon_hints,
                     &notif.actions,
                     None,
+                    ExpandLabels {
+                        show_more: &crate::i18n::t("notification-card-show-more"),
+                        show_less: &crate::i18n::t("notification-card-show-less"),
+                    },
                     Some(Rc::new(trigger_window_resize)),
                 );
 

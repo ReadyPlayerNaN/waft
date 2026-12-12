@@ -163,3 +163,5 @@ action-shutdown = Shut down
 
 # VPN toggle menu
 vpn-settings-button = Settings
+notification-card-show-more = Show more
+notification-card-show-less = Show less
