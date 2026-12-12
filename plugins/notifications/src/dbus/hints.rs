@@ -64,8 +64,10 @@ impl RawImage {
         }
         // GDK pixbuf byte order for 4 channels is BGRA; PNG wants RGBA.
         if color_type == ColorType::Rgba {
-            for px in packed.chunks_exact_mut(4) {
-                px.swap(0, 2);
+            let mut i = 0;
+            while i + 4 <= packed.len() {
+                packed.swap(i, i + 2);
+                i += 4;
             }
         }
         let mut buf = std::io::Cursor::new(Vec::new());
