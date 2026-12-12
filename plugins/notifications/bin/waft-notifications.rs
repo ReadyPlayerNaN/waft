@@ -54,7 +54,7 @@ fn main() -> Result<()> {
         SOUND_CONFIG_ENTITY_TYPE,
         NOTIFICATION_SOUND_ENTITY_TYPE,
     ])
-    .exclusive(&["toggle", "set-profile"])
+    .exclusive(&["toggle", "set-profile", "set-app-muted"])
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move {
         // Shared state between plugin, D-Bus server, and TTL timer

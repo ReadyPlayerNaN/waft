@@ -17,12 +17,23 @@ fn extract_field(field: MatchField, notification: &IngressedNotification) -> Str
             .as_ref()
             .map(std::string::ToString::to_string)
             .unwrap_or_default(),
-        MatchField::AppId => notification
-            .hints
-            .desktop_entry
-            .as_ref()
-            .map(std::string::ToString::to_string)
-            .unwrap_or_default(),
+        MatchField::AppId => {
+            // Prefer the desktop entry; fall back to the normalized app name
+            // so senders without a desktop-entry hint still match the same
+            // identity the overview groups by.
+            notification
+                .hints
+                .desktop_entry
+                .as_ref()
+                .map(|de| de.to_string())
+                .or_else(|| {
+                    notification
+                        .app_name
+                        .as_ref()
+                        .map(|name| name.to_lowercase().replace(' ', "_"))
+                })
+                .unwrap_or_default()
+        }
         MatchField::Title => notification.title.to_string(),
         MatchField::Body => notification.description.to_string(),
         MatchField::Category => notification

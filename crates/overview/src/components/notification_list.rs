@@ -32,6 +32,41 @@ fn group_notifications(
     grouped
 }
 
+/// App ids muted in the active profile: rules whose group id uses the
+/// `app-mute::<app_id>` convention with `no_toast = On`.
+fn muted_app_ids(
+    store: &EntityStore,
+) -> std::collections::HashSet<String> {
+    use waft_protocol::entity::notification_filter::{
+        ActiveProfile, NotificationProfile, RuleValue, ACTIVE_PROFILE_ENTITY_TYPE,
+        NOTIFICATION_PROFILE_ENTITY_TYPE,
+    };
+
+    let mut muted = std::collections::HashSet::new();
+    let Some((_, active)) = store
+        .get_entities_typed::<ActiveProfile>(ACTIVE_PROFILE_ENTITY_TYPE)
+        .into_iter()
+        .next()
+    else {
+        return muted;
+    };
+    for (_, profile) in store
+        .get_entities_typed::<NotificationProfile>(NOTIFICATION_PROFILE_ENTITY_TYPE)
+    {
+        if profile.id != active.profile_id {
+            continue;
+        }
+        for (group_id, rule) in &profile.rules {
+            if let Some(app_id) = group_id.strip_prefix("app-mute::")
+                && rule.no_toast == RuleValue::On
+            {
+                muted.insert(app_id.to_string());
+            }
+        }
+    }
+    muted
+}
+
 fn remove_stale_groups(
     groups: &Rc<RefCell<HashMap<String, NotificationGroup>>>,
     groups_container: &gtk::Box,
@@ -114,6 +149,7 @@ impl NotificationsComponent {
 
                 entities.sort_by_key(|(_, notif)| std::cmp::Reverse(notif.created_at_ms));
                 let grouped = group_notifications(&entities);
+                let muted = muted_app_ids(&store_ref);
 
                 remove_stale_groups(&groups_ref, &groups_container_ref, &grouped);
 
@@ -132,7 +168,9 @@ impl NotificationsComponent {
 
                     let mut groups_map = groups_ref.borrow_mut();
 
+                    let is_muted = muted.contains(group_key);
                     if let Some(existing) = groups_map.get(group_key) {
+                        existing.set_muted(is_muted);
                         existing.update(&data);
                     } else {
                         let first = &notifs[0].1;
@@ -166,8 +204,16 @@ impl NotificationsComponent {
                                     );
                                 }
                             }
+                            NotificationGroupOutput::MuteToggled(app_id, muted) => {
+                                entity_cb_ref(
+                                    Urn::new("notifications", "active-profile", "current"),
+                                    "set-app-muted".to_string(),
+                                    serde_json::json!({ "app_id": app_id, "muted": muted }),
+                                );
+                            }
                         });
 
+                        group.set_muted(is_muted);
                         group.update(&data);
                         groups_container_ref.append(group.widget());
                         groups_map.insert(group_key.clone(), group);
@@ -182,6 +228,15 @@ impl NotificationsComponent {
 
         store.subscribe_type(
             entity::notification::NOTIFICATION_ENTITY_TYPE,
+            reconcile.clone(),
+        );
+        // Mute state lives in profile rules; reconcile on those too.
+        store.subscribe_type(
+            entity::notification_filter::ACTIVE_PROFILE_ENTITY_TYPE,
+            reconcile.clone(),
+        );
+        store.subscribe_type(
+            entity::notification_filter::NOTIFICATION_PROFILE_ENTITY_TYPE,
             reconcile.clone(),
         );
         glib::idle_add_local_once(reconcile);

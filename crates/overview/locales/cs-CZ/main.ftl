@@ -169,3 +169,5 @@ action-shutdown = Vypnout
 vpn-settings-button = Nastavení
 notification-card-show-more = Zobrazit více
 notification-card-show-less = Zobrazit méně
+notification-mute-tooltip = Skrýt toasty aplikace
+notification-unmute-tooltip = Zobrazovat toasty aplikace

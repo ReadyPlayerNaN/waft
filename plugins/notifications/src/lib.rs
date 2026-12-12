@@ -13,7 +13,8 @@ use waft_plugin::*;
 use waft_protocol::entity::notification as proto;
 use waft_protocol::entity::notification_filter::{
     self as filter_proto, ActiveProfile, NotificationGroup, NotificationProfile,
-    SOUND_CONFIG_ENTITY_TYPE, SoundConfigEntity,
+    CombinatorOperator, GroupRule, MatchField, MatchOperator, Pattern, RuleCombinator,
+    RuleNode, RuleValue, SOUND_CONFIG_ENTITY_TYPE, SoundConfigEntity,
 };
 use waft_protocol::entity::notification_sound::NOTIFICATION_SOUND_ENTITY_TYPE;
 
@@ -637,6 +638,106 @@ impl Plugin for NotificationsPlugin {
                 }
 
                 info!("[notifications] active profile set to {profile_id}");
+            }
+
+            ("active-profile", "set-app-muted") => {
+                let app_id = params
+                    .get("app_id")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("missing app_id"))?
+                    .to_string();
+                let muted = params
+                    .get("muted")
+                    .and_then(|v| v.as_bool())
+                    .ok_or_else(|| anyhow::anyhow!("missing muted"))?;
+
+                // Rule key convention for app mute groups; the suffix after
+                // the `app-mute::` prefix is the matched app id.
+                let group_id = format!("app-mute::{app_id}");
+
+                if muted {
+                    // Find-or-create the group matching the app id.
+                    {
+                        let mut groups_guard = self.groups.lock_or_recover();
+                        if !groups_guard.iter().any(|g| g.id == group_id) {
+                            groups_guard.push(NotificationGroup {
+                                id: group_id.clone(),
+                                name: app_id.clone(),
+                                order: 1000,
+                                matcher: RuleCombinator {
+                                    operator: CombinatorOperator::And,
+                                    children: vec![RuleNode::Pattern(Pattern {
+                                        field: MatchField::AppId,
+                                        operator: MatchOperator::Equals,
+                                        value: app_id.clone(),
+                                    })],
+                                },
+                            });
+                        }
+                    }
+                    self.rebuild_matchers();
+                }
+
+                // Rule lives on the active profile. Fresh installs have no
+                // profiles at all, so the active one is created on demand.
+                {
+                    let active = self.active_profile_id.lock_or_recover().clone();
+                    let mut profiles_guard = self.profiles.lock_or_recover();
+                    match profiles_guard.iter_mut().find(|p| p.id == active) {
+                        Some(profile) => {
+                            if muted {
+                                profile.rules.insert(
+                                    group_id.clone(),
+                                    GroupRule {
+                                        hide: RuleValue::Off,
+                                        no_toast: RuleValue::On,
+                                        no_sound: RuleValue::Off,
+                                        sound: None,
+                                    },
+                                );
+                            } else {
+                                profile.rules.remove(&group_id);
+                            }
+                        }
+                        None if muted => {
+                            let mut rules = std::collections::HashMap::new();
+                            rules.insert(
+                                group_id.clone(),
+                                GroupRule {
+                                    hide: RuleValue::Off,
+                                    no_toast: RuleValue::On,
+                                    no_sound: RuleValue::Off,
+                                    sound: None,
+                                },
+                            );
+                            profiles_guard.push(NotificationProfile {
+                                id: active.clone(),
+                                name: "Default".to_string(),
+                                rules,
+                            });
+                        }
+                        None => {}
+                    }
+                }
+
+                // Drop the auto group once nothing references it anymore.
+                if !muted {
+                    let referenced = self
+                        .profiles
+                        .lock_or_recover()
+                        .iter()
+                        .any(|p| p.rules.contains_key(&group_id));
+                    if !referenced {
+                        self.groups.lock_or_recover().retain(|g| g.id != group_id);
+                        self.rebuild_matchers();
+                    }
+                }
+
+                if let Err(e) = self.sync_config_to_toml() {
+                    warn!("[notifications] failed to write config: {e}");
+                }
+
+                info!("[notifications] {app_id} muted: {muted}");
             }
 
             (_, "create-group") => {

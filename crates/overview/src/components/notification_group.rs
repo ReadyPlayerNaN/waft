@@ -30,6 +30,8 @@ pub enum NotificationGroupOutput {
     ActionClick(Urn, String),
     ClearAll(Vec<Urn>),
     Close(Urn),
+    /// Mute/unmute the whole app (toast suppression), `bool` = muted.
+    MuteToggled(String, bool),
 }
 
 /// Data for a single notification within a group.
@@ -44,7 +46,6 @@ pub struct NotificationData {
 
 /// A group of notifications from the same application.
 pub struct NotificationGroup {
-    #[allow(dead_code)]
     app_id: String,
     root: gtk::Box,
     top_card_container: gtk::Box,
@@ -53,6 +54,7 @@ pub struct NotificationGroup {
     hidden_cards_container: gtk::Box,
     cards: Rc<RefCell<HashMap<String, NotificationCard>>>,
     clear_btn: gtk::Button,
+    mute_btn: gtk::Button,
     count_label: gtk::Label,
     expand_btn: gtk::Button,
     #[allow(dead_code)]
@@ -100,6 +102,14 @@ impl NotificationGroup {
             .xalign(0.0)
             .build();
 
+        // Mute app button (toast suppression for the whole app)
+        let mute_btn = gtk::Button::builder()
+            .icon_name("preferences-system-notifications-symbolic")
+            .tooltip_text(crate::i18n::t("notification-mute-tooltip"))
+            .css_classes(["flat", "circular", "notification-mute"])
+            .visible(false)
+            .build();
+
         // Clear all button
         let clear_btn = gtk::Button::builder()
             .icon_name("edit-clear-symbolic")
@@ -125,6 +135,7 @@ impl NotificationGroup {
 
         header.append(icon_widget.widget());
         header.append(&app_title_label);
+        header.append(&mute_btn);
         header.append(&clear_btn);
         header.append(&count_label);
         header.append(&expand_btn);
@@ -200,6 +211,33 @@ impl NotificationGroup {
             });
         }
 
+        // Mute app button handler
+        {
+            let on_output_ref = on_output.clone();
+            let app_id = app_id.to_string();
+            let mute_btn_for_click = mute_btn.clone();
+            let mute_btn_in_click = mute_btn.clone();
+            mute_btn_for_click.connect_clicked(move |_| {
+                if let Some(ref cb) = *on_output_ref.borrow() {
+                    let muted = mute_btn_in_click.icon_name().as_deref()
+                        != Some("notifications-off-symbolic");
+                    if muted {
+                        mute_btn_in_click.set_icon_name("notifications-off-symbolic");
+                        mute_btn_in_click.set_tooltip_text(Some(&crate::i18n::t(
+                            "notification-unmute-tooltip",
+                        )));
+                    } else {
+                        mute_btn_in_click
+                            .set_icon_name("preferences-system-notifications-symbolic");
+                        mute_btn_in_click.set_tooltip_text(Some(&crate::i18n::t(
+                            "notification-mute-tooltip",
+                        )));
+                    }
+                    cb(NotificationGroupOutput::MuteToggled(app_id.clone(), muted));
+                }
+            });
+        }
+
         Self {
             app_id: app_id.to_string(),
             root,
@@ -208,6 +246,7 @@ impl NotificationGroup {
             hidden_cards_container,
             cards,
             clear_btn,
+            mute_btn,
             count_label,
             expand_btn,
             menu_chevron,
@@ -226,6 +265,20 @@ impl NotificationGroup {
 
     /// Update the group with current notification data.
     ///
+    /// Sync the mute button icon/tooltip with the app's muted state.
+    pub fn set_muted(&self, muted: bool) {
+        if muted {
+            self.mute_btn.set_icon_name("notifications-off-symbolic");
+            self.mute_btn
+                .set_tooltip_text(Some(&crate::i18n::t("notification-unmute-tooltip")));
+        } else {
+            self.mute_btn
+                .set_icon_name("preferences-system-notifications-symbolic");
+            self.mute_btn
+                .set_tooltip_text(Some(&crate::i18n::t("notification-mute-tooltip")));
+        }
+    }
+
     /// Creates new cards, updates existing ones, and removes absent ones.
     pub fn update(&self, notifications: &[NotificationData]) {
         let total = notifications.len();
@@ -241,6 +294,8 @@ impl NotificationGroup {
             self.expand_btn.set_visible(false);
             self.clear_btn.set_visible(false);
         }
+        // Mute stays available whenever the group exists (>= 1 notification)
+        self.mute_btn.set_visible(true);
 
         // Collect current and new URN strings
         let current_keys: Vec<String> = self.cards.borrow().keys().cloned().collect();

@@ -1319,11 +1319,21 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
             description: "Active notification filtering profile",
             urn_pattern: "{plugin}/active-profile/{id}",
             properties: &[prop("profile_id", "string", "ID of the active profile")],
-            actions: &[action_p(
-                "set",
-                "Set the active profile",
-                &[req_param("profile_id", "string", "Profile ID to activate")],
-            )],
+            actions: &[
+                action_p(
+                    "set-profile",
+                    "Set the active profile",
+                    &[req_param("profile_id", "string", "Profile ID to activate")],
+                ),
+                action_p(
+                    "set-app-muted",
+                    "Mute or unmute an application (toast suppression via an auto group)",
+                    &[
+                        req_param("app_id", "string", "App id to mute"),
+                        req_param("muted", "bool", "True to mute, false to unmute"),
+                    ],
+                ),
+            ],
         },
         EntityTypeInfo {
             entity_type: super::notification_filter::NOTIFICATION_GROUP_ENTITY_TYPE,
