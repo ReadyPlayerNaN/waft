@@ -25,7 +25,7 @@ fn extract_field(field: MatchField, notification: &IngressedNotification) -> Str
                 .hints
                 .desktop_entry
                 .as_ref()
-                .map(|de| de.to_string())
+                .map(std::string::ToString::to_string)
                 .or_else(|| {
                     notification
                         .app_name

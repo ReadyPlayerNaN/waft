@@ -10,7 +10,8 @@ use waft_config::ToastPosition;
 use waft_protocol::Urn;
 use waft_protocol::entity::notification::{Dnd, Notification, NotificationUrgency};
 use waft_ui_gtk::widgets::notification_card::{
-    ExpandLabels, NotificationCard, NotificationCardOutput,
+    ExpandLabels,
+    NotificationCardProps, NotificationCard, NotificationCardOutput,
 };
 
 use waft_client::EntityActionCallback;
@@ -181,21 +182,21 @@ impl ToastManager {
 
     fn show_toast(self: &Rc<Self>, item: ToastItem) {
         let ttl = toast_ttl_for(&item.entity);
-        let card = Rc::new(NotificationCard::new(
-            item.urn.clone(),
-            &item.entity.title,
-            &item.entity.description,
-            &item.entity.icon_hints,
-            &item.entity.actions,
-            item.entity.urgency,
-            item.entity.image.as_deref(),
-            ttl,
-            ExpandLabels {
+        let card = Rc::new(NotificationCard::new(NotificationCardProps {
+            urn: item.urn.clone(),
+            title: &item.entity.title,
+            description: &item.entity.description,
+            icon_hints: &item.entity.icon_hints,
+            actions: &item.entity.actions,
+            urgency: item.entity.urgency,
+            image: item.entity.image.as_deref(),
+            toast_ttl: ttl,
+            expand_labels: ExpandLabels {
                 show_more: &crate::i18n::t("notification-card-show-more"),
                 show_less: &crate::i18n::t("notification-card-show-less"),
             },
-            Some(self.window_resize_callback.clone()),
-        ));
+            window_resize_callback: Some(self.window_resize_callback.clone()),
+        }));
 
         let action_callback = self.action_callback.clone();
         let self_weak = Rc::downgrade(self);

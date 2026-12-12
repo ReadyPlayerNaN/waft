@@ -59,9 +59,7 @@ impl RawImage {
         for y in 0..self.height as usize {
             let start = y * src_row;
             let end = start + dst_row;
-            let Some(row) = bytes.get(start..end) else {
-                return None;
-            };
+            let row = bytes.get(start..end)?;
             packed.extend_from_slice(row);
         }
         // GDK pixbuf byte order for 4 channels is BGRA; PNG wants RGBA.

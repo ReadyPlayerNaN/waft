@@ -16,7 +16,9 @@ use waft_protocol::entity::notification::{NotificationAction, NotificationIconHi
 use waft_ui_gtk::icons::{Icon, IconWidget};
 use waft_ui_gtk::widgets::menu_chevron::{MenuChevronProps, MenuChevronWidget};
 use waft_protocol::entity::notification::NotificationUrgency;
-use waft_ui_gtk::widgets::notification_card::{ExpandLabels, NotificationCard, NotificationCardOutput};
+use waft_ui_gtk::widgets::notification_card::{
+    ExpandLabels, NotificationCard, NotificationCardOutput, NotificationCardProps,
+};
 
 use crate::menu_state::{MenuOp, MenuStore};
 use crate::ui::main_window::trigger_window_resize;
@@ -345,21 +347,21 @@ impl NotificationGroup {
                 }
             } else {
                 // Create new card
-                let card = NotificationCard::new(
-                    notif.urn.clone(),
-                    &notif.title,
-                    &notif.description,
-                    &notif.icon_hints,
-                    &notif.actions,
-                    notif.urgency,
-                    notif.image.as_deref(),
-                    None,
-                    ExpandLabels {
+                let card = NotificationCard::new(NotificationCardProps {
+                    urn: notif.urn.clone(),
+                    title: &notif.title,
+                    description: &notif.description,
+                    icon_hints: &notif.icon_hints,
+                    actions: &notif.actions,
+                    urgency: notif.urgency,
+                    image: notif.image.as_deref(),
+                    toast_ttl: None,
+                    expand_labels: ExpandLabels {
                         show_more: &crate::i18n::t("notification-card-show-more"),
                         show_less: &crate::i18n::t("notification-card-show-less"),
                     },
-                    Some(Rc::new(trigger_window_resize)),
-                );
+                    window_resize_callback: Some(Rc::new(trigger_window_resize)),
+                });
 
                 let on_output_ref = self.on_output.clone();
                 card.connect_output(move |event| {

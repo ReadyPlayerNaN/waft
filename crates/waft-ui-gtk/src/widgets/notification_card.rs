@@ -41,6 +41,20 @@ pub struct ExpandLabels<'a> {
     pub show_less: &'a str,
 }
 
+/// Construction props for [`NotificationCard`].
+pub struct NotificationCardProps<'a> {
+    pub urn: Urn,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub icon_hints: &'a [NotificationIconHint],
+    pub actions: &'a [NotificationAction],
+    pub urgency: NotificationUrgency,
+    pub image: Option<&'a str>,
+    pub toast_ttl: Option<u64>,
+    pub expand_labels: ExpandLabels<'a>,
+    pub window_resize_callback: Option<Rc<dyn Fn()>>,
+}
+
 pub struct NotificationCard {
     urn: Urn,
     pub root: gtk::Box,
@@ -57,18 +71,19 @@ pub struct NotificationCard {
 }
 
 impl NotificationCard {
-    pub fn new(
-        urn: Urn,
-        title: &str,
-        description: &str,
-        icon_hints: &[NotificationIconHint],
-        actions: &[NotificationAction],
-        urgency: NotificationUrgency,
-        image: Option<&str>,
-        toast_ttl: Option<u64>,
-        expand_labels: ExpandLabels<'_>,
-        window_resize_callback: Option<Rc<dyn Fn()>>,
-    ) -> Self {
+    pub fn new(props: NotificationCardProps<'_>) -> Self {
+        let NotificationCardProps {
+            urn,
+            title,
+            description,
+            icon_hints,
+            actions,
+            urgency,
+            image,
+            toast_ttl,
+            expand_labels,
+            window_resize_callback,
+        } = props;
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
         let revealer = gtk::Revealer::builder()

@@ -214,7 +214,7 @@ fn main() -> Result<()> {
                                     .hints
                                     .image_path
                                     .as_ref()
-                                    .map(|p| p.to_string()),
+                                    .map(std::string::ToString::to_string),
                                 description: notification.description.to_string(),
                                 app_name: notification
                                     .app_name

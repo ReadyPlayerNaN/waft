@@ -652,9 +652,7 @@ impl Plugin for NotificationsPlugin {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow::anyhow!("missing app_id"))?
                     .to_string();
-                let muted = params
-                    .get("muted")
-                    .and_then(|v| v.as_bool())
+                let muted = params.get("muted").and_then(serde_json::Value::as_bool)
                     .ok_or_else(|| anyhow::anyhow!("missing muted"))?;
 
                 // Rule key convention for app mute groups; the suffix after

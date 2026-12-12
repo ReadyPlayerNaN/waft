@@ -147,7 +147,10 @@ impl PersistedNotification {
             title: n.title.to_string(),
             description: n.description.to_string(),
             app_ident: n.app_ident().to_string(),
-            app_title: n.app.as_ref().and_then(|a| a.title.as_ref().map(|t| t.to_string())),
+            app_title: n
+                .app
+                .as_ref()
+                .and_then(|a| a.title.as_ref().map(std::string::ToString::to_string)),
             urgency: match n.urgency {
                 crate::types::NotificationUrgency::Low => "low".into(),
                 crate::types::NotificationUrgency::Normal => "normal".into(),
@@ -161,7 +164,7 @@ impl PersistedNotification {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or(0),
-            workspace: n.workspace.as_ref().map(|w| w.to_string()),
+            workspace: n.workspace.as_ref().map(std::string::ToString::to_string),
             actions: n
                 .actions
                 .iter()
