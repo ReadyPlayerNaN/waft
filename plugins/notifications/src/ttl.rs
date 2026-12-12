@@ -7,10 +7,12 @@
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use flume::Sender;
 use log::debug;
 use tokio::sync::Notify;
 use waft_plugin::{EntityNotifier, StateLocker};
 
+use crate::dbus::client::{OutboundEvent, close_reasons};
 use crate::store::{NotificationOp, State, process_op};
 
 /// Run the TTL expiration loop.
@@ -22,6 +24,7 @@ pub async fn run_ttl_expiration(
     state: Arc<StdMutex<State>>,
     notifier: EntityNotifier,
     wake: Arc<Notify>,
+    outbound_tx: Sender<OutboundEvent>,
     i18n: &'static waft_i18n::I18n,
 ) {
     loop {
@@ -50,9 +53,21 @@ pub async fn run_ttl_expiration(
                     );
                     let changed = {
                         let mut guard = state.lock_or_recover();
-                        process_op(&mut guard, NotificationOp::TtlExpiry(expired_ids), i18n)
+                        process_op(&mut guard, NotificationOp::TtlExpiry(expired_ids.clone()), i18n)
                     };
                     if changed {
+                        // Report expiration to the senders per the spec.
+                        for id in expired_ids {
+                            if outbound_tx
+                                .send(OutboundEvent::NotificationClosed {
+                                    id: id as u32,
+                                    reason: close_reasons::EXPIRED,
+                                })
+                                .is_err()
+                            {
+                                log::warn!("[notifications/ttl] outbound channel closed");
+                            }
+                        }
                         notifier.notify();
                     }
                 }

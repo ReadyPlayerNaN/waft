@@ -117,7 +117,7 @@ fn main() -> Result<()> {
         // Spawn ingress monitor: D-Bus Notify/Close -> plugin state -> entity notify
         let ingress_state = state.clone();
         let ingress_notifier = notifier.clone();
-        let ingress_outbound_tx = outbound_tx;
+        let ingress_outbound_tx = outbound_tx.clone();
         let ingress_sound_policy = sound_policy_handle;
         let ingress_sound_player = sound_player.clone();
         let ttl_wake = Arc::new(tokio::sync::Notify::new());
@@ -309,8 +309,10 @@ fn main() -> Result<()> {
         // Spawn TTL expiration timer (sleep-to-deadline, no polling)
         let ttl_state = state.clone();
         let ttl_notifier = notifier.clone();
+        let ttl_outbound_tx = outbound_tx;
         tokio::spawn(async move {
-            ttl::run_ttl_expiration(ttl_state, ttl_notifier, ttl_wake, i18n()).await;
+            ttl::run_ttl_expiration(ttl_state, ttl_notifier, ttl_wake, ttl_outbound_tx, i18n())
+                .await;
             log::warn!("[notifications] TTL expiration loop exited");
         });
 

@@ -170,16 +170,37 @@ impl NotificationsPlugin {
         self.recorder.clone()
     }
 
+    /// Hard cap on notifications kept in the panel. The oldest entries are
+    /// evicted (reported as expired) when a new notification overflows it.
+    const MAX_PANEL_NOTIFICATIONS: usize = 100;
+
     /// Ingest a notification from the D-Bus server into the store.
     ///
     /// Called from the ingress monitor task when a `Notify` D-Bus call arrives.
     pub fn process_ingress(&self, notification: IngressedNotification) {
-        let mut guard = self.state.lock_or_recover();
-        process_op(
-            &mut guard,
-            NotificationOp::Ingress(Box::new(notification)),
-            self.i18n,
-        );
+        let evicted = {
+            let mut guard = self.state.lock_or_recover();
+            process_op(
+                &mut guard,
+                NotificationOp::Ingress(Box::new(notification)),
+                self.i18n,
+            );
+            evict_oldest_beyond_cap(&mut guard, self.i18n)
+        };
+        // Oldest panel entries pushed out by the cap report as expired so
+        // senders waiting on NotificationClosed are not left hanging.
+        for id in evicted {
+            if self
+                .outbound_tx
+                .send(OutboundEvent::NotificationClosed {
+                    id: id as u32,
+                    reason: close_reasons::EXPIRED,
+                })
+                .is_err()
+            {
+                warn!("[notifications] outbound channel closed on panel cap eviction");
+            }
+        }
     }
 
     /// Process a CloseNotification D-Bus call.
@@ -787,6 +808,25 @@ impl Plugin for NotificationsPlugin {
     }
 }
 
+/// Enforce the panel cap: remove the oldest panel entries until within
+/// bounds. Returns the evicted notification ids so callers can report
+/// expiration to the senders.
+fn evict_oldest_beyond_cap(
+    state: &mut store::State,
+    i18n: &'static waft_i18n::I18n,
+) -> Vec<u64> {
+    let mut evicted = Vec::new();
+    while state.panel_notifications.len() > NotificationsPlugin::MAX_PANEL_NOTIFICATIONS {
+        let Some((oldest, _)) = state.panel_notifications.get_index(0) else {
+            break;
+        };
+        let id = *oldest;
+        store::process_op(state, store::NotificationOp::NotificationDismiss(id), i18n);
+        evicted.push(id);
+    }
+    evicted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1025,6 +1065,35 @@ mod tests {
             rx.try_recv().is_err(),
             "resident notification must not emit NotificationClosed"
         );
+    }
+
+    #[tokio::test]
+    async fn panel_cap_evicts_oldest_and_reports_expired() {
+        let state = Arc::new(StdMutex::new(State::new()));
+        let (tx, rx) = flume::unbounded();
+        let plugin = make_plugin(state.clone(), tx);
+
+        let total = NotificationsPlugin::MAX_PANEL_NOTIFICATIONS + 1;
+        for id in 0..total as u64 {
+            plugin.process_ingress(make_notification(id));
+        }
+
+        {
+            let guard = state.lock().expect("expected value");
+            assert_eq!(guard.panel_notifications.len(), NotificationsPlugin::MAX_PANEL_NOTIFICATIONS);
+            assert!(!guard.notifications.contains_key(&0), "oldest must be evicted");
+            assert!(guard.notifications.contains_key(&(total as u64 - 1)));
+        }
+
+        // The evicted notification is reported as expired to senders.
+        let event = rx.try_recv().expect("expected value");
+        assert!(matches!(
+            event,
+            OutboundEvent::NotificationClosed {
+                id: 0,
+                reason: close_reasons::EXPIRED
+            }
+        ));
     }
 
     #[test]
