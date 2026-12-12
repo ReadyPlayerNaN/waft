@@ -100,6 +100,7 @@ mod gtk_component_tests {
             workspace: None,
             suppress_toast: false,
             ttl: None,
+            image: None,
         };
 
         let urn1 = Urn::new("notifications", "notification", "1");
@@ -173,6 +174,7 @@ mod gtk_component_tests {
             workspace: None,
             suppress_toast: false,
             ttl: None,
+            image: None,
         };
 
         let urn = Urn::new("notifications", "notification", "1");
@@ -230,6 +232,7 @@ mod gtk_component_tests {
             workspace: None,
             suppress_toast: false,
             ttl: None,
+            image: None,
         };
 
         let urn = Urn::new("notifications", "notification", "2");

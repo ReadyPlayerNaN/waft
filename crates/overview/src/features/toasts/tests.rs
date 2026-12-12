@@ -48,6 +48,7 @@ fn notification(ttl: Option<u64>) -> Notification {
         workspace: None,
         suppress_toast: false,
         ttl,
+        image: None,
     }
 }
 
@@ -159,6 +160,7 @@ fn retired_card_ignores_late_hover_and_click() {
         &[],
         &[],
         NotificationUrgency::Normal,
+        None,
         Some(80),
         ExpandLabels {
             show_more: "Show more",

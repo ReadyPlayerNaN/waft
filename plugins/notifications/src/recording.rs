@@ -173,6 +173,7 @@ mod tests {
             workspace: None,
             suppress_toast: false,
             ttl: None,
+            image: None,
         }
     }
 

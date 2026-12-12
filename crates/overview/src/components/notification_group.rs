@@ -42,6 +42,7 @@ pub struct NotificationData {
     pub icon_hints: Vec<NotificationIconHint>,
     pub actions: Vec<NotificationAction>,
     pub urgency: NotificationUrgency,
+    pub image: Option<String>,
 }
 
 /// A group of notifications from the same application.
@@ -351,6 +352,7 @@ impl NotificationGroup {
                     &notif.icon_hints,
                     &notif.actions,
                     notif.urgency,
+                    notif.image.as_deref(),
                     None,
                     ExpandLabels {
                         show_more: &crate::i18n::t("notification-card-show-more"),

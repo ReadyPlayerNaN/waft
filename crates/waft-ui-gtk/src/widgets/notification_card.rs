@@ -64,6 +64,7 @@ impl NotificationCard {
         icon_hints: &[NotificationIconHint],
         actions: &[NotificationAction],
         urgency: NotificationUrgency,
+        image: Option<&str>,
         toast_ttl: Option<u64>,
         expand_labels: ExpandLabels<'_>,
         window_resize_callback: Option<Rc<dyn Fn()>>,
@@ -148,12 +149,31 @@ impl NotificationCard {
         expanded_label.set_markup(&prepared_desc);
         connect_label_link_handler(&expanded_label);
 
+        // Attached preview image (expanded view only)
+        let preview = image.map(gtk::Picture::for_filename);
+        if let Some(ref picture) = preview {
+            picture.set_height_request(200);
+            picture.set_can_shrink(true);
+            picture.set_halign(gtk::Align::Fill);
+            picture.set_visible(false);
+        }
+
         let expand_revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
             .transition_duration(200)
             .reveal_child(false)
             .build();
-        expand_revealer.set_child(Some(&expanded_label));
+        if let Some(ref picture) = preview {
+            let image_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(4)
+                .build();
+            image_box.append(&expanded_label);
+            image_box.append(picture);
+            expand_revealer.set_child(Some(&image_box));
+        } else {
+            expand_revealer.set_child(Some(&expanded_label));
+        }
 
         let expand_button = gtk::Button::builder()
             .label(expand_labels.show_more)
@@ -167,12 +187,16 @@ impl NotificationCard {
             let desc_label = description_label.clone();
             let exp_revealer = expand_revealer.clone();
             let btn = expand_button.clone();
+            let preview_ref = preview.clone();
             let labels = (expand_labels.show_more.to_string(), expand_labels.show_less.to_string());
             expand_button.connect_clicked(move |_| {
                 let revealing = !exp_revealer.reveals_child();
                 exp_revealer.set_reveal_child(revealing);
                 desc_label.set_visible(!revealing);
                 btn.set_label(if revealing { &labels.1 } else { &labels.0 });
+                if let Some(ref picture) = preview_ref {
+                    picture.set_visible(revealing);
+                }
             });
         }
 

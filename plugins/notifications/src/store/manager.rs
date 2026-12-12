@@ -306,8 +306,10 @@ fn normalize_icon_name(input: &str) -> String {
 /// Derive icon hints from an ingressed notification.
 pub fn derive_icon_hints(notification: &IngressedNotification) -> Vec<NotificationIcon> {
     let mut out = Vec::new();
-    if let Some(bytes) = &notification.hints.image_data {
-        out.push(NotificationIcon::Bytes(bytes.clone()));
+    if let Some(image) = &notification.hints.image_data {
+        // The daemon binary converts raw image-data to a PNG file before
+        // ingest; this branch only serves direct store ingestion (tests).
+        out.push(NotificationIcon::Bytes(image.bytes.clone()));
     }
     // image-path hint can be a file path OR an icon name per freedesktop spec
     if let Some(path) = &notification.hints.image_path {

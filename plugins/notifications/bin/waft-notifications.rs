@@ -135,7 +135,7 @@ fn main() -> Result<()> {
         tokio::spawn(async move {
             while let Ok(event) = ingress_rx.recv_async().await {
                 match event {
-                    IngressEvent::Notify { notification } => {
+                    IngressEvent::Notify { mut notification } => {
                         // 1. Match notification against filter groups
                         let matched_group = filter_handle.match_notification(&notification);
 
@@ -188,6 +188,20 @@ fn main() -> Result<()> {
                             policy.evaluate(&ctx)
                         };
 
+                        // 4.5 Convert raw image-data pixels to a PNG file in
+                        // the state dir; the entity then carries a path
+                        // instead of megabytes of base64 over the socket.
+                        if notification.hints.image_data.is_some() {
+                            eprintln!("[probe] image-data present id={}", notification.id);
+                        }
+                        if let Some(image) = notification.hints.image_data.take()
+                            && let Some(path) = waft_plugin_notifications::store::persist::write_image_png(notification.id, &image)
+                        {
+                            eprintln!("[probe] wrote {}", path.display());
+                            notification.hints.image_path =
+                                Some(path.to_string_lossy().into_owned().into());
+                        }
+
                         // 5. Record notification (if recording is active)
                         {
                             let urn_str = format!(
@@ -196,6 +210,11 @@ fn main() -> Result<()> {
                             );
                             let proto_notif = waft_protocol::entity::notification::Notification {
                                 title: notification.title.to_string(),
+                                image: notification
+                                    .hints
+                                    .image_path
+                                    .as_ref()
+                                    .map(|p| p.to_string()),
                                 description: notification.description.to_string(),
                                 app_name: notification
                                     .app_name
@@ -233,13 +252,6 @@ fn main() -> Result<()> {
                                     .collect(),
                                 icon_hints: {
                                     let mut hints = Vec::new();
-                                    if let Some(ref data) = notification.hints.image_data {
-                                        hints.push(
-                                            waft_protocol::entity::notification::NotificationIconHint::Bytes(
-                                                data.clone(),
-                                            ),
-                                        );
-                                    }
                                     if let Some(ref path) = notification.hints.image_path {
                                         hints.push(
                                             waft_protocol::entity::notification::NotificationIconHint::FilePath(

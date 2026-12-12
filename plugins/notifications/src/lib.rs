@@ -294,6 +294,12 @@ impl Plugin for NotificationsPlugin {
 
             let proto_notif = proto::Notification {
                 title: notif.title.to_string(),
+                image: notif.icon_hints.iter().find_map(|icon| match icon {
+                    crate::types::NotificationIcon::FilePath(path) => {
+                        Some(path.to_string_lossy().into_owned())
+                    }
+                    _ => None,
+                }),
                 description: notif.description.to_string(),
                 app_name: notif
                     .app

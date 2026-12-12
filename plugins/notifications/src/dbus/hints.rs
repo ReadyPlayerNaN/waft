@@ -21,16 +21,119 @@ pub enum HintValue {
     U32(u32),
     String(String),
     Bytes(Vec<u8>),
+    /// `image-data` hint per spec: struct (iiibiiay) with raw GDK-pixbuf
+    /// style pixels.
+    Image(RawImage),
+}
+
+/// Raw pixel payload of the `image-data` hint.
+#[derive(Clone, Debug)]
+pub struct RawImage {
+    pub width: i32,
+    pub height: i32,
+    pub rowstride: i32,
+    pub has_alpha: bool,
+    pub bits_per_sample: i32,
+    pub channels: i32,
+    pub bytes: Vec<u8>,
+}
+
+impl RawImage {
+    /// Encode the raw pixels as PNG bytes. Returns None for unsupported
+    /// formats (anything but 8-bit RGB/RGBA).
+    pub fn encode_png(&self) -> Option<Vec<u8>> {
+        use png::ColorType;
+        if self.bits_per_sample != 8 || self.width <= 0 || self.height <= 0 {
+            return None;
+        }
+        let color_type = match self.channels {
+            3 => ColorType::Rgb,
+            4 => ColorType::Rgba,
+            _ => return None,
+        };
+        // Copy row by row to honor the rowstride padding.
+        let src_row = self.rowstride as usize;
+        let dst_row = self.width as usize * self.channels as usize;
+        let mut packed = Vec::with_capacity(dst_row * self.height as usize);
+        let bytes = &self.bytes;
+        for y in 0..self.height as usize {
+            let start = y * src_row;
+            let end = start + dst_row;
+            let Some(row) = bytes.get(start..end) else {
+                return None;
+            };
+            packed.extend_from_slice(row);
+        }
+        // GDK pixbuf byte order for 4 channels is BGRA; PNG wants RGBA.
+        if color_type == ColorType::Rgba {
+            for px in packed.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut encoder = png::Encoder::new(&mut buf, self.width as u32, self.height as u32);
+            encoder.set_color(color_type);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().ok()?;
+            writer.write_image_data(&packed).ok()?;
+        }
+        Some(buf.into_inner())
+    }
+}
+
+fn decode_image_struct(value: &zvariant::Structure) -> Option<HintValue> {
+    let fields = value.fields();
+    log::debug!("[notifications/hints] image struct fields={}", fields.len());
+    if fields.len() != 7 {
+        return None;
+    }
+    let int_at = |i: usize| match &fields[i] {
+        Value::I32(v) => Some(*v),
+        _ => None,
+    };
+    let width = int_at(0)?;
+    let height = int_at(1)?;
+    let rowstride = int_at(2)?;
+    let Value::Bool(has_alpha) = &fields[3] else {
+        return None;
+    };
+    let bits_per_sample = int_at(4)?;
+    let channels = int_at(5)?;
+    let bytes = match &fields[6] {
+        Value::Array(a) => decode_bytes_array(a)?,
+        _ => return None,
+    };
+    let HintValue::Bytes(bytes) = bytes else {
+        return None;
+    };
+    Some(HintValue::Image(RawImage {
+        width,
+        height,
+        rowstride,
+        has_alpha: *has_alpha,
+        bits_per_sample,
+        channels,
+        bytes,
+    }))
 }
 
 fn decode_bytes_array(a: &Array<'_>) -> Option<HintValue> {
-    // Only accept `ay` (array of u8).
+    // Accept `ay` (array of u8). Variant-wrapped elements and small integers
+    // are tolerated too - some senders get the wire type wrong.
     let mut bytes: Vec<u8> = Vec::new();
     for item in a.iter() {
-        match item {
-            Value::U8(b) => bytes.push(*b),
+        let byte = match item {
+            Value::U8(b) => *b,
+            Value::Value(inner) => match inner.as_ref() {
+                Value::U8(b) => *b,
+                _ => return None,
+            },
+            Value::I32(i) if (0..=255).contains(i) => *i as u8,
+            Value::U32(i) if *i <= 255 => *i as u8,
             _ => return None,
-        }
+        };
+        bytes.push(byte);
     }
     if bytes.is_empty() {
         None
@@ -44,10 +147,17 @@ fn decode_hint_value(v: &OwnedValue) -> Option<HintValue> {
     // - bool, i32/u32, i64/u64, f64, string, bytes (ay).
     //
     // In zvariant v5, `OwnedValue::downcast_ref::<T>()` returns `Result<T, _>`.
-    let val: Value<'_> = match v.downcast_ref::<Value>() {
+    // Container values may come back wrapped in one or more variants.
+    let mut val: Value<'_> = match v.downcast_ref::<Value>() {
         Ok(r) => r,
         Err(_) => return None,
     };
+    for _ in 0..4 {
+        let Value::Value(inner) = &val else {
+            break;
+        };
+        val = inner.as_ref().try_clone().ok()?;
+    }
 
     match val {
         Value::Bool(b) => Some(HintValue::Bool(b)),
@@ -64,7 +174,11 @@ fn decode_hint_value(v: &OwnedValue) -> Option<HintValue> {
         Value::Str(s) => Some(HintValue::String(s.to_string())),
         Value::Signature(s) => Some(HintValue::String(s.to_string())),
         Value::Array(ref a) => decode_bytes_array(a),
-        _ => None,
+        Value::Structure(ref st) => decode_image_struct(st),
+        ref v => {
+            log::debug!("[notifications/hints] hint not decoded: {v}");
+            None
+        }
     }
 }
 
@@ -87,7 +201,7 @@ pub struct Hints {
     /// Raw category string preserved for sound policy rule matching.
     pub category_raw: Option<Arc<str>>,
     pub desktop_entry: Option<Arc<str>>,
-    pub image_data: Option<Vec<u8>>,
+    pub image_data: Option<RawImage>,
     pub image_path: Option<Arc<str>>,
     pub resident: bool,
     pub sound_file: Option<Arc<str>>,
@@ -149,9 +263,9 @@ fn get_urgency(hints: &HashMap<String, HintValue>) -> NotificationUrgency {
     }
 }
 
-fn get_bytes_hint(hints: &HashMap<String, HintValue>, key: &str) -> Option<Vec<u8>> {
+fn get_image_hint(hints: &HashMap<String, HintValue>, key: &str) -> Option<RawImage> {
     hints.get(key).and_then(|v| match v {
-        HintValue::Bytes(b) => Some(b.clone()),
+        HintValue::Image(img) => Some(img.clone()),
         _ => None,
     })
 }
@@ -188,7 +302,7 @@ pub fn parse_hints(hints: &HashMap<String, HintValue>) -> Result<Hints> {
             .map_err(anyhow::Error::msg)?,
         category_raw,
         desktop_entry: get_str_hint(hints, "desktop-entry"),
-        image_data: get_bytes_hint(hints, "image-data"),
+        image_data: get_image_hint(hints, "image-data"),
         image_path: get_str_hint(hints, "image-path"),
         resident: get_bool_hint(hints, "resident"),
         sound_file: get_str_hint(hints, "sound-file"),
@@ -242,3 +356,76 @@ mod tests {
         assert_eq!(parsed.urgency, NotificationUrgency::Normal);
     }
 }
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    fn sample_raw() -> RawImage {
+        // 2x2 BGRA (GDK pixbuf byte order): red, green, blue, white
+        RawImage {
+            width: 2,
+            height: 2,
+            rowstride: 8,
+            has_alpha: true,
+            bits_per_sample: 8,
+            channels: 4,
+            bytes: vec![
+                0, 0, 255, 255, 0, 255, 0, 255, //
+                255, 0, 0, 255, 255, 255, 255, 255,
+            ],
+        }
+    }
+
+    #[test]
+    fn png_encode_survives_rowstride_and_bgra_swap() {
+        let raw = sample_raw();
+        let png_bytes = raw.encode_png().expect("encode");
+        let decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+        let mut reader = decoder.read_info().expect("reader");
+        let info = reader.info();
+        assert_eq!((info.width, info.height), (2, 2));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let mut out = vec![0; info.width as usize * info.height as usize * 4];
+        reader.next_frame(&mut out).expect("frame");
+        // After BGRA->RGBA swap the first pixel is pure red with alpha 255.
+        assert_eq!(&out[..8], &[255, 0, 0, 255, 0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn image_struct_hint_decodes() {
+        let st = zvariant::StructureBuilder::new()
+            .add_field(8i32)
+            .add_field(8i32)
+            .add_field(32i32)
+            .add_field(true)
+            .add_field(8i32)
+            .add_field(4i32)
+            .add_field(zvariant::Array::from(vec![Value::U8(1), Value::U8(2)]))
+            .build()
+            .expect("structure");
+        let owned = OwnedValue::try_from(Value::Structure(st)).expect("owned");
+        match decode_hint_value(&owned) {
+            Some(HintValue::Image(img)) => {
+                assert_eq!(img.width, 8);
+                assert_eq!(img.channels, 4);
+                assert_eq!(img.bytes, vec![1, 2]);
+            }
+            other => panic!("expected image hint, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unsupported_layouts_are_rejected() {
+        let mut raw = sample_raw();
+        raw.bits_per_sample = 16;
+        assert!(raw.encode_png().is_none());
+        let mut raw = sample_raw();
+        raw.channels = 1;
+        assert!(raw.encode_png().is_none());
+        let mut raw = sample_raw();
+        raw.bytes.truncate(4);
+        assert!(raw.encode_png().is_none());
+    }
+}
+

@@ -188,6 +188,7 @@ impl ToastManager {
             &item.entity.icon_hints,
             &item.entity.actions,
             item.entity.urgency,
+            item.entity.image.as_deref(),
             ttl,
             ExpandLabels {
                 show_more: &crate::i18n::t("notification-card-show-more"),

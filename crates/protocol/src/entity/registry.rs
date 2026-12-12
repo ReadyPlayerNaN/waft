@@ -1294,6 +1294,7 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                 ),
                 opt_prop("workspace", "string", "Source workspace name"),
                 prop("suppress_toast", "bool", "Whether to suppress toast popup"),
+                prop("image", "string", "Path to the preview image, if any"),
             ],
             actions: &[
                 action("dismiss", "Dismiss the notification"),

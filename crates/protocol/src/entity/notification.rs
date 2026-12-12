@@ -30,6 +30,11 @@ pub struct Notification {
     /// Positive values come from the D-Bus Notify() expire_timeout parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<u64>,
+    /// Path to a preview image extracted from the `image-data`/`image-path`
+    /// hints. The plugin writes raw pixels to a PNG in its state dir, so the
+    /// entity carries a path instead of megabytes of base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
 }
 
 /// Notification urgency level per the freedesktop specification.
@@ -100,6 +105,7 @@ mod tests {
             workspace: None,
             suppress_toast: false,
             ttl: None,
+            image: None,
         };
         let json = serde_json::to_value(&notification).expect("expected value");
         let decoded: Notification = serde_json::from_value(json).expect("expected value");
@@ -121,6 +127,7 @@ mod tests {
             workspace: Some("Engineering".to_string()),
             suppress_toast: false,
             ttl: None,
+            image: None,
         };
         let json = serde_json::to_value(&notification).expect("expected value");
         let decoded: Notification = serde_json::from_value(json).expect("expected value");
@@ -161,6 +168,7 @@ mod tests {
             workspace: None,
             suppress_toast: false,
             ttl: None,
+            image: None,
         };
         let json = serde_json::to_value(&notification).expect("expected value");
         let decoded: Notification = serde_json::from_value(json).expect("expected value");
@@ -182,6 +190,7 @@ mod tests {
             workspace: None,
             suppress_toast: false,
             ttl: Some(5000),
+            image: None,
         };
         let json = serde_json::to_value(&notification).expect("expected value");
         assert_eq!(json["ttl"], 5000);
@@ -204,6 +213,7 @@ mod tests {
             workspace: None,
             suppress_toast: false,
             ttl: None,
+            image: None,
         };
         let json = serde_json::to_value(&notification).expect("expected value");
         assert!(

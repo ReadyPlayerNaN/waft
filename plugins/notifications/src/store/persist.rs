@@ -27,6 +27,57 @@ fn db_path() -> Option<PathBuf> {
     dirs::state_dir().map(|d| d.join("waft").join("notifications.db"))
 }
 
+/// Directory holding notification preview images, next to the database.
+pub(crate) fn images_dir() -> Option<PathBuf> {
+    dirs::state_dir().map(|d| d.join("waft").join("notifications").join("images"))
+}
+
+/// Encode a spec `image-data` payload as PNG into the images dir, returning
+/// the file path. Returns None when the payload is unsupported or the disk
+/// write fails - preview images must never break notification delivery.
+pub fn write_image_png(
+    id: u64,
+    image: &crate::dbus::hints::RawImage,
+) -> Option<PathBuf> {
+    // Paranoia cap: reject absurd payloads before encoding.
+    if image.bytes.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let bytes = image.encode_png()?;
+    let dir = images_dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{id}.png"));
+    std::fs::write(&path, bytes).ok()?;
+    Some(path)
+}
+
+/// Remove preview images whose notification is no longer in the panel.
+pub(crate) fn prune_images(referenced_ids: &[u64]) {
+    let Some(dir) = images_dir() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".png") else {
+            continue;
+        };
+        let Ok(id) = stem.parse::<u64>() else {
+            continue;
+        };
+        if !referenced_ids.contains(&id)
+            && std::fs::remove_file(entry.path()).is_err()
+        {
+            log::debug!("[notifications/persist] failed to prune {}", entry.path().display());
+        }
+    }
+}
+
 /// Open (or create) the database with a WAL journal for cheap write-throughs.
 fn open(path: &std::path::Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
@@ -337,6 +388,8 @@ impl PanelPersistence {
         if let Some(conn) = conn_guard.as_ref() {
             if let Err(e) = write_panel(conn, &rows) {
                 log::warn!("[notifications/persist] write failed: {e}");
+            } else {
+                prune_images(&rows.iter().map(|r| r.id).collect::<Vec<_>>());
             }
         }
     }
