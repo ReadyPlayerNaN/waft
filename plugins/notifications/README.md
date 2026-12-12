@@ -72,6 +72,7 @@ Requests the name with `REPLACE_EXISTING` and `ALLOW_REPLACEMENT` flags. If anot
 
 ## Features
 
+- **Persistence**: The panel is written through to `~/.local/state/waft/notifications.db` (SQLite, WAL) and restored on daemon start. Restored notifications refill the overview without replaying toasts; transient notifications are never persisted, and at most 100 newest rows are kept. The D-Bus id allocator starts above restored ids
 - **TTL expiration**: Sleep-to-deadline timer removes notifications after a positive sender-specified `expire_timeout` elapses (no polling). With no sender deadline, notifications remain in the overview until dismissed, acted on, or closed by the sender. The overview's toast countdown only hides the popup; it does not delete the notification. Expiration reports `NotificationClosed(EXPIRED)` to the sender
 - **Panel cap**: At most 100 notifications stay in the panel; the oldest entries are evicted and reported as expired when a new notification overflows the cap
 - **Notification grouping**: Groups notifications by application identifier

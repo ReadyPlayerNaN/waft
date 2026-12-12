@@ -24,6 +24,7 @@ fn i18n() -> &'static waft_i18n::I18n {
 }
 
 use waft_plugin_notifications::NotificationsPlugin;
+use waft_plugin_notifications::ingest_with_cap;
 use waft_plugin_notifications::config;
 use waft_plugin_notifications::dbus::client::{IngressEvent, OutboundEvent, close_reasons};
 use waft_plugin_notifications::dbus::server::NotificationsDbusServer;
@@ -31,6 +32,7 @@ use waft_plugin_notifications::filter;
 use waft_plugin_notifications::sound::player::SoundPlayer;
 use waft_plugin_notifications::sound::policy::{NotificationContext, SoundDecision};
 use waft_plugin_notifications::store::{NotificationOp, State, process_op};
+use waft_plugin_notifications::store::persist::PanelPersistence;
 use waft_plugin_notifications::ttl;
 use waft_protocol::entity::notification::{
     DND_ENTITY_TYPE, NOTIFICATION_ENTITY_TYPE, RECORDING_ENTITY_TYPE,
@@ -83,9 +85,16 @@ fn main() -> Result<()> {
         // Load recording configuration
         let recording_config = config::load_recording_config();
 
+        // Restore persisted panel notifications before anything serves state;
+        // restored rows come back with suppress_toast so they refill the
+        // overview without replaying toasts.
+        let persistence = PanelPersistence::open(state.clone());
+        let next_id = persistence.restore();
+
         // Create the plugin with filter, sound, and recording config
         let plugin = NotificationsPlugin::new(
             state.clone(),
+            persistence.clone(),
             outbound_tx.clone(),
             groups,
             profiles,
@@ -107,7 +116,7 @@ fn main() -> Result<()> {
             .context("failed to create D-Bus server")?;
 
         dbus_server
-            .start(ingress_tx, outbound_rx)
+            .start(next_id as u32, ingress_tx, outbound_rx)
             .await
             .context("failed to start D-Bus server")?;
 
@@ -118,6 +127,7 @@ fn main() -> Result<()> {
         let ingress_state = state.clone();
         let ingress_notifier = notifier.clone();
         let ingress_outbound_tx = outbound_tx.clone();
+        let ingress_persistence = persistence.clone();
         let ingress_sound_policy = sound_policy_handle;
         let ingress_sound_player = sound_player.clone();
         let ttl_wake = Arc::new(tokio::sync::Notify::new());
@@ -259,17 +269,35 @@ fn main() -> Result<()> {
                             ingress_recorder.record(&proto_notif, &urn_str);
                         }
 
-                        // 6. Mutate state and apply suppress_toast
+                        // 6. Mutate state and apply suppress_toast; the cap
+                        // may evict the oldest panel entries.
                         let notif_id = notification.id;
-                        {
+                        let evicted = {
                             let mut guard = ingress_state.lock_or_recover();
-                            process_op(&mut guard, NotificationOp::Ingress(notification), i18n());
+                            let evicted = ingest_with_cap(
+                                &mut guard,
+                                *notification,
+                                i18n(),
+                            );
                             if filter_actions.no_toast
                                 && let Some(stored) = guard.notifications.get_mut(&notif_id)
                             {
                                 stored.suppress_toast = true;
                             }
+                            evicted
+                        };
+                        for evicted_id in evicted {
+                            if ingress_outbound_tx
+                                .send(OutboundEvent::NotificationClosed {
+                                    id: evicted_id as u32,
+                                    reason: close_reasons::EXPIRED,
+                                })
+                                .is_err()
+                            {
+                                log::warn!("[notifications] outbound channel closed on cap eviction");
+                            }
                         }
+                        ingress_persistence.sync();
 
                         // 6. Play sound AFTER state mutation (non-blocking)
                         if let SoundDecision::Play(sound_id) = sound_decision {
@@ -289,6 +317,7 @@ fn main() -> Result<()> {
                             let mut guard = ingress_state.lock_or_recover();
                             process_op(&mut guard, NotificationOp::NotificationRetract(id as u64), i18n());
                         }
+                        ingress_persistence.sync();
                         if ingress_outbound_tx
                             .send(OutboundEvent::NotificationClosed {
                                 id,
@@ -311,8 +340,15 @@ fn main() -> Result<()> {
         let ttl_notifier = notifier.clone();
         let ttl_outbound_tx = outbound_tx;
         tokio::spawn(async move {
-            ttl::run_ttl_expiration(ttl_state, ttl_notifier, ttl_wake, ttl_outbound_tx, i18n())
-                .await;
+            ttl::run_ttl_expiration(
+                ttl_state,
+                ttl_notifier,
+                ttl_wake,
+                ttl_outbound_tx,
+                persistence.clone(),
+                i18n(),
+            )
+            .await;
             log::warn!("[notifications] TTL expiration loop exited");
         });
 

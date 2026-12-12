@@ -51,13 +51,18 @@ impl NotificationsDbusServer {
     /// - request (and attempt to replace) `org.freedesktop.Notifications` if it is already owned
     /// - export `/org/freedesktop/Notifications`
     /// - spawn a background task translating `OutboundEvent` -> DBus signals
+    ///
+    /// `start_id` seeds the D-Bus id allocator above any notification ids
+    /// restored from the persistence database.
     pub async fn start(
         &mut self,
+        start_id: u32,
         ingress_tx: Sender<IngressEvent>,
         outbound_rx: Receiver<OutboundEvent>,
     ) -> Result<()> {
         info!("Starting notifications service");
 
+        self.next_id.store(start_id.max(1), Ordering::Relaxed);
         let service = NotificationsService::new(self.next_id.clone(), ingress_tx);
 
         let name = WellKnownName::try_from(BUS_NAME)

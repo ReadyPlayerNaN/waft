@@ -25,6 +25,7 @@ pub async fn run_ttl_expiration(
     notifier: EntityNotifier,
     wake: Arc<Notify>,
     outbound_tx: Sender<OutboundEvent>,
+    persistence: crate::store::persist::PanelPersistence,
     i18n: &'static waft_i18n::I18n,
 ) {
     loop {
@@ -68,6 +69,7 @@ pub async fn run_ttl_expiration(
                                 log::warn!("[notifications/ttl] outbound channel closed");
                             }
                         }
+                        persistence.sync();
                         notifier.notify();
                     }
                 }

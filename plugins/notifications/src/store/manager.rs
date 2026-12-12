@@ -151,6 +151,18 @@ fn reconcile_group_on_ingress(
     state.archive.insert(group_id, ItemLifecycle::Visible);
 }
 
+/// Panel and group bookkeeping for a notification restored from the
+/// persistence database. Restored rows get no TTL deadline (the panel cap
+/// bounds them) and keep `suppress_toast` set by the persist layer.
+pub fn restore_notification(state: &mut State, n: Notification) {
+    let group_id = n.app_ident();
+    let app_title = n.app_title();
+    let id = n.id;
+    state.notifications.insert(id, n);
+    state.panel_notifications.insert(id, ItemLifecycle::Visible);
+    reconcile_group_on_ingress(state, id, group_id, app_title);
+}
+
 fn create_notification(n: &IngressedNotification, i18n: &waft_i18n::I18n) -> Notification {
     let mut notification = Notification {
         actions: derive_actions(n),

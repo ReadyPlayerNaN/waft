@@ -99,6 +99,7 @@ impl FilterHandle {
 /// Notifications plugin implementing the entity-based `Plugin` trait.
 pub struct NotificationsPlugin {
     state: Arc<StdMutex<State>>,
+    persistence: store::persist::PanelPersistence,
     outbound_tx: flume::Sender<OutboundEvent>,
     groups: Arc<StdMutex<Vec<NotificationGroup>>>,
     profiles: Arc<StdMutex<Vec<NotificationProfile>>>,
@@ -117,6 +118,7 @@ impl NotificationsPlugin {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         state: Arc<StdMutex<State>>,
+        persistence: store::persist::PanelPersistence,
         outbound_tx: flume::Sender<OutboundEvent>,
         groups: Vec<NotificationGroup>,
         profiles: Vec<NotificationProfile>,
@@ -130,6 +132,7 @@ impl NotificationsPlugin {
         let gallery = sound::gallery::SoundGallery::scan();
 
         Self {
+            persistence,
             state,
             outbound_tx,
             groups: Arc::new(StdMutex::new(groups)),
@@ -180,13 +183,9 @@ impl NotificationsPlugin {
     pub fn process_ingress(&self, notification: IngressedNotification) {
         let evicted = {
             let mut guard = self.state.lock_or_recover();
-            process_op(
-                &mut guard,
-                NotificationOp::Ingress(Box::new(notification)),
-                self.i18n,
-            );
-            evict_oldest_beyond_cap(&mut guard, self.i18n)
+            ingest_with_cap(&mut guard, notification, self.i18n)
         };
+        self.persistence.sync();
         // Oldest panel entries pushed out by the cap report as expired so
         // senders waiting on NotificationClosed are not left hanging.
         for id in evicted {
@@ -205,12 +204,15 @@ impl NotificationsPlugin {
 
     /// Process a CloseNotification D-Bus call.
     pub fn process_close(&self, id: u32) {
-        let mut guard = self.state.lock_or_recover();
-        process_op(
-            &mut guard,
-            NotificationOp::NotificationRetract(id as u64),
-            self.i18n,
-        );
+        {
+            let mut guard = self.state.lock_or_recover();
+            process_op(
+                &mut guard,
+                NotificationOp::NotificationRetract(id as u64),
+                self.i18n,
+            );
+        }
+        self.persistence.sync();
         // Emit the close signal on the D-Bus side
         if self
             .outbound_tx
@@ -477,6 +479,7 @@ impl Plugin for NotificationsPlugin {
                         self.i18n,
                     );
                 }
+                self.persistence.sync();
 
                 if self
                     .outbound_tx
@@ -506,6 +509,8 @@ impl Plugin for NotificationsPlugin {
                     NotificationOp::NotificationDismiss(id),
                     self.i18n,
                 );
+                drop(guard);
+                self.persistence.sync();
 
                 if self
                     .outbound_tx
@@ -551,6 +556,7 @@ impl Plugin for NotificationsPlugin {
                             self.i18n,
                         );
                     }
+                    self.persistence.sync();
                 }
 
                 // Emit ActionInvoked always
@@ -808,6 +814,24 @@ impl Plugin for NotificationsPlugin {
     }
 }
 
+/// Ingest a notification and enforce the panel cap in one step.
+///
+/// Returns the ids evicted by the cap (oldest first) so callers can report
+/// expiration to the senders. The ingress monitor task in the binary uses
+/// this instead of a bare `process_op`, which would skip the cap.
+pub fn ingest_with_cap(
+    state: &mut store::State,
+    notification: IngressedNotification,
+    i18n: &'static waft_i18n::I18n,
+) -> Vec<u64> {
+    process_op(
+        state,
+        NotificationOp::Ingress(Box::new(notification)),
+        i18n,
+    );
+    evict_oldest_beyond_cap(state, i18n)
+}
+
 /// Enforce the panel cap: remove the oldest panel entries until within
 /// bounds. Returns the evicted notification ids so callers can report
 /// expiration to the senders.
@@ -865,7 +889,8 @@ mod tests {
         tx: flume::Sender<OutboundEvent>,
     ) -> NotificationsPlugin {
         NotificationsPlugin::new(
-            state,
+            state.clone(),
+            store::persist::PanelPersistence::disabled(state),
             tx,
             Vec::new(),
             Vec::new(),
@@ -1155,7 +1180,8 @@ mod tests {
         }];
 
         let plugin = NotificationsPlugin::new(
-            state,
+            state.clone(),
+            store::persist::PanelPersistence::disabled(state),
             tx,
             groups,
             Vec::new(),
@@ -1210,7 +1236,8 @@ mod tests {
         }];
 
         let plugin = NotificationsPlugin::new(
-            state,
+            state.clone(),
+            store::persist::PanelPersistence::disabled(state),
             tx,
             Vec::new(),
             profiles,
