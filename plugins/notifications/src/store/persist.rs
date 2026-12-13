@@ -37,7 +37,7 @@ pub(crate) fn images_dir() -> Option<PathBuf> {
 /// write fails - preview images must never break notification delivery.
 pub fn write_image_png(
     id: u64,
-    image: &crate::dbus::hints::RawImage,
+    image: &crate::dbus::image::RawImage,
 ) -> Option<PathBuf> {
     // Paranoia cap: reject absurd payloads before encoding.
     if image.bytes.len() > 16 * 1024 * 1024 {

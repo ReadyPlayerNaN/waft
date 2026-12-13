@@ -191,15 +191,20 @@ fn main() -> Result<()> {
                         // 4.5 Convert raw image-data pixels to a PNG file in
                         // the state dir; the entity then carries a path
                         // instead of megabytes of base64 over the socket.
-                        if notification.hints.image_data.is_some() {
-                            eprintln!("[probe] image-data present id={}", notification.id);
-                        }
-                        if let Some(image) = notification.hints.image_data.take()
-                            && let Some(path) = waft_plugin_notifications::store::persist::write_image_png(notification.id, &image)
-                        {
-                            eprintln!("[probe] wrote {}", path.display());
-                            notification.hints.image_path =
-                                Some(path.to_string_lossy().into_owned().into());
+                        // The encode runs on the blocking pool so a large
+                        // payload cannot stall this ingest loop.
+                        if let Some(image) = notification.hints.image_data.take() {
+                            let id = notification.id;
+                            let written = tokio::task::spawn_blocking(move || {
+                                waft_plugin_notifications::store::persist::write_image_png(id, &image)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            if let Some(path) = written {
+                                notification.hints.image_path =
+                                    Some(path.to_string_lossy().into_owned().into());
+                            }
                         }
 
                         // 5. Record notification (if recording is active)
