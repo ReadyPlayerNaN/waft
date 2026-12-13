@@ -197,6 +197,12 @@ fn categories() -> Vec<SidebarCategory> {
                     visible: true,
                 },
                 SidebarItem {
+                    page_id: "activity",
+                    title: t("settings-activity"),
+                    icon: "media-record-symbolic",
+                    visible: true,
+                },
+                SidebarItem {
                     page_id: "services",
                     title: t("settings-services"),
                     icon: "system-run-symbolic",
