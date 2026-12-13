@@ -20,3 +20,7 @@ fn i18n() -> &'static I18n {
 pub fn t(id: &str) -> String {
     i18n().t(id)
 }
+
+pub fn t_args(id: &str, args: &[(&str, &str)]) -> String {
+    i18n().t_args(id, args)
+}

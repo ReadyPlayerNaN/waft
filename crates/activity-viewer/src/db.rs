@@ -1,7 +1,8 @@
 //! Read-only access to the activity log database.
 //!
 //! The activity daemon owns the database and keeps it in WAL mode, so this
-//! viewer opens it read-only and never blocks recording. Intervals are
+//! viewer reads it while recording continues. Deleting periods opens a
+//! separate read-write connection (see `window.rs`). Intervals are
 //! attributed to the local day of their `start_ms` (an interval crossing
 //! midnight appears in full on its starting day).
 
@@ -17,11 +18,16 @@ pub fn db_path() -> Option<PathBuf> {
 /// One recorded interval as shown in the timeline.
 #[derive(Debug, Clone)]
 pub struct IntervalRow {
+    pub id: i64,
     pub kind: String,
+    pub category: String,
     pub app_id: Option<String>,
     pub title: Option<String>,
     pub start_ms: i64,
     pub end_ms: i64,
+    /// Free-form note authored in the viewer; `None` when absent or when
+    /// the database predates the column.
+    pub note: Option<String>,
 }
 
 impl IntervalRow {
@@ -31,28 +37,29 @@ impl IntervalRow {
     }
 }
 
-/// Everything the day view shows for one date.
+/// Everything the range view shows for one `[from, to]` selection
+/// (`to` inclusive; `None` bounds are unbounded).
 #[derive(Debug, Default)]
-pub struct DayData {
+pub struct RangeData {
     pub intervals: Vec<IntervalRow>,
-    /// `(app_id, total_ms)` sorted by total descending.
-    pub app_totals: Vec<(String, i64)>,
-    pub active_ms: i64,
+    /// `(app_id, category, total_ms)` sorted by total descending.
+    pub app_totals: Vec<(String, String, i64)>,
+    pub active_work_ms: i64,
+    pub active_other_ms: i64,
     pub idle_ms: i64,
     pub locked_ms: i64,
     /// False when the database is missing or unreadable.
     pub db_available: bool,
 }
 
-fn day_bounds_ms(day: NaiveDate) -> (i64, i64) {
-    let start = day
-        .and_hms_opt(0, 0, 0)
-        .expect("midnight is a valid time");
-    let next = day
-        .succ_opt()
-        .expect("date far from NaiveDate limits")
-        .and_hms_opt(0, 0, 0)
-        .expect("midnight is a valid time");
+impl RangeData {
+    pub fn interval_count(&self) -> usize {
+        self.intervals.len()
+    }
+}
+
+/// Local epoch-ms bounds `[start, end)` of one inclusive date range.
+fn range_bounds_ms(from: Option<NaiveDate>, to: Option<NaiveDate>) -> (Option<i64>, Option<i64>) {
     let to_ms = |t: chrono::NaiveDateTime| {
         chrono::Local
             .from_local_datetime(&t)
@@ -60,17 +67,20 @@ fn day_bounds_ms(day: NaiveDate) -> (i64, i64) {
             .map(|dt| dt.timestamp_millis())
             .unwrap_or_else(|| t.and_utc().timestamp_millis())
     };
-    (to_ms(start), to_ms(next))
+    let lower = from.and_then(|d| d.and_hms_opt(0, 0, 0)).map(to_ms);
+    // `to` is inclusive: upper bound is the next day's midnight.
+    let upper = to.and_then(|d| d.succ_opt()).and_then(|d| d.and_hms_opt(0, 0, 0)).map(to_ms);
+    (lower, upper)
 }
 
-/// Load one local day from the database.
-pub fn load_day(day: NaiveDate) -> DayData {
+/// Load one date range from the database.
+pub fn load_range(from: Option<NaiveDate>, to: Option<NaiveDate>) -> RangeData {
     let Some(path) = db_path() else {
         log::warn!("[activity-viewer] no state dir, showing empty view");
-        return DayData::default();
+        return RangeData::default();
     };
     if !path.exists() {
-        return DayData::default();
+        return RangeData::default();
     }
 
     let conn = match rusqlite::Connection::open_with_flags(
@@ -80,30 +90,62 @@ pub fn load_day(day: NaiveDate) -> DayData {
         Ok(conn) => conn,
         Err(e) => {
             log::warn!("[activity-viewer] cannot open {path:?}: {e}");
-            return DayData::default();
+            return RangeData::default();
         }
     };
 
-    let (from_ms, until_ms) = day_bounds_ms(day);
-    let mut data = DayData {
+    let (lower, upper) = range_bounds_ms(from, to);
+    let mut data = RangeData {
         db_available: true,
-        ..DayData::default()
+        ..RangeData::default()
     };
 
-    let query = "SELECT kind, app_id, title, start_ms, end_ms \
-                 FROM intervals \
-                 WHERE start_ms >= ?1 AND start_ms < ?2 \
-                 ORDER BY start_ms";
-    let result = conn
-        .prepare(query)
+    // Legacy databases (pre-category daemon) lack the column; older rows
+    // are all "other". Same tolerance applies to `note` (viewer-authored).
+    let columns: Vec<String> = conn
+        .prepare("PRAGMA table_info(intervals)")
         .and_then(|mut stmt| {
-            stmt.query_map(rusqlite::params![from_ms, until_ms], |row| {
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .collect()
+        })
+        .unwrap_or_default();
+    let category_expr = if columns.iter().any(|name| name == "category") {
+        "COALESCE(category, 'other')"
+    } else {
+        "'other'"
+    };
+    let has_note = columns.iter().any(|name| name == "note");
+
+    let query = if has_note {
+        format!(
+            "SELECT id, kind, {category_expr}, app_id, title, start_ms, end_ms, note \
+             FROM intervals \
+             WHERE (?1 IS NULL OR start_ms >= ?1) \
+               AND (?2 IS NULL OR start_ms < ?2) \
+             ORDER BY start_ms"
+        )
+    } else {
+        format!(
+            "SELECT id, kind, {category_expr}, app_id, title, start_ms, end_ms, NULL \
+             FROM intervals \
+             WHERE (?1 IS NULL OR start_ms >= ?1) \
+               AND (?2 IS NULL OR start_ms < ?2) \
+             ORDER BY start_ms"
+        )
+    };
+    let result = conn
+        .prepare(&query)
+        .and_then(|mut stmt| {
+            stmt.query_map(rusqlite::params![lower, upper], |row| {
                 Ok(IntervalRow {
-                    kind: row.get(0)?,
-                    app_id: row.get(1)?,
-                    title: row.get(2)?,
-                    start_ms: row.get(3)?,
-                    end_ms: row.get(4)?,
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    category: row.get(2)?,
+                    app_id: row.get(3)?,
+                    title: row.get(4)?,
+                    start_ms: row.get(5)?,
+                    end_ms: row.get(6)?,
+                    note: row.get(7)?,
                 })
             })?
             .collect::<Result<Vec<_>, rusqlite::Error>>()
@@ -111,14 +153,20 @@ pub fn load_day(day: NaiveDate) -> DayData {
 
     match result {
         Ok(intervals) => {
-            let mut app_ms: std::collections::HashMap<String, i64> =
+            let mut app_ms: std::collections::HashMap<(String, String), i64> =
                 std::collections::HashMap::new();
             for row in &intervals {
                 match row.kind.as_str() {
                     "active" => {
-                        data.active_ms += row.duration_ms();
+                        if row.category == "work" {
+                            data.active_work_ms += row.duration_ms();
+                        } else {
+                            data.active_other_ms += row.duration_ms();
+                        }
                         if let Some(app) = &row.app_id {
-                            *app_ms.entry(app.clone()).or_default() += row.duration_ms();
+                            *app_ms
+                                .entry((app.clone(), row.category.clone()))
+                                .or_default() += row.duration_ms();
                         }
                     }
                     "idle" => data.idle_ms += row.duration_ms(),
@@ -126,8 +174,11 @@ pub fn load_day(day: NaiveDate) -> DayData {
                     other => log::warn!("[activity-viewer] unknown interval kind: {other}"),
                 }
             }
-            let mut totals: Vec<(String, i64)> = app_ms.into_iter().collect();
-            totals.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let mut totals: Vec<(String, String, i64)> = app_ms
+                .into_iter()
+                .map(|((app, cat), ms)| (app, cat, ms))
+                .collect();
+            totals.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
             data.app_totals = totals;
             data.intervals = intervals;
         }
@@ -137,6 +188,236 @@ pub fn load_day(day: NaiveDate) -> DayData {
     }
 
     data
+}
+
+/// Delete all intervals whose `start_ms` falls into the inclusive date
+/// range. Opens the database read-write; the daemon's own connection keeps
+/// working (WAL serializes writers). Returns the number of removed rows.
+pub fn delete_range(from: Option<NaiveDate>, to: Option<NaiveDate>) -> Result<usize, String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    delete_range_at(&path, from, to)
+}
+
+/// `delete_range` against an explicit database path (also used by tests).
+pub fn delete_range_at(
+    path: &std::path::Path,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+) -> Result<usize, String> {
+    let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let (lower, upper) = range_bounds_ms(from, to);
+    let removed = conn
+        .execute(
+            "DELETE FROM intervals \
+             WHERE (?1 IS NULL OR start_ms >= ?1) \
+               AND (?2 IS NULL OR start_ms < ?2)",
+            rusqlite::params![lower, upper],
+        )
+        .map_err(|e| e.to_string())?;
+    // The in-progress mirror is stale if the deleted range covers it; the
+    // daemon rewrites it on the next flush.
+    let _ = conn.execute(
+        "DELETE FROM current \
+         WHERE (?1 IS NULL OR start_ms >= ?1) \
+           AND (?2 IS NULL OR start_ms < ?2)",
+        rusqlite::params![lower, upper],
+    );
+    Ok(removed)
+}
+
+/// Delete a single interval by row id. Returns whether a row was removed.
+/// Batch delete uses [`delete_many_at`]; this stays for targeted single-row
+/// deletions (covered by tests).
+#[allow(dead_code)]
+pub fn delete_interval_at(path: &std::path::Path, id: i64) -> Result<bool, String> {
+    let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let removed = conn
+        .execute("DELETE FROM intervals WHERE id = ?1", rusqlite::params![id])
+        .map_err(|e| e.to_string())?;
+    Ok(removed > 0)
+}
+
+/// `delete_interval_at` on the default database.
+#[allow(dead_code)]
+pub fn delete_interval(id: i64) -> Result<bool, String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    delete_interval_at(&path, id)
+}
+
+/// `set_note_at` on the default database.
+#[allow(dead_code)]
+pub fn set_note(id: i64, note: Option<&str>) -> Result<(), String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    set_note_at(&path, id, note)
+}
+
+/// `set_category_at` on the default database.
+pub fn set_category(id: i64, category: &str) -> Result<(), String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    set_category_at(&path, id, category)
+}
+
+/// `delete_many_at` on the default database.
+pub fn delete_many(ids: &[i64]) -> Result<usize, String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    delete_many_at(&path, ids)
+}
+
+/// `set_category_many_at` on the default database.
+pub fn set_category_many(ids: &[i64], category: &str) -> Result<usize, String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    set_category_many_at(&path, ids, category)
+}
+
+/// Ensure a TEXT column exists on `intervals` (legacy database support).
+fn ensure_text_column(
+    conn: &rusqlite::Connection,
+    column: &str,
+    ddl_suffix: &str,
+) -> Result<(), String> {
+    let has: bool = conn
+        .prepare("PRAGMA table_info(intervals)")
+        .and_then(|mut stmt| {
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<_, _>>()?;
+            Ok(names.iter().any(|name| name == column))
+        })
+        .unwrap_or(false);
+    if !has {
+        conn.execute(
+            &format!("ALTER TABLE intervals ADD COLUMN {column} {ddl_suffix}"),
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Attach or clear a note on a single interval. Adds the `note` column on
+/// legacy databases first (additive, same as the daemon migration). Batch
+/// note editing uses [`set_note_many_at`]; this stays for targeted
+/// single-row edits (covered by tests).
+#[allow(dead_code)]
+pub fn set_note_at(path: &std::path::Path, id: i64, note: Option<&str>) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    ensure_text_column(&conn, "note", "TEXT")?;
+    conn.execute(
+        "UPDATE intervals SET note = ?2 WHERE id = ?1",
+        rusqlite::params![id, note],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Reassign the work/other category of a single interval. The daemon only
+/// resolves the category when closing an interval, so viewer overrides
+/// persist. Adds the `category` column on legacy databases first.
+pub fn set_category_at(path: &std::path::Path, id: i64, category: &str) -> Result<(), String> {
+    let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    ensure_text_column(&conn, "category", "TEXT NOT NULL DEFAULT 'other'")?;
+    conn.execute(
+        "UPDATE intervals SET category = ?2 WHERE id = ?1",
+        rusqlite::params![id, category],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Delete several intervals by id in one transaction. Returns the count
+/// actually removed (ids already gone are skipped).
+pub fn delete_many_at(path: &std::path::Path, ids: &[i64]) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut removed = 0;
+    {
+        let mut stmt = tx
+            .prepare("DELETE FROM intervals WHERE id = ?1")
+            .map_err(|e| e.to_string())?;
+        for id in ids {
+            removed += stmt.execute(rusqlite::params![id]).map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(removed)
+}
+
+/// Attach or clear one note on several intervals in one transaction
+/// (batch note editing). Adds the `note` column on legacy databases first.
+pub fn set_note_many_at(
+    path: &std::path::Path,
+    ids: &[i64],
+    note: Option<&str>,
+) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    ensure_text_column(&conn, "note", "TEXT")?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut updated = 0;
+    {
+        let mut stmt = tx
+            .prepare("UPDATE intervals SET note = ?2 WHERE id = ?1")
+            .map_err(|e| e.to_string())?;
+        for id in ids {
+            updated += stmt
+                .execute(rusqlite::params![id, note])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
+/// `set_note_many_at` on the default database.
+pub fn set_note_many(ids: &[i64], note: Option<&str>) -> Result<usize, String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    set_note_many_at(&path, ids, note)
+}
+
+/// Reassign the category of several intervals in one transaction.
+pub fn set_category_many_at(
+    path: &std::path::Path,
+    ids: &[i64],
+    category: &str,
+) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    ensure_text_column(&conn, "category", "TEXT NOT NULL DEFAULT 'other'")?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut updated = 0;
+    {
+        let mut stmt = tx
+            .prepare("UPDATE intervals SET category = ?2 WHERE id = ?1")
+            .map_err(|e| e.to_string())?;
+        for id in ids {
+            updated += stmt
+                .execute(rusqlite::params![id, category])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
 }
 
 /// Localized weekday key suffix (`mon`..`sun`) for the date header.
@@ -167,22 +448,160 @@ mod tests {
     #[test]
     fn day_bounds_cover_whole_day() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 13).expect("valid date");
-        let (from, until) = day_bounds_ms(day);
-        assert!(until > from);
-        // Exactly 24 h apart in ordinary time; DST transitions may shift the
-        // wall-clock rendering but the bound order never breaks.
-        assert!(until - from > 23 * 3600 * 1000);
+        let (lower, upper) = range_bounds_ms(Some(day), Some(day));
+        let (lower, upper) = (lower.expect("lower"), upper.expect("upper"));
+        assert!(upper > lower);
+        // DST transitions may shift the wall-clock rendering but the bound
+        // order never breaks, and an ordinary day is ~24 h.
+        assert!(upper - lower > 23 * 3600 * 1000);
+        assert!(upper - lower < 25 * 3600 * 1000);
+    }
+
+    #[test]
+    fn unbounded_range_has_no_bounds() {
+        let (lower, upper) = range_bounds_ms(None, None);
+        assert!(lower.is_none() && upper.is_none());
+        let day = NaiveDate::from_ymd_opt(2026, 12, 9).expect("valid date");
+        let (lower, _) = range_bounds_ms(Some(day), None);
+        assert!(lower.is_some());
     }
 
     #[test]
     fn duration_never_negative() {
         let row = IntervalRow {
+            id: 1,
             kind: "active".into(),
+            category: "work".into(),
             app_id: Some("test".into()),
             title: None,
             start_ms: 1000,
             end_ms: 500,
+            note: None,
         };
         assert_eq!(row.duration_ms(), 0);
     }
+
+    #[test]
+    fn delete_range_at_removes_only_matching_rows() {
+        let path = std::env::temp_dir().join(format!(
+            "activity-viewer-delete-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open test db");
+        conn.execute_batch(
+            "CREATE TABLE intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                app_id TEXT,
+                title TEXT,
+                window_id TEXT,
+                workspace_id TEXT,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL
+            );
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('active', 1000, 2000);
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('idle', 3000, 4000);
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('active', 95_000_000, 95_000_500);",
+        )
+        .expect("seed");
+
+        let day = NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid date");
+        let removed = super::delete_range_at(&path, Some(day), Some(day)).expect("delete");
+        assert_eq!(removed, 2, "rows starting inside 1.1.1970 are removed");
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM intervals", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(left, 1, "the 95_000_000 ms row survives");
+
+        // Notes: legacy DB has no `note` column; set_note_at adds it.
+        let id: i64 = conn
+            .query_row("SELECT id FROM intervals LIMIT 1", [], |row| row.get(0))
+            .expect("id");
+        super::set_note_at(&path, id, Some("focused work")).expect("set note");
+        let (note, has_col): (Option<String>, i64) = conn
+            .query_row(
+                "SELECT note, (SELECT COUNT(*) FROM pragma_table_info('intervals') WHERE name = 'note') FROM intervals WHERE id = ?1",
+                rusqlite::params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("note row");
+        assert_eq!(note.as_deref(), Some("focused work"));
+        assert_eq!(has_col, 1, "note column added on legacy db");
+        super::set_note_at(&path, id, None).expect("clear note");
+        let cleared: Option<String> = conn
+            .query_row("SELECT note FROM intervals WHERE id = ?1", rusqlite::params![id], |row| row.get(0))
+            .expect("cleared");
+        assert!(cleared.is_none());
+
+        // Single-row delete.
+        let removed = super::delete_interval_at(&path, id).expect("delete one");
+        assert!(removed, "existing id is removed");
+        let removed = super::delete_interval_at(&path, id).expect("delete again");
+        assert!(!removed, "unknown id reports false");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn batch_category_and_delete() {
+        let path = std::env::temp_dir().join(format!(
+            "activity-viewer-batch-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open test db");
+        conn.execute_batch(
+            "CREATE TABLE intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                app_id TEXT,
+                title TEXT,
+                window_id TEXT,
+                workspace_id TEXT,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL
+            );
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('active', 1000, 2000);
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('idle', 3000, 4000);
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('active', 5000, 6000);",
+        )
+        .expect("seed");
+
+        // Legacy db: batch category write adds the column itself.
+        let updated =
+            super::set_category_many_at(&path, &[1, 2], "work").expect("batch category");
+        assert_eq!(updated, 2);
+        let work: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM intervals WHERE category = 'work'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count work");
+        assert_eq!(work, 2, "ids 1 and 2 are work, 3 stays other (default)");
+
+        let removed = super::delete_many_at(&path, &[1, 3, 999]).expect("batch delete");
+        assert_eq!(removed, 2, "ids 1 and 3 removed, unknown 999 skipped");
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM intervals", [], |row| row.get(0))
+            .expect("count left");
+        assert_eq!(left, 1);
+
+        // Batch note: one text applied to several rows in one transaction.
+        let updated = super::set_note_many_at(&path, &[2, 999], Some("sprint review"))
+            .expect("batch note");
+        assert_eq!(updated, 1, "unknown id 999 skipped");
+        let note: String = conn
+            .query_row("SELECT note FROM intervals WHERE id = 2", [], |row| row.get(0))
+            .expect("note");
+        assert_eq!(note, "sprint review");
+        let cleared = super::set_note_many_at(&path, &[2], None).expect("clear batch note");
+        assert_eq!(cleared, 1);
+        let note: Option<String> = conn
+            .query_row("SELECT note FROM intervals WHERE id = 2", [], |row| row.get(0))
+            .expect("cleared note");
+        assert!(note.is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
 }

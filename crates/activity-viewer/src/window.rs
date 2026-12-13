@@ -1,21 +1,27 @@
-//! The activity viewer window: one day at a time, navigable.
+//! The activity viewer window: an arbitrary date range at a time.
 //!
 //! Structure (ToolbarView):
-//!   HeaderBar  [prev] [today] [next]  ... date label
-//!   content:   summary stats -> per-app totals -> interval timeline
+//!   HeaderBar   [calendar] [prev] [next] ... range label ... [view ▾] [menu]
+//!   content     stats columns -> records/applications stack
+//!   bottom bar  selection ActionBar (revealed only while rows are picked)
 //!
-//! Day navigation rebuilds the content; the queries are single indexed
-//! SQLite reads, so a full rebuild per day switch is imperceptible and keeps
-//! the view logic simple.
+//! The range is resolved from a preset (today, yesterday, this week,
+//! last 7 days, this month, all) or from two explicit dates. Stepping with
+//! prev/next shifts both bounds by the current span. Both stack pages are
+//! built once and only refilled on data changes, so switching views never
+//! rebuilds anything (no flicker).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use chrono::{NaiveDate, TimeZone, Utc};
+use chrono::{Datelike, NaiveDate, TimeZone, Utc};
+use gtk::glib;
+use gtk::gdk;
 
-use crate::db::{self, DayData};
-use crate::i18n::t;
+use crate::db::{self, RangeData};
+use crate::i18n::{t, t_args};
 
 /// `1 h 25 min` / `25 min` / `0 min` - shared formatting for all durations.
 pub fn fmt_duration(ms: i64) -> String {
@@ -37,6 +43,1154 @@ fn fmt_clock(ms: i64) -> String {
         .unwrap_or_else(|| "--:--".to_string())
 }
 
+fn local_date(ms: i64) -> NaiveDate {
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .earliest()
+        .map(|dt| dt.date_naive())
+        .unwrap_or_else(|| chrono::Local::now().date_naive())
+}
+
+fn fmt_date(day: NaiveDate) -> String {
+    format!(
+        "{} {}",
+        t(&format!("viewer-weekday-{}", db::weekday_key_suffix(day))),
+        day.format("%d.%m.%Y")
+    )
+}
+
+/// Header label for the shown range.
+fn range_label(from: Option<NaiveDate>, to: Option<NaiveDate>) -> String {
+    match (from, to) {
+        (Some(f), Some(t)) if f == t => fmt_date(f),
+        (Some(f), Some(t)) => format!("{} – {}", fmt_short(f), fmt_date(t)),
+        _ => t("viewer-preset-all"),
+    }
+}
+
+fn fmt_short(day: NaiveDate) -> String {
+    format!(
+        "{} {}",
+        t(&format!("viewer-weekday-{}", db::weekday_key_suffix(day))),
+        day.format("%d.%m.")
+    )
+}
+
+/// Timeline rows rendered per rebuild; totals stay complete.
+const TIMELINE_CAP: usize = 400;
+
+/// Shared redraw handle of the custom range calendar.
+type RedrawHandle = std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>;
+
+/// View model of the custom range calendar: the displayed month and the
+/// picked [from, to] range.
+#[derive(Debug, Clone, Copy)]
+struct MonthCal {
+    view: (i32, u32),
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+}
+
+/// Shift a (year, month) view by whole months.
+fn month_view_shift(view: (i32, u32), delta: i32) -> (i32, u32) {
+    let total = view.0 * 12 + view.1 as i32 - 1 + delta;
+    (total.div_euclid(12), (total.rem_euclid(12) + 1) as u32)
+}
+
+/// Rebuild the month grid: weekday header, dimmed adjacent-month days,
+/// range endpoints in accent color, in-range days lightly tinted.
+/// Classic two-click picking: first click sets Od, second sets Do
+/// (swapped automatically when the second date precedes the first).
+fn month_grid_fill(
+    grid: &gtk::Grid,
+    label: &gtk::Label,
+    cal: &std::rc::Rc<std::cell::RefCell<MonthCal>>,
+    redraw: &RedrawHandle,
+    from_entry: &gtk::Entry,
+    to_entry: &gtk::Entry,
+) {
+    while let Some(child) = grid.first_child() {
+        grid.remove(&child);
+    }
+    let c = cal.borrow();
+    let (year, month) = c.view;
+    label.set_text(&format!("{} {year}", t(&format!("viewer-month-{month}"))));
+
+    for (col, key) in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+        .into_iter()
+        .enumerate()
+    {
+        grid.attach(
+            &gtk::Label::builder()
+                .label(t(&format!("viewer-day-{key}")))
+                .css_classes(["dim-label", "caption"])
+                .build(),
+            col as i32,
+            0,
+            1,
+            1,
+        );
+    }
+
+    let first = NaiveDate::from_ymd_opt(year, month, 1).expect("valid first of month");
+    let lead = first.weekday().num_days_from_monday() as i32;
+    let total = lead + first.num_days_in_month() as i32;
+    let rows = (total + 6) / 7;
+
+    let mut date = first - chrono::Days::new(lead as u64);
+    for i in 0..(rows * 7) {
+        let col = i % 7;
+        let row = 1 + i / 7;
+        let in_month = i >= lead && i < total;
+        let is_from = c.from == Some(date);
+        let is_to = c.to == Some(date);
+        let mid = match (c.from, c.to) {
+            (Some(f), Some(t)) => date > f && date < t,
+            _ => false,
+        };
+        let mut classes = vec!["day-cell", "flat"];
+        if !in_month {
+            classes.push("day-other");
+        }
+        if is_from || is_to {
+            // flat would suppress the theme accent background.
+            classes.retain(|c| *c != "flat");
+            classes.push("suggested-action");
+        } else if mid {
+            classes.push("day-mid");
+        }
+        let button = gtk::Button::builder()
+            .label(date.day().to_string())
+            .css_classes(classes)
+            .sensitive(in_month)
+            .focusable(false)
+            .build();
+
+        let cal = cal.clone();
+        let redraw = redraw.clone();
+        let from_entry = from_entry.clone();
+        let to_entry = to_entry.clone();
+        let picked = date;
+        button.connect_clicked(move |_| {
+            {
+                let mut c = cal.borrow_mut();
+                match (c.from, c.to) {
+                    (_, Some(_)) | (None, _) => {
+                        c.from = Some(picked);
+                        c.to = None;
+                    }
+                    (Some(from), None) => {
+                        if picked < from {
+                            c.from = Some(picked);
+                            c.to = Some(from);
+                        } else {
+                            c.to = Some(picked);
+                        }
+                    }
+                }
+            }
+            let c = cal.borrow();
+            if let Some(from) = c.from {
+                from_entry.set_text(&from.format("%d.%m.%Y").to_string());
+            }
+            if let Some(to) = c.to {
+                to_entry.set_text(&to.format("%d.%m.%Y").to_string());
+            }
+            drop(c);
+            if let Some(fill) = redraw.borrow().as_ref() {
+                fill();
+            }
+        });
+        grid.attach(&button, col, row, 1, 1);
+        date = date.succ_opt().expect("date before 262000 CE");
+    }
+}
+
+/// Selectable period presets. `resolve` derives explicit bounds from an
+/// anchor (always "today" at selection time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Preset {
+    Today,
+    Yesterday,
+    ThisWeek,
+    LastWeek,
+    ThisMonth,
+    PrevMonth,
+}
+
+impl Preset {
+    const ALL: [Preset; 6] = [
+        Preset::Today,
+        Preset::Yesterday,
+        Preset::ThisWeek,
+        Preset::LastWeek,
+        Preset::ThisMonth,
+        Preset::PrevMonth,
+    ];
+
+    fn label_key(self) -> &'static str {
+        match self {
+            Preset::Today => "viewer-preset-today",
+            Preset::Yesterday => "viewer-preset-yesterday",
+            Preset::ThisWeek => "viewer-preset-this-week",
+            Preset::LastWeek => "viewer-preset-last-week",
+            Preset::ThisMonth => "viewer-preset-this-month",
+            Preset::PrevMonth => "viewer-preset-prev-month",
+        }
+    }
+
+    fn resolve(self, today: NaiveDate) -> (Option<NaiveDate>, Option<NaiveDate>) {
+        match self {
+            Preset::Today => (Some(today), Some(today)),
+            Preset::Yesterday => {
+                let y = today.pred_opt().expect("date before 262000 CE");
+                (Some(y), Some(y))
+            }
+            Preset::ThisWeek => {
+                let monday = today - chrono::Days::new(today.weekday().num_days_from_monday() as u64);
+                (Some(monday), Some(today))
+            }
+            Preset::LastWeek => {
+                let monday = today - chrono::Days::new(today.weekday().num_days_from_monday() as u64);
+                let last = monday.pred_opt().expect("date before 262000 CE");
+                (Some(monday - chrono::Days::new(7)), Some(last))
+            }
+            Preset::ThisMonth => {
+                let first =
+                    NaiveDate::from_ymd_opt(today.year(), today.month(), 1).expect("valid first of month");
+                (Some(first), Some(today))
+            }
+            Preset::PrevMonth => {
+                let first =
+                    NaiveDate::from_ymd_opt(today.year(), today.month(), 1).expect("valid first of month");
+                let prev_last = first.pred_opt().expect("date before 262000 CE");
+                let prev_first = NaiveDate::from_ymd_opt(prev_last.year(), prev_last.month(), 1)
+                    .expect("valid first of month");
+                (Some(prev_first), Some(prev_last))
+            }
+        }
+    }
+}
+
+/// Shift an inclusive `[from, to]` range by `days`. `None` bounds (all
+/// history) cannot be stepped.
+fn shift_range(
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    days: i64,
+) -> (Option<NaiveDate>, Option<NaiveDate>) {
+    let shift = |d: Option<NaiveDate>| -> Option<NaiveDate> {
+        d.and_then(|date| {
+            if days >= 0 {
+                date.checked_add_signed(chrono::Duration::days(days))
+            } else {
+                date.checked_sub_signed(chrono::Duration::days(-days))
+            }
+        })
+    };
+    (shift(from), shift(to))
+}
+
+/// Inclusive span of the shown range in days (stepping unit).
+fn step_days(from: Option<NaiveDate>, to: Option<NaiveDate>) -> i64 {
+    match (from, to) {
+        (Some(f), Some(t)) => (t - f).num_days() + 1,
+        _ => 1,
+    }
+}
+
+
+/// Everything the right-click menu needs about one interval (owned, so a
+/// menu can outlive the rebuild that produced it).
+#[derive(Clone)]
+struct RowMenuInfo {
+    id: i64,
+    kind: String,
+    category: String,
+    has_note: bool,
+}
+
+/// True when the row-local point (px, py) falls inside `widget`'s
+/// allocation. `pick()` is unreliable under display scaling (returns None
+/// or the wrong widget), so clicks are resolved by geometry instead.
+fn row_point_in(widget: &gtk::Widget, container: &gtk::Widget, px: f64, py: f64) -> bool {
+    let Some((ox, oy)) = container.translate_coordinates(widget, 0.0, 0.0) else {
+        return false;
+    };
+    let alloc = widget.allocation();
+    let (wx, wy) = (-ox, -oy);
+    px >= wx
+        && px < wx + f64::from(alloc.width())
+        && py >= wy
+        && py < wy + f64::from(alloc.height())
+}
+
+/// Mutable viewer state shared with widget callbacks. Every `RefCell` is
+/// borrowed briefly and never across a call that can emit a signal.
+struct ViewState {
+    window: adw::ApplicationWindow,
+    /// Bottom edge revealer that shows/hides the floating batch bar.
+    batch_revealer: gtk::Revealer,
+    date_label: gtk::Label,
+    view_button: gtk::MenuButton,
+    prev_button: gtk::Button,
+    next_button: gtk::Button,
+    menu_delete_button: gtk::Button,
+    stats_box: gtk::Box,
+    stack: gtk::Stack,
+    records_box: gtk::Box,
+    apps_box: gtk::Box,
+    empty_box: gtk::Box,
+    empty_title: gtk::Label,
+    empty_body: gtk::Label,
+    batch_count_label: gtk::Label,
+    batch_close_button: gtk::Button,
+    batch_menu_button: gtk::MenuButton,
+    batch_work_item: gtk::Button,
+    batch_other_item: gtk::Button,
+    batch_note_item: gtk::Button,
+    batch_delete_button: gtk::Button,
+    scrolled: gtk::ScrolledWindow,
+    today: NaiveDate,
+    from: Cell<Option<NaiveDate>>,
+    to: Cell<Option<NaiveDate>>,
+    /// Selection mode is on from the first row click; it ends when the
+    /// close button is used, a mutation finishes, or the last row is
+    /// deselected.
+    selecting: Cell<bool>,
+    selected: RefCell<HashSet<i64>>,
+    /// Live check buttons of the current records page, keyed by interval id.
+    checks: RefCell<std::collections::HashMap<i64, gtk::CheckButton>>,
+    /// Left row slot (app icon / checkbox stack) of the current page.
+    slots: RefCell<std::collections::HashMap<i64, gtk::Stack>>,
+    /// Notes of the intervals on the current records page (editor prefill).
+    notes: RefCell<std::collections::HashMap<i64, Option<String>>>,
+    /// Categories of the current records page (batch menu no-op hiding).
+    categories: RefCell<std::collections::HashMap<i64, String>>,
+}
+
+impl ViewState {
+    fn selected_ids(&self) -> Vec<i64> {
+        self.selected.borrow().iter().copied().collect()
+    }
+
+    /// Sync the batch bar with the selection; leaving zero selected rows
+    /// ends selection mode entirely (checkboxes and the bar hide).
+    fn update_batch_count(&self) {
+        let count = self.selected.borrow().len();
+        if count == 0 && self.selecting.get() {
+            self.selecting.set(false);
+            let buttons: Vec<gtk::CheckButton> = self.checks.borrow().values().cloned().collect();
+            for check in buttons {
+                check.set_active(false);
+            }
+            for slot in self.slots.borrow().values() {
+                slot.set_visible_child_name("icon");
+            }
+            self.batch_revealer.set_reveal_child(false);
+        }
+        self.batch_count_label.set_text(&count.to_string());
+        let has_rows = count > 0;
+        self.batch_delete_button.set_sensitive(has_rows);
+        self.batch_menu_button.set_sensitive(has_rows);
+        self.batch_note_item.set_sensitive(has_rows);
+        // A category action that would change nothing on every picked row
+        // is hidden instead of being a no-op.
+        let selected = self.selected.borrow();
+        let categories = self.categories.borrow();
+        let all = |wanted: &str| {
+            selected
+                .iter()
+                .all(|id| categories.get(id).map(String::as_str) == Some(wanted))
+        };
+        self.batch_work_item.set_visible(!(has_rows && all("work")));
+        self.batch_other_item.set_visible(!(has_rows && all("other")));
+    }
+
+    /// Selection mode is on from the first row click until the close
+    /// button (or a successful mutation) ends it.
+    fn enter_selection(&self, id: i64) {
+        self.selecting.set(true);
+        // Swap the left row slot from the app icon to the checkbox.
+        for slot in self.slots.borrow().values() {
+            slot.set_visible_child_name("check");
+        }
+        let added = self.selected.borrow_mut().insert(id);
+        if added
+            && let Some(check) = self.checks.borrow().get(&id)
+        {
+            // `set_active` runs the toggled handler, which is a no-op
+            // here: the id is already in the set.
+            check.set_active(true);
+        }
+        self.update_batch_count();
+        self.batch_revealer.set_reveal_child(true);
+    }
+
+    fn toggle_row(&self, id: i64) {
+        let was_selected = self.selected.borrow_mut().remove(&id);
+        if was_selected {
+            if let Some(check) = self.checks.borrow().get(&id) {
+                check.set_active(false);
+            }
+        } else {
+            self.enter_selection(id);
+        }
+        self.update_batch_count();
+    }
+
+    /// Refresh after a selection-wide mutation: leave selection mode and
+    /// reload the shown range.
+    fn mutate_finished(self: &Rc<Self>) {
+        self.exit_selection();
+        self.refresh();
+    }
+
+    fn exit_selection(&self) {
+        self.selecting.set(false);
+        self.selected.borrow_mut().clear();
+        // Close the borrow before `set_active`: the toggled handler runs
+        // synchronously and touches the same RefCell.
+        let buttons: Vec<gtk::CheckButton> = self.checks.borrow().values().cloned().collect();
+        for check in buttons {
+            check.set_active(false);
+        }
+        for slot in self.slots.borrow().values() {
+            slot.set_visible_child_name("icon");
+        }
+        self.update_batch_count();
+        self.batch_revealer.set_reveal_child(false);
+    }
+
+    fn refresh(self: &Rc<Self>) {
+        // Keep the reading position across the rebuild.
+        let scroll_pos = self.scrolled.vadjustment().value();
+
+        let data = db::load_range(self.from.get(), self.to.get());
+        self.date_label
+            .set_text(&range_label(self.from.get(), self.to.get()));
+
+        self.prev_button.set_sensitive(self.from.get().is_some());
+        self.next_button
+            .set_sensitive(self.to.get().is_some_and(|to| to < self.today));
+        self.menu_delete_button
+            .set_sensitive(data.db_available && data.interval_count() > 0);
+
+        self.rebuild_stats(&data);
+        self.rebuild_records(&data);
+        self.rebuild_apps(&data);
+
+        let has_db = data.db_available;
+        let has_rows = data.interval_count() > 0;
+        self.empty_box.set_visible(true);
+        self.stats_box.set_visible(false);
+        self.stack.set_visible(false);
+        self.view_button.set_visible(false);
+        if !has_db {
+            self.empty_title.set_text(&t("viewer-no-database-title"));
+            self.empty_body.set_text(&t("viewer-no-database-body"));
+        } else if !has_rows {
+            self.empty_title.set_text(&t("viewer-empty-title"));
+            self.empty_body.set_text(&t("viewer-empty-body"));
+        } else {
+            self.empty_box.set_visible(false);
+            self.stats_box.set_visible(true);
+            self.stack.set_visible(true);
+            self.view_button.set_visible(true);
+        }
+
+        // Restore the reading position once the new rows are allocated.
+        let adj = self.scrolled.vadjustment();
+        glib::idle_add_local_once(move || adj.set_value(scroll_pos));
+    }
+
+    fn rebuild_stats(&self, data: &RangeData) {
+        while let Some(child) = self.stats_box.first_child() {
+            self.stats_box.remove(&child);
+        }
+        for (key, ms, color) in [
+            ("viewer-stat-work", data.active_work_ms, "success"),
+            ("viewer-stat-other", data.active_other_ms, "dim-label"),
+            ("viewer-stat-idle", data.idle_ms, "warning"),
+            ("viewer-stat-locked", data.locked_ms, "error"),
+        ] {
+            // Approved look: value stacked over the label, both colored.
+            let column = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(4)
+                .halign(gtk::Align::Center)
+                .build();
+            column.append(
+                &gtk::Label::builder()
+                    .label(fmt_duration(ms))
+                    .css_classes(["bold", color])
+                    .build(),
+            );
+            column.append(
+                &gtk::Label::builder()
+                    .label(t(key))
+                    .css_classes([color])
+                    .build(),
+            );
+            self.stats_box.append(&column);
+        }
+    }
+
+    fn rebuild_records(self: &Rc<Self>, data: &RangeData) {
+        self.checks.borrow_mut().clear();
+        self.slots.borrow_mut().clear();
+        self.notes.borrow_mut().clear();
+        self.categories.borrow_mut().clear();
+        while let Some(child) = self.records_box.first_child() {
+            self.records_box.remove(&child);
+        }
+
+        // A single-day range already shows its date in the header.
+        let single_day =
+            self.from.get().is_some() && self.from.get() == self.to.get();
+        let mut last_day: Option<NaiveDate> = None;
+        let mut list: Option<gtk::ListBox> = None;
+        let shown = data.intervals.len().min(TIMELINE_CAP);
+        for interval in &data.intervals[..shown] {
+            let day = local_date(interval.start_ms);
+            if last_day != Some(day) {
+                if !single_day {
+                    self.records_box.append(
+                        &gtk::Label::builder()
+                            .label(fmt_date(day))
+                            .halign(gtk::Align::Start)
+                            .margin_top(10)
+                            .margin_bottom(6)
+                            .css_classes(["bold"])
+                            .build(),
+                    );
+                }
+                // One connected boxed list per day.
+                let day_list = gtk::ListBox::builder()
+                    .selection_mode(gtk::SelectionMode::None)
+                    .css_classes(["boxed-list"])
+                    .build();
+                self.records_box.append(&day_list);
+                list = Some(day_list);
+                last_day = Some(day);
+            }
+            let list = list.as_ref().expect("list created above");
+            let row = self.build_row(interval);
+            list.append(&row);
+        }
+        if data.intervals.len() > TIMELINE_CAP {
+            let more = gtk::Label::builder()
+                .label(t_args(
+                    "viewer-more-rows",
+                    &[( "count", &(data.intervals.len() - TIMELINE_CAP).to_string())],
+                ))
+                .css_classes(["dim-label", "caption"])
+                .margin_top(6)
+                .build();
+            self.records_box.append(&more);
+        }
+    }
+
+    fn rebuild_apps(&self, data: &RangeData) {
+        while let Some(child) = self.apps_box.first_child() {
+            self.apps_box.remove(&child);
+        }
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        for (app, category, ms) in &data.app_totals {
+            // Category dot before the name (approved design).
+            let dot = gtk::Label::builder()
+                .label("\u{25cf}")
+                .css_classes([if category == "work" { "success" } else { "dim-label" }])
+                .build();
+            let content = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(8)
+                .margin_start(12)
+                .margin_end(12)
+                .margin_top(8)
+                .margin_bottom(8)
+                .build();
+            content.append(&dot);
+            content.append(&gtk::Label::new(Some(app)));
+            content.append(
+                &gtk::Label::builder()
+                    .vexpand(true)
+                    .halign(gtk::Align::End)
+                    .valign(gtk::Align::Center)
+                    .hexpand(true)
+                    .label(fmt_duration(*ms))
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+            let row = gtk::ListBoxRow::builder()
+                .activatable(false)
+                .selectable(false)
+                .child(&content)
+                .build();
+            list.append(&row);
+        }
+        let group = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .build();
+        group.append(
+            &gtk::Label::builder()
+                .label(t("viewer-apps-title"))
+                .halign(gtk::Align::Start)
+                .css_classes(["bold"])
+                .build(),
+        );
+        group.append(&list);
+        self.apps_box.append(&group);
+    }
+
+    /// One timeline row, single line: [slot: app icon | check] [time]
+    /// [app · title · note ...] [kind icon] [$]. The slot is a Stack with
+    /// both children permanently allocated, so the row layout never shifts
+    /// when selection mode flips; rows without the work toggle keep an
+    /// invisible placeholder so the right column never shifts.
+    fn build_row(self: &Rc<Self>, interval: &db::IntervalRow) -> gtk::ListBoxRow {
+        let id = interval.id;
+        self.notes.borrow_mut().insert(id, interval.note.clone());
+        self.categories
+            .borrow_mut()
+            .insert(id, interval.category.clone());
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .margin_start(12)
+            .margin_end(8)
+            .margin_top(10)
+            .margin_bottom(10)
+            .valign(gtk::Align::Center)
+            .build();
+
+        // Left slot: app icon in normal mode, checkbox in selection mode.
+        // The Stack keeps both children realized, so switching modes never
+        // reallocates the row (the old hide/show checkboxes rendering
+        // glitch came from exactly that).
+        let check = gtk::CheckButton::new();
+        check.set_valign(gtk::Align::Center);
+        {
+            let state = self.clone();
+            let check2 = check.clone();
+            check.connect_toggled(move |_| {
+                let active = check2.is_active();
+                if active {
+                    state.selected.borrow_mut().insert(id);
+                } else {
+                    state.selected.borrow_mut().remove(&id);
+                }
+                state.update_batch_count();
+            });
+        }
+        let theme = gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&self.window));
+        // Slot icon: the app icon for active rows; records that are not
+        // from an app (idle/locked) carry the activity kind icon instead.
+        let icon_name = match interval.kind.as_str() {
+            "idle" => "night-light-symbolic".to_string(),
+            "locked" => "changes-prevent-symbolic".to_string(),
+            _ => {
+                let mut name = "application-x-executable".to_string();
+                if let Some(app) = &interval.app_id {
+                    if theme.has_icon(app) {
+                        name = app.clone();
+                    } else {
+                        let lower = app.to_lowercase();
+                        if theme.has_icon(&lower) {
+                            name = lower;
+                        }
+                    }
+                }
+                name
+            }
+        };
+        let app_icon = gtk::Image::builder()
+            .icon_name(&icon_name)
+            .pixel_size(16)
+            .valign(gtk::Align::Center)
+            .build();
+        let slot = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::None)
+            .valign(gtk::Align::Center)
+            .build();
+        slot.add_named(&app_icon, Some("icon"));
+        slot.add_named(&check, Some("check"));
+        slot.set_visible_child_name(if self.selecting.get() { "check" } else { "icon" });
+        content.append(&slot);
+        self.checks.borrow_mut().insert(id, check);
+        self.slots.borrow_mut().insert(id, slot);
+
+        // 2x2 grid (time over the app name, title over the note), so the
+        // first line of both columns sits on the same level:
+        //     time      | title
+        //     app name  | note
+        let grid = gtk::Grid::builder()
+            .column_spacing(8)
+            .row_spacing(2)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .build();
+
+        let time_label = gtk::Label::builder()
+            .label(format!(
+                "{} – {}",
+                fmt_clock(interval.start_ms),
+                fmt_clock(interval.end_ms)
+            ))
+            .halign(gtk::Align::Start)
+            .build();
+        grid.attach(&time_label, 0, 0, 1, 1);
+
+        // App display name: reverse-DNS ids collapse to their last
+        // segment (org.gnome.Nautilus -> Nautilus).
+        let app_display = interval
+            .app_id
+            .as_deref()
+            .map(|app| app.rsplit('.').next().unwrap_or(app).to_string());
+        if let Some(app) = &app_display {
+            grid.attach(
+                &gtk::Label::builder()
+                    .label(app)
+                    .halign(gtk::Align::Start)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["caption", "dim-label"])
+                    .build(),
+                0,
+                1,
+                1,
+                1,
+            );
+        }
+
+        // Title cell: the window title for active rows; session-level
+        // rows (idle/locked) have no window, so the kind itself takes
+        // the title spot.
+        let title_label = if interval.kind == "active" {
+            interval.title.as_ref().map(|title| {
+                gtk::Label::builder()
+                    .label(title)
+                    .halign(gtk::Align::Start)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["dim-label"])
+                    .build()
+            })
+        } else {
+            Some(
+                gtk::Label::builder()
+                    .label(t(&format!("viewer-kind-{}", interval.kind)).as_str())
+                    .halign(gtk::Align::Start)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["dim-label"])
+                    .build(),
+            )
+        };
+        if let Some(title) = &title_label {
+            grid.attach(title, 1, 0, 1, 1);
+        }
+
+        if let Some(note) = &interval.note {
+            grid.attach(
+                &gtk::Label::builder()
+                    .label(note)
+                    .halign(gtk::Align::Start)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["caption", "dim-label"])
+                    .build(),
+                1,
+                1,
+                1,
+                1,
+            );
+        }
+        content.append(&grid);
+
+        // Work/other toggle at the right edge: square, on = work, off =
+        // other. Rows without a category keep an invisible placeholder so
+        // the icons of all rows line up. The theme has no currency glyph,
+        // so the dollar is text.
+        let work_toggle = if interval.kind == "active" {
+            let toggle = gtk::ToggleButton::builder()
+                .label("$")
+                .tooltip_text(t("viewer-note-work-toggle").as_str())
+                .active(interval.category == "work")
+                .css_classes(["work-toggle"])
+                .valign(gtk::Align::Center)
+                .build();
+            toggle.set_cursor_from_name(Some("default"));
+            {
+                let state = self.clone();
+                toggle.connect_toggled(move |btn| {
+                    let category = if btn.is_active() { "work" } else { "other" };
+                    if db::set_category(id, category).is_ok() {
+                        state.mutate_finished();
+                    }
+                });
+            }
+            content.append(&toggle);
+            Some(toggle)
+        } else {
+            let placeholder = gtk::ToggleButton::builder()
+                .label("$")
+                .css_classes(["work-toggle"])
+                .sensitive(false)
+                .opacity(0.0)
+                .valign(gtk::Align::Center)
+                .build();
+            content.append(&placeholder);
+            None
+        };
+
+        let row = gtk::ListBoxRow::builder()
+            .activatable(false)
+            .selectable(false)
+            .child(&content)
+            .build();
+
+        // Context-menu cursor (pointer is reserved for hyperlinks).
+        row.set_cursor_from_name(Some("context-menu"));
+
+        // Right-click context menu over the WHOLE row: the same actions
+        // as the batch bar, scoped to this interval.
+        {
+            let state = self.clone();
+            let row2 = row.clone();
+            let info = RowMenuInfo {
+                id,
+                kind: interval.kind.clone(),
+                category: interval.category.clone(),
+                has_note: interval.note.is_some(),
+            };
+            let menu_click = gtk::GestureClick::new();
+            menu_click.set_button(gdk::BUTTON_SECONDARY);
+            menu_click.connect_pressed(move |gesture, _, x, y| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                state.open_row_menu(row2.upcast_ref::<gtk::Widget>(), &info, x, y);
+            });
+            row.add_controller(menu_click);
+        }
+
+        // Primary click anywhere on the row selects/deselects; presses on
+        // the checkbox and the work toggle belong to those widgets.
+        {
+            let state = self.clone();
+            let row2 = row.clone();
+            let check2 = self
+                .checks
+                .borrow()
+                .get(&id)
+                .cloned()
+                .expect("check registered above");
+            let click = gtk::GestureClick::new();
+            click.set_button(gdk::BUTTON_PRIMARY);
+            click.connect_pressed(move |gesture, _, x, y| {
+                // Geometry hit-test: pick() breaks under display scaling.
+                // The checkbox only owns clicks in selection mode (the
+                // stack shows the app icon otherwise).
+                let on_check = state.selecting.get()
+                    && row_point_in(check2.upcast_ref::<gtk::Widget>(), row2.upcast_ref::<gtk::Widget>(), x, y);
+                let on_toggle = work_toggle.as_ref().is_some_and(|toggle| {
+                    row_point_in(toggle.upcast_ref::<gtk::Widget>(), row2.upcast_ref::<gtk::Widget>(), x, y)
+                });
+                if on_check || on_toggle {
+                    return;
+                }
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                state.toggle_row(id);
+            });
+            row.add_controller(click);
+        }
+
+        // Hover highlight.
+        let motion = gtk::EventControllerMotion::new();
+        {
+            let row2 = row.clone();
+            motion.connect_enter(move |_, _, _| {
+                row2.add_css_class("row-hover");
+            });
+            let row2 = row.clone();
+            motion.connect_leave(move |_| {
+                row2.remove_css_class("row-hover");
+            });
+            row.add_controller(motion);
+        }
+
+        row
+    }
+
+    /// Right-click menu for one row: the batch actions scoped to a single
+    /// interval. Category actions only exist for active intervals and the
+    /// one matching the current category is omitted.
+    fn open_row_menu(
+        self: &Rc<Self>,
+        parent: &gtk::Widget,
+        info: &RowMenuInfo,
+        x: f64,
+        y: f64,
+    ) {
+        let id = info.id;
+        let (kind, category, has_note) = (&info.kind, &info.category, info.has_note);
+        let popover = gtk::Popover::new();
+        let container = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .margin_top(8)
+            .margin_bottom(8)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+
+        // More than one row selected: mirror the batch menu — the same
+        // actions, applied to every selected interval. The same no-op
+        // hiding applies: a category action that would change nothing on
+        // every picked row is left out.
+        let multi_ids = if self.selecting.get() {
+            let ids = self.selected_ids();
+            (ids.len() > 1).then_some(ids)
+        } else {
+            None
+        };
+        let single = multi_ids.is_none();
+        if let Some(ids) = multi_ids {
+            let categories = self.categories.borrow();
+            let all = |wanted: &str| {
+                ids.iter()
+                    .all(|id| categories.get(id).map(String::as_str) == Some(wanted))
+            };
+            let show_work = !all("work");
+            let show_other = !all("other");
+            drop(categories);
+
+            if show_work {
+                let work = gtk::Button::builder()
+                    .label(t("viewer-batch-work"))
+                    .css_classes(["flat"])
+                    .build();
+                {
+                    let state = self.clone();
+                    let popover = popover.clone();
+                    let ids = ids.clone();
+                    work.connect_clicked(move |_| {
+                        popover.popdown();
+                        if db::set_category_many(&ids, "work").is_ok() {
+                            state.mutate_finished();
+                        }
+                    });
+                }
+                container.append(&work);
+            }
+            if show_other {
+                let other = gtk::Button::builder()
+                    .label(t("viewer-batch-other"))
+                    .css_classes(["flat"])
+                    .build();
+                {
+                    let state = self.clone();
+                    let popover = popover.clone();
+                    let ids = ids.clone();
+                    other.connect_clicked(move |_| {
+                        popover.popdown();
+                        if db::set_category_many(&ids, "other").is_ok() {
+                            state.mutate_finished();
+                        }
+                    });
+                }
+                container.append(&other);
+            }
+
+            let note = gtk::Button::builder()
+                .label(t("viewer-note-title"))
+                .css_classes(["flat"])
+                .build();
+            {
+                let state = self.clone();
+                let popover = popover.clone();
+                let ids = ids.clone();
+                note.connect_clicked(move |_| {
+                    popover.popdown();
+                    state.open_note_editor(ids.clone());
+                });
+            }
+            container.append(&note);
+
+            let delete = gtk::Button::builder()
+                .label(t("viewer-row-delete-many"))
+                .css_classes(["flat", "destructive-action"])
+                .build();
+            {
+                let state = self.clone();
+                let popover = popover.clone();
+                delete.connect_clicked(move |_| {
+                    popover.popdown();
+                    if db::delete_many(&ids).is_ok() {
+                        state.mutate_finished();
+                    }
+                });
+            }
+            container.append(&delete);
+        }
+        if single && *kind == *"active" {
+            if category != "work" {
+                let work = gtk::Button::builder()
+                    .label(t("viewer-batch-work"))
+                    .css_classes(["flat"])
+                    .build();
+                {
+                    let state = self.clone();
+                    let popover = popover.clone();
+                    work.connect_clicked(move |_| {
+                        popover.popdown();
+                        if db::set_category(id, "work").is_ok() {
+                            state.refresh();
+                        }
+                    });
+                }
+                container.append(&work);
+            }
+            if category != "other" {
+                let other = gtk::Button::builder()
+                    .label(t("viewer-batch-other"))
+                    .css_classes(["flat"])
+                    .build();
+                {
+                    let state = self.clone();
+                    let popover = popover.clone();
+                    other.connect_clicked(move |_| {
+                        popover.popdown();
+                        if db::set_category(id, "other").is_ok() {
+                            state.refresh();
+                        }
+                    });
+                }
+                container.append(&other);
+            }
+        }
+
+        if single {
+        let note = gtk::Button::builder()
+            .label(if has_note {
+                t("viewer-note-edit")
+            } else {
+                t("viewer-note-add")
+            })
+            .css_classes(["flat"])
+            .build();
+        {
+            let state = self.clone();
+            let popover = popover.clone();
+            note.connect_clicked(move |_| {
+                popover.popdown();
+                state.open_note_editor(vec![id]);
+            });
+        }
+        container.append(&note);
+
+        let delete = gtk::Button::builder()
+            .label(t("viewer-row-delete"))
+            .css_classes(["flat", "destructive-action"])
+            .build();
+        {
+            let state = self.clone();
+            let popover = popover.clone();
+            delete.connect_clicked(move |_| {
+                popover.popdown();
+                if db::delete_interval(id).unwrap_or(false) {
+                    // A selected row disappearing updates the selection.
+                    state.selected.borrow_mut().remove(&id);
+                    state.update_batch_count();
+                    state.refresh();
+                }
+            });
+        }
+        container.append(&delete);
+        }
+
+        popover.set_child(Some(&container));
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.set_parent(parent);
+        {
+            let popover2 = popover.clone();
+            popover.connect_closed(move |_| {
+                popover2.unparent();
+            });
+        }
+        popover.popup();
+    }
+
+    /// Open the note editor for the given intervals. The text is applied
+    /// to every id (batch note editing); an empty text clears the notes.
+    fn open_note_editor(self: &Rc<Self>, ids: Vec<i64>) {
+        if ids.is_empty() {
+            return;
+        }
+        let editor = adw::Window::builder()
+            .title(t("viewer-note-title"))
+            .modal(true)
+            .transient_for(&self.window)
+            .default_width(420)
+            .default_height(220)
+            .build();
+
+        let text = gtk::TextView::builder()
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .left_margin(12)
+            .right_margin(12)
+            .top_margin(12)
+            .bottom_margin(12)
+            .accepts_tab(false)
+            .build();
+        // Prefill only when exactly one row is picked and it has a note;
+        // a batch editor starts empty so every row gets the same text.
+        if let [id] = ids.as_slice() {
+            let note = self.notes.borrow().get(id).cloned().flatten();
+            if let Some(note) = note {
+                text.buffer().set_text(&note);
+            }
+        }
+
+        let save = gtk::Button::builder().label(t("viewer-note-save")).build();
+        let header = gtk::HeaderBar::new();
+        header.set_title_widget(Some(&gtk::Label::new(Some(&t("viewer-note-title")))));
+        header.pack_start(&save);
+
+        let editor_toolbar = adw::ToolbarView::new();
+        editor_toolbar.add_top_bar(&header);
+        let editor_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(text.upcast_ref::<gtk::Widget>())
+            .vexpand(true)
+            .build();
+        editor_toolbar.set_content(Some(&editor_scroll));
+        editor.set_content(Some(&editor_toolbar));
+
+        {
+            let state = self.clone();
+            let buffer = text.buffer();
+            let editor2 = editor.clone();
+            save.connect_clicked(move |_| {
+                let (start, end) = buffer.bounds();
+                let entered = buffer.text(&start, &end, true).trim().to_string();
+                let note = if entered.is_empty() { None } else { Some(entered) };
+                let applied = db::set_note_many(&ids, note.as_deref()).is_ok();
+                editor2.close();
+                if applied {
+                    state.refresh();
+                }
+            });
+        }
+
+        text.grab_focus();
+        editor.present();
+    }
+}
+
 pub struct ActivityViewerWindow {
     pub window: adw::ApplicationWindow,
 }
@@ -50,234 +1204,680 @@ impl ActivityViewerWindow {
             .default_height(640)
             .build();
 
+        // Double-click anywhere in this window must do nothing: GTK's
+        // header bar embeds a window handle whose double-click gesture is
+        // delegated to the compositor (niri maximizes the window, the
+        // request carries no coordinates). Capture phase on the window —
+        // an ancestor of the header bar — claims the sequence from the
+        // second press on, which automatically denies the descendant
+        // gesture; single presses stay unclaimed so buttons and rows work
+        // as before.
+        let double_click_blocker = gtk::GestureClick::new();
+        double_click_blocker.set_button(gdk::BUTTON_PRIMARY);
+        double_click_blocker
+            .set_propagation_phase(gtk::PropagationPhase::Capture);
+        {
+            let gesture = double_click_blocker.clone();
+            double_click_blocker.connect_pressed(move |_, n_press, _, _| {
+                if n_press >= 2 {
+                    gesture.set_state(gtk::EventSequenceState::Claimed);
+                }
+            });
+        }
+        window.add_controller(double_click_blocker);
+
+        // Row hover highlight, batch count pill and the square work toggle.
+        let hover_css = gtk::CssProvider::new();
+        hover_css.load_from_data(
+            ".row-hover { background-color: alpha(currentColor, 0.07); }\n\
+             .count-pill { background: alpha(currentColor, 0.12); border-radius: 999px; padding: 2px 10px; min-width: 1.4em; }\n\
+             .work-toggle { min-width: 28px; min-height: 28px; padding: 0; margin: 0 4px 0 8px; font-weight: bold; }\n\
+             .day-cell { min-width: 36px; min-height: 36px; padding: 0; border-radius: 8px; }\n\
+             .day-other { opacity: 0.35; }\n\
+             .day-mid { background: alpha(@accent_bg_color, 0.35); border-radius: 0; }",
+        );
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().expect("no display"),
+            &hover_css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+
         let today = Utc::now().with_timezone(&chrono::Local).date_naive();
-        let date = Rc::new(Cell::new(today));
+        let (initial_from, initial_to) = Preset::Today.resolve(today);
 
-        // --- header navigation ---
-        let date_label = gtk::Label::builder()
-            .css_classes(["heading"])
+        let date_label = gtk::Label::builder().css_classes(["heading"]).build();
+        // The period button keeps the calendar icon and now carries the
+        // selected range text as its label.
+        let period_content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
             .build();
-
+        period_content.append(
+            &gtk::Image::builder()
+                .icon_name("x-office-calendar-symbolic")
+                .build(),
+        );
+        period_content.append(&date_label);
+        let period_button = gtk::MenuButton::builder()
+            .child(&period_content)
+            .tooltip_text(t("viewer-pick-period").as_str())
+            .build();
         let prev_button = gtk::Button::from_icon_name("go-previous-symbolic");
         let next_button = gtk::Button::from_icon_name("go-next-symbolic");
-        let today_button = gtk::Button::with_label(&t("viewer-today"));
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .tooltip_text(t("viewer-menu-tooltip").as_str())
+            .build();
+        // Records/Applications switch lives in the header as a dropdown.
+        let view_button = gtk::MenuButton::builder()
+            .label(t("viewer-tab-records"))
+            .css_classes(["flat"])
+            .build();
 
         let header = gtk::HeaderBar::new();
-        header.pack_start(&prev_button);
-        header.pack_start(&today_button);
-        header.pack_end(&next_button);
-        header.set_title_widget(Some(&date_label));
+        // View switch sits at the absolute left, menu at the absolute
+        // right; the range selection group is the header's centered
+        // title widget.
+        header.pack_start(&view_button);
+        header.pack_end(&menu_button);
+        let period_group = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
+            .build();
+        period_group.append(&prev_button);
+        period_group.append(&period_button);
+        period_group.append(&next_button);
+        header.set_title_widget(Some(&period_group));
 
-        // --- scrollable content ---
         let scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
 
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&scrolled));
-        window.set_content(Some(&toolbar));
-
-        let state = Rc::new(ViewState {
-            date,
-            today,
-            date_label,
-            next_button: next_button.clone(),
-            scrolled,
-        });
-
+        // Hamburger menu content: destructive maintenance actions live here.
+        let menu_delete_button = gtk::Button::builder()
+            .label(t("viewer-menu-delete"))
+            .css_classes(["destructive-action"])
+            .build();
+        let menu_popover = gtk::Popover::new();
         {
-            let state = state.clone();
-            prev_button.connect_clicked(move |_| {
-                state.set_date(state.date.get().pred_opt().expect("date before 262000 CE"));
-            });
+            let container = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(6)
+                .margin_top(12)
+                .margin_bottom(12)
+                .margin_start(12)
+                .margin_end(12)
+                .build();
+            container.append(&menu_delete_button);
+            menu_popover.set_child(Some(&container));
         }
-        {
-            let state = state.clone();
-            today_button.connect_clicked(move |_| state.set_date(state.today));
-        }
-        {
-            let state = state.clone();
-            next_button.connect_clicked(move |_| {
-                let next = state.date.get().succ_opt().expect("date after -262000 CE");
-                if next <= state.today {
-                    state.set_date(next);
-                }
-            });
-        }
+        menu_button.set_popover(Some(&menu_popover));
 
-        state.set_date(today);
-
-        Self { window }
-    }
-}
-
-struct ViewState {
-    date: Rc<Cell<NaiveDate>>,
-    today: NaiveDate,
-    date_label: gtk::Label,
-    next_button: gtk::Button,
-    scrolled: gtk::ScrolledWindow,
-}
-
-impl ViewState {
-    fn set_date(&self, day: NaiveDate) {
-        self.date.set(day);
-        self.refresh();
-    }
-
-    fn refresh(&self) {
-        let day = self.date.get();
-        let data = db::load_day(day);
-
-        // Header: localized weekday + numeric date; next is only enabled up
-        // to today.
-        self.date_label.set_text(&format!(
-            "{} {}",
-            t(&format!("viewer-weekday-{}", db::weekday_key_suffix(day))),
-            day.format("%d.%m.%Y")
-        ));
-        self.next_button.set_sensitive(day < self.today);
-
-        let content = gtk::Box::builder()
+        // Content: stats columns and the records/applications stack. Both
+        // pages stay alive; switching never rebuilds (no flicker).
+        let stats_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(24)
+            .halign(gtk::Align::Center)
+            .margin_top(12)
+            .margin_bottom(6)
+            .build();
+        let records_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .build();
+        let apps_box = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(12)
-            .margin_top(12)
-            .margin_bottom(24)
+            .build();
+        let stack = gtk::Stack::new();
+        stack.set_vhomogeneous(false);
+        stack.add_titled(&records_box, Some("records"), &t("viewer-tab-records"));
+        stack.add_titled(&apps_box, Some("apps"), &t("viewer-tab-apps"));
+
+        let empty_title = gtk::Label::builder().css_classes(["heading"]).build();
+        let empty_body = gtk::Label::builder()
+            .css_classes(["dim-label"])
+            .wrap(true)
+            .justify(gtk::Justification::Center)
+            .max_width_chars(40)
+            .build();
+        let empty_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .vexpand(true)
+            .build();
+        empty_box.append(&empty_title);
+        empty_box.append(&empty_body);
+
+        let content_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .margin_top(6)
+            .margin_bottom(12)
             .margin_start(12)
             .margin_end(12)
             .build();
+        content_box.append(&stats_box);
+        content_box.append(&stack);
+        content_box.append(&empty_box);
 
-        if !data.db_available {
-            content.append(&empty_page(
-                &t("viewer-no-database-title"),
-                &t("viewer-no-database-body"),
-            ));
-        } else if data.intervals.is_empty() {
-            content.append(&empty_page(
-                &t("viewer-empty-title"),
-                &t("viewer-empty-body"),
-            ));
-        } else {
-            content.append(&summary_section(&data));
-            content.append(&app_totals_section(&data));
-            content.append(&timeline_section(&data));
+        let clamp = adw::Clamp::builder()
+            .maximum_size(700)
+            .child(&content_box)
+            .build();
+        scrolled.set_child(Some(&clamp));
+
+        // Selection action bar (GtkActionBar centers its content): the
+        // close button ends selection, the rest operates on the picked
+        // rows. Category and note actions live in the attached menu.
+        let batch_count_label = gtk::Label::builder()
+            .label("0")
+            .css_classes(["caption", "bold", "count-pill"])
+            .build();
+        let batch_work_item = gtk::Button::builder()
+            .label(t("viewer-batch-work"))
+            .build();
+        let batch_other_item = gtk::Button::builder()
+            .label(t("viewer-batch-other"))
+            .build();
+        let batch_note_item = gtk::Button::builder()
+            .label(t("viewer-note-title"))
+            .build();
+        let batch_menu_button = gtk::MenuButton::builder()
+            .icon_name("open-menu-symbolic")
+            .build();
+        batch_menu_button.set_sensitive(false);
+        // The bar sits at the window bottom edge: open the menu upward.
+        batch_menu_button.set_direction(gtk::ArrowType::Up);
+        let batch_menu_popover = gtk::Popover::new();
+        {
+            let container = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(6)
+                .margin_top(12)
+                .margin_bottom(12)
+                .margin_start(12)
+                .margin_end(12)
+                .build();
+            container.append(&batch_work_item);
+            container.append(&batch_other_item);
+            container.append(&batch_note_item);
+            batch_menu_popover.set_child(Some(&container));
         }
-
-        // Replace the whole content on day switch.
-        self.scrolled.set_child(Some(&content));
-    }
-}
-
-fn empty_page(title: &str, body: &str) -> adw::StatusPage {
-    adw::StatusPage::builder()
-        .title(title)
-        .description(body)
-        .icon_name("x-office-calendar-symbolic")
-        .build()
-}
-
-fn summary_section(data: &DayData) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::new();
-
-    let row = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(24)
-        .halign(gtk::Align::Center)
-        .margin_top(6)
-        .margin_bottom(6)
-        .build();
-
-    for (ms, label_key, css) in [
-        (data.active_ms, "viewer-stat-active", "success"),
-        (data.idle_ms, "viewer-stat-idle", "warning"),
-        (data.locked_ms, "viewer-stat-locked", "error"),
-    ] {
-        let block = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(2)
+        batch_menu_button.set_popover(Some(&batch_menu_popover));
+        let batch_delete_button = gtk::Button::from_icon_name("user-trash-symbolic");
+        batch_delete_button.set_tooltip_text(Some(&t("viewer-batch-delete")));
+        batch_delete_button.set_sensitive(false);
+        // `close-symbolic` does not exist in Adwaita; the window-close
+        // glyph (from the `ui` context) is the standard exit mark.
+        let batch_close_button = gtk::Button::from_icon_name("window-close-symbolic");
+        batch_close_button.set_tooltip_text(Some(&t("viewer-batch-close")));
+        let batch_center = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(6)
             .halign(gtk::Align::Center)
+            .css_classes(["toolbar", "osd"])
             .build();
-        let value = gtk::Label::builder()
-            .label(fmt_duration(ms))
-            .css_classes(["title-2"])
+        batch_center.append(&batch_close_button);
+        batch_center.append(&batch_count_label);
+        batch_center.append(&batch_delete_button);
+        batch_center.append(&batch_menu_button);
+        let batch_bar = gtk::ActionBar::new();
+        batch_bar.set_center_widget(Some(&batch_center));
+
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        // The batch bar FLOATS over the bottom edge of the content: it
+        // must never limit the content height (no reserved strip).
+        let content_overlay = gtk::Overlay::new();
+        content_overlay.set_child(Some(&scrolled));
+        let batch_revealer = gtk::Revealer::builder()
+            .transition_type(gtk::RevealerTransitionType::SlideUp)
+            .transition_duration(250)
+            .valign(gtk::Align::End)
+            .halign(gtk::Align::Fill)
+            .child(&batch_bar)
+            .reveal_child(false)
             .build();
-        let label = gtk::Label::builder()
-            .label(t(label_key))
-            .css_classes(["dim-label"])
-            .build();
-        block.append(&value);
-        block.append(&label);
-        block.add_css_class(css);
-        row.append(&block);
-    }
+        content_overlay.add_overlay(&batch_revealer);
+        toolbar.set_content(Some(&content_overlay));
+        window.set_content(Some(&toolbar));
 
-    group.add(&row);
-    group
-}
-
-fn app_totals_section(data: &DayData) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder()
-        .title(t("viewer-apps-title"))
-        .build();
-
-    for (app, ms) in &data.app_totals {
-        let row = adw::ActionRow::builder().title(app).build();
-        row.add_suffix(&gtk::Label::builder()
-            .label(fmt_duration(*ms))
-            .css_classes(["dim-label", "numeric"])
-            .build());
-        group.add(&row);
-    }
-
-    group
-}
-
-fn timeline_section(data: &DayData) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder()
-        .title(t("viewer-timeline-title"))
-        .build();
-
-    for row_data in &data.intervals {
-        let row = adw::ActionRow::new();
-
-        // Kind badge carries the colour coding.
-        let kind_key = format!("viewer-kind-{}", row_data.kind);
-        let badge = gtk::Label::builder()
-            .label(t(&kind_key))
-            .css_classes(["caption", "bold"])
-            .valign(gtk::Align::Center)
-            .build();
-        badge.add_css_class(match row_data.kind.as_str() {
-            "active" => "success",
-            "idle" => "warning",
-            "locked" => "error",
-            _ => "dim-label",
+        let state = Rc::new(ViewState {
+            window: window.clone(),
+            batch_revealer: batch_revealer.clone(),
+            date_label,
+            view_button: view_button.clone(),
+            prev_button,
+            next_button,
+            menu_delete_button,
+            stats_box,
+            stack: stack.clone(),
+            records_box,
+            apps_box,
+            empty_box,
+            empty_title,
+            empty_body,
+            batch_count_label,
+            batch_close_button,
+            batch_menu_button,
+            batch_work_item,
+            batch_other_item,
+            batch_note_item,
+            batch_delete_button,
+            scrolled,
+            today,
+            from: Cell::new(initial_from),
+            to: Cell::new(initial_to),
+            selecting: Cell::new(false),
+            selected: RefCell::new(HashSet::new()),
+            checks: RefCell::new(std::collections::HashMap::new()),
+            slots: RefCell::new(std::collections::HashMap::new()),
+            notes: RefCell::new(std::collections::HashMap::new()),
+            categories: RefCell::new(std::collections::HashMap::new()),
         });
-        row.add_prefix(&badge);
 
-        let range = format!(
-            "{} – {}",
-            fmt_clock(row_data.start_ms),
-            fmt_clock(row_data.end_ms)
-        );
-        let description = match (&row_data.app_id, &row_data.title) {
-            (Some(app), Some(title)) => format!("{app} · {title}"),
-            (Some(app), None) => app.clone(),
-            _ => String::new(),
-        };
-        row.set_title(&range);
-        if !description.is_empty() {
-            row.add_suffix(&gtk::Label::builder()
-                .label(&description)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .css_classes(["dim-label"])
-                .build());
+        // View dropdown: records or applications; both pages stay alive.
+        {
+            let popover = gtk::Popover::new();
+            let container = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(4)
+                .margin_top(8)
+                .margin_bottom(8)
+                .margin_start(8)
+                .margin_end(8)
+                .build();
+            for (name, key) in [("records", "viewer-tab-records"), ("apps", "viewer-tab-apps")] {
+                let item = gtk::Button::builder()
+                    .label(t(key))
+                    .css_classes(["flat"])
+                    .build();
+                let state = state.clone();
+                let popover = popover.clone();
+                let view_button = view_button.clone();
+                item.connect_clicked(move |_| {
+                    state.stack.set_visible_child_name(name);
+                    view_button.set_label(t(key).as_str());
+                    popover.popdown();
+                });
+                container.append(&item);
+            }
+            popover.set_child(Some(&container));
+            view_button.set_popover(Some(&popover));
         }
 
-        group.add(&row);
-    }
+        // Period picker popover: a single-column preset list; "Jiný
+        // rozsah" reveals a second column with the explicit two-calendar
+        // range editor.
+        {
+            let popover = gtk::Popover::new();
+            let picker = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(12)
+                .margin_top(12)
+                .margin_bottom(12)
+                .margin_start(12)
+                .margin_end(12)
+                .build();
 
-    group
+            let preset_list = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(4)
+                .valign(gtk::Align::Center)
+                .build();
+
+            // The explicit range editor: hidden until "Jiný rozsah".
+            let custom_box = gtk::Box::builder()
+                .orientation(gtk::Orientation::Vertical)
+                .spacing(10)
+                .visible(false)
+                .valign(gtk::Align::Center)
+                .build();
+
+            let from_row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(8)
+                .halign(gtk::Align::Center)
+                .build();
+            from_row.append(&gtk::Label::new(Some(&t("viewer-from"))));
+            let from_entry = gtk::Entry::builder()
+                .width_chars(10)
+                .build();
+            from_row.append(&from_entry);
+            let to_row = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(8)
+                .halign(gtk::Align::Center)
+                .build();
+            to_row.append(&gtk::Label::new(Some(&t("viewer-to"))));
+            let to_entry = gtk::Entry::builder()
+                .width_chars(10)
+                .build();
+            to_row.append(&to_entry);
+
+            // Custom range calendar: GTK has no stock range calendar
+            // (GtkCalendar picks a single date), so the month grid is
+            // built here: first click sets Od, second sets Do, the
+            // picked range is highlighted in place.
+            let cal = std::rc::Rc::new(std::cell::RefCell::new(MonthCal {
+                view: state
+                    .from
+                    .get()
+                    .map(|d| (d.year(), d.month()))
+                    .unwrap_or_else(|| (state.today.year(), state.today.month())),
+                from: None,
+                to: None,
+            }));
+            let day_grid = gtk::Grid::builder()
+                .row_spacing(2)
+                .column_spacing(2)
+                .halign(gtk::Align::Center)
+                .build();
+            let month_label = gtk::Label::builder()
+                .css_classes(["heading"])
+                .width_chars(14)
+                .halign(gtk::Align::Center)
+                .build();
+            let month_prev = gtk::Button::from_icon_name("go-previous-symbolic");
+            let month_next = gtk::Button::from_icon_name("go-next-symbolic");
+            let nav = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(6)
+                .halign(gtk::Align::Center)
+                .build();
+            nav.append(&month_prev);
+            nav.append(&month_label);
+            nav.append(&month_next);
+
+            let redraw: RedrawHandle = std::rc::Rc::new(std::cell::RefCell::new(None));
+            for (button, delta) in [(&month_prev, -1), (&month_next, 1)] {
+                let cal = cal.clone();
+                let redraw = redraw.clone();
+                button.connect_clicked(move |_| {
+                    {
+                        let mut c = cal.borrow_mut();
+                        c.view = month_view_shift(c.view, delta);
+                    }
+                    if let Some(fill) = redraw.borrow().as_ref() {
+                        fill();
+                    }
+                });
+            }
+
+            // The preset item matching the CURRENT range is highlighted;
+            // recomputed every time the popover opens (prev/next change
+            // the range between opens).
+            let preset_buttons: Vec<(Preset, gtk::Button)> = Preset::ALL
+                .iter()
+                .map(|preset| {
+                    let button = gtk::Button::builder()
+                        .label(t(preset.label_key()))
+                        .css_classes(["flat"])
+                        .halign(gtk::Align::Fill)
+                        .build();
+                    (preset.to_owned(), button)
+                })
+                .collect();
+            for (preset, button) in &preset_buttons {
+                let preset = *preset;
+                let state = state.clone();
+                let popover = popover.clone();
+                let custom_box = custom_box.clone();
+                button.connect_clicked(move |_| {
+                    let (from, to) = preset.resolve(state.today);
+                    state.from.set(from);
+                    state.to.set(to);
+                    custom_box.set_visible(false);
+                    popover.popdown();
+                    state.refresh();
+                });
+                preset_list.append(button);
+            }
+
+            let custom = gtk::Button::builder()
+                .label(t("viewer-preset-custom"))
+                .css_classes(["flat"])
+                .halign(gtk::Align::Fill)
+                .build();
+            {
+                let state = state.clone();
+                let custom_box = custom_box.clone();
+                let from_entry = from_entry.clone();
+                let to_entry = to_entry.clone();
+                let cal = cal.clone();
+                let redraw = redraw.clone();
+                custom.connect_clicked(move |_| {
+                    // Prefill with the current range and show it on the
+                    // calendar.
+                    if let Some(from) = state.from.get() {
+                        from_entry.set_text(&from.format("%d.%m.%Y").to_string());
+                    }
+                    if let Some(to) = state.to.get() {
+                        to_entry.set_text(&to.format("%d.%m.%Y").to_string());
+                    }
+                    {
+                        let mut c = cal.borrow_mut();
+                        c.from = state.from.get();
+                        c.to = state.to.get();
+                        c.view = state
+                            .from
+                            .get()
+                            .map(|d| (d.year(), d.month()))
+                            .unwrap_or_else(|| (state.today.year(), state.today.month()));
+                    }
+                    if let Some(fill) = redraw.borrow().as_ref() {
+                        fill();
+                    }
+                    custom_box.set_visible(true);
+                });
+            }
+            preset_list.append(&custom);
+
+            picker.append(&preset_list);
+
+            let apply = gtk::Button::builder().label(t("viewer-apply")).build();
+            let apply_state = state.clone();
+            let popover2 = popover.clone();
+            let apply_cal = cal.clone();
+            let apply_redraw = redraw.clone();
+            let apply_from_entry = from_entry.clone();
+            let apply_to_entry = to_entry.clone();
+            apply.connect_clicked(move |_| {
+                let parse = |text: &str, entry: &gtk::Entry| -> Option<NaiveDate> {
+                    entry.remove_css_class("error");
+                    for format in ["%d.%m.%Y", "%Y-%m-%d"] {
+                        if let Ok(date) = NaiveDate::parse_from_str(text.trim(), format) {
+                            return Some(date);
+                        }
+                    }
+                    entry.add_css_class("error");
+                    None
+                };
+                let (Some(from), Some(to)) = (
+                    parse(apply_from_entry.text().as_str(), &apply_from_entry),
+                    parse(apply_to_entry.text().as_str(), &apply_to_entry),
+                ) else {
+                    return;
+                };
+                apply_state.from.set(Some(from));
+                apply_state.to.set(Some(to));
+                {
+                    let mut c = apply_cal.borrow_mut();
+                    c.from = Some(from);
+                    c.to = Some(to);
+                    c.view = (from.year(), from.month());
+                }
+                if let Some(fill) = apply_redraw.borrow().as_ref() {
+                    fill();
+                }
+                popover2.popdown();
+                apply_state.refresh();
+            });
+
+            // The custom column layout: calendar first, Od/Do beneath,
+            // apply last.
+            custom_box.append(&nav);
+            custom_box.append(&day_grid);
+            custom_box.append(&from_row);
+            custom_box.append(&to_row);
+            custom_box.append(&apply);
+
+            month_grid_fill(
+                &day_grid,
+                &month_label,
+                &cal,
+                &redraw,
+                &from_entry,
+                &to_entry,
+            );
+            *redraw.borrow_mut() = Some(Box::new({
+                let cal = cal.clone();
+                let redraw = redraw.clone();
+                let day_grid = day_grid.clone();
+                let month_label = month_label.clone();
+                let from_entry = from_entry.clone();
+                let to_entry = to_entry.clone();
+                move || {
+                    month_grid_fill(
+                        &day_grid,
+                        &month_label,
+                        &cal,
+                        &redraw,
+                        &from_entry,
+                        &to_entry,
+                    );
+                }
+            }));
+
+            picker.append(&custom_box);
+
+            // Highlight the preset matching the current range.
+            {
+                let state = state.clone();
+                popover.connect_map(move |_| {
+                    let from = state.from.get();
+                    let to = state.to.get();
+                    for (preset, button) in &preset_buttons {
+                        let (pf, pt) = preset.resolve(state.today);
+                        // The active preset reads as a suggested action;
+                        // every other item stays flat.
+                        button.set_css_classes(if pf == from && pt == to {
+                            &["flat", "suggested-action"]
+                        } else {
+                            &["flat"]
+                        });
+                    }
+                });
+            }
+
+            popover.set_child(Some(&picker));
+            period_button.set_popover(Some(&popover));
+        }
+
+        {
+            let s = state.clone();
+            let prev = s.prev_button.clone();
+            prev.connect_clicked(move |_| {
+                let span = step_days(s.from.get(), s.to.get());
+                let (from, to) = shift_range(s.from.get(), s.to.get(), -span);
+                s.from.set(from);
+                s.to.set(to);
+                s.refresh();
+            });
+            let s = state.clone();
+            let next = s.next_button.clone();
+            next.connect_clicked(move |_| {
+                let span = step_days(s.from.get(), s.to.get());
+                let (from, to) = shift_range(s.from.get(), s.to.get(), span);
+                s.from.set(from);
+                s.to.set(to);
+                s.refresh();
+            });
+        }
+
+        {
+            // Purge the shown period after a destructive confirmation.
+            let s = state.clone();
+            let menu_delete = s.menu_delete_button.clone();
+            menu_delete.connect_clicked(move |_| {
+                let count = db::load_range(s.from.get(), s.to.get()).interval_count();
+                let dialog = adw::AlertDialog::new(
+                    Some(&t("viewer-delete-heading")),
+                    Some(&t_args("viewer-delete-body", &[("count", &count.to_string())])),
+                );
+                dialog.add_response("cancel", &t("viewer-delete-cancel"));
+                dialog.add_response("delete", &t("viewer-delete-confirm"));
+                dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+                dialog.set_default_response(Some("cancel"));
+                dialog.set_close_response("cancel");
+                let s2 = s.clone();
+                let window2 = s.window.clone();
+                dialog.connect_response(None, move |_, response| {
+                    if response == "delete"
+                        && db::delete_range(s2.from.get(), s2.to.get()).is_ok()
+                    {
+                        s2.mutate_finished();
+                    }
+                });
+                dialog.present(Some(&window2));
+            });
+        }
+
+        {
+            let s = state.clone();
+            let close = s.batch_close_button.clone();
+            close.connect_clicked(move |_| {
+                s.exit_selection();
+            });
+            let s = state.clone();
+            let delete = s.batch_delete_button.clone();
+            delete.connect_clicked(move |_| {
+                let ids = s.selected_ids();
+                if ids.is_empty() {
+                    return;
+                }
+                if db::delete_many(&ids).is_ok() {
+                    s.mutate_finished();
+                }
+            });
+            let s = state.clone();
+            let work = s.batch_work_item.clone();
+            work.connect_clicked(move |_| {
+                let ids = s.selected_ids();
+                if ids.is_empty() {
+                    return;
+                }
+                if db::set_category_many(&ids, "work").is_ok() {
+                    s.mutate_finished();
+                }
+            });
+            let s = state.clone();
+            let other = s.batch_other_item.clone();
+            other.connect_clicked(move |_| {
+                let ids = s.selected_ids();
+                if ids.is_empty() {
+                    return;
+                }
+                if db::set_category_many(&ids, "other").is_ok() {
+                    s.mutate_finished();
+                }
+            });
+            let s = state.clone();
+            let note = s.batch_note_item.clone();
+            note.connect_clicked(move |_| {
+                let ids = s.selected_ids();
+                if ids.is_empty() {
+                    return;
+                }
+                s.open_note_editor(ids);
+            });
+        }
+
+        state.refresh();
+        Self { window }
+    }
 }

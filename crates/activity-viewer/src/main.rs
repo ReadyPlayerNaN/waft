@@ -18,6 +18,12 @@ fn main() -> glib::ExitCode {
         .build();
 
     app.connect_activate(|app| {
+        // Re-launching the same app id activates the running instance;
+        // show the existing window instead of stacking a new one over it.
+        if let Some(existing) = app.active_window() {
+            existing.present();
+            return;
+        }
         let viewer = window::ActivityViewerWindow::new(app);
         viewer.window.present();
     });
