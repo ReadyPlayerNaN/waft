@@ -797,51 +797,39 @@ impl ViewState {
             grid.attach(title, 1, 0, 1, 1);
         }
 
+        // Second line is `{tag1} {tag2} {tag3} {description}`: chips
+        // share the description line, so a tagged row keeps its height.
+        let desc_line = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .valign(gtk::Align::Center)
+            .build();
+        for tag in &interval.tags {
+            desc_line.append(
+                &gtk::Label::builder()
+                    .label(tag)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["tag-chip"])
+                    .build(),
+            );
+        }
         if let Some(note) = &interval.note {
-            grid.attach(
+            desc_line.append(
                 &gtk::Label::builder()
                     .label(note)
                     .halign(gtk::Align::Start)
                     .hexpand(true)
                     .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .valign(gtk::Align::Center)
                     .css_classes(["caption", "dim-label"])
                     .build(),
-                1,
-                1,
-                1,
-                1,
             );
+        }
+        if !interval.tags.is_empty() || interval.note.is_some() {
+            grid.attach(&desc_line, 1, 1, 1, 1);
         }
 
         content.append(&grid);
-
-        // Right column: tag chips stacked over the work toggle, so tags
-        // reuse the row's existing height instead of growing it (chips
-        // plus the toggle fit into the two text lines). Chips sit on top
-        // (right-aligned), the toggle stays centered; rows without tags
-        // look exactly as before.
-        let right_col = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(0)
-            .valign(gtk::Align::Center)
-            .build();
-        if !interval.tags.is_empty() {
-            let chips = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(4)
-                .halign(gtk::Align::End)
-                .valign(gtk::Align::Start)
-                .build();
-            for tag in &interval.tags {
-                chips.append(
-                    &gtk::Label::builder()
-                        .label(tag)
-                        .css_classes(["tag-chip"])
-                        .build(),
-                );
-            }
-            right_col.append(&chips);
-        }
 
         // Work/other toggle at the right edge: square, on = work, off =
         // other. Rows without a category keep an invisible placeholder so
@@ -865,7 +853,7 @@ impl ViewState {
                     }
                 });
             }
-            right_col.append(&toggle);
+            content.append(&toggle);
             Some(toggle)
         } else {
             let placeholder = gtk::ToggleButton::builder()
@@ -875,10 +863,9 @@ impl ViewState {
                 .opacity(0.0)
                 .valign(gtk::Align::Center)
                 .build();
-            right_col.append(&placeholder);
+            content.append(&placeholder);
             None
         };
-        content.append(&right_col);
 
         let row = gtk::ListBoxRow::builder()
             .activatable(false)
