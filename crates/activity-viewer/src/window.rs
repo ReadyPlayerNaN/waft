@@ -813,13 +813,24 @@ impl ViewState {
             );
         }
 
-        // Tag chips: viewer-authored reusable labels on their own grid
-        // row; the row is absent entirely when the entry has no tags.
+        content.append(&grid);
+
+        // Right column: tag chips stacked over the work toggle, so tags
+        // reuse the row's existing height instead of growing it (chips
+        // plus the toggle fit into the two text lines). Chips sit on top
+        // (right-aligned), the toggle stays centered; rows without tags
+        // look exactly as before.
+        let right_col = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(0)
+            .valign(gtk::Align::Center)
+            .build();
         if !interval.tags.is_empty() {
             let chips = gtk::Box::builder()
                 .orientation(gtk::Orientation::Horizontal)
                 .spacing(4)
-                .halign(gtk::Align::Start)
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::Start)
                 .build();
             for tag in &interval.tags {
                 chips.append(
@@ -829,9 +840,8 @@ impl ViewState {
                         .build(),
                 );
             }
-            grid.attach(&chips, 0, 2, 2, 1);
+            right_col.append(&chips);
         }
-        content.append(&grid);
 
         // Work/other toggle at the right edge: square, on = work, off =
         // other. Rows without a category keep an invisible placeholder so
@@ -855,7 +865,7 @@ impl ViewState {
                     }
                 });
             }
-            content.append(&toggle);
+            right_col.append(&toggle);
             Some(toggle)
         } else {
             let placeholder = gtk::ToggleButton::builder()
@@ -865,9 +875,10 @@ impl ViewState {
                 .opacity(0.0)
                 .valign(gtk::Align::Center)
                 .build();
-            content.append(&placeholder);
+            right_col.append(&placeholder);
             None
         };
+        content.append(&right_col);
 
         let row = gtk::ListBoxRow::builder()
             .activatable(false)
@@ -1436,7 +1447,7 @@ impl ActivityViewerWindow {
              .day-cell { min-width: 36px; min-height: 36px; padding: 0; border-radius: 8px; }\n\
              .day-other { opacity: 0.35; }\n\
              .day-mid { background: alpha(@accent_bg_color, 0.35); border-radius: 0; }\n\
-             .tag-chip { background: alpha(currentColor, 0.12); border-radius: 999px; padding: 2px 8px; font-size: 90%; }",
+             .tag-chip { background: alpha(currentColor, 0.12); border-radius: 999px; padding: 1px 6px; font-size: 80%; }",
         );
         gtk::style_context_add_provider_for_display(
             &gtk::gdk::Display::default().expect("no display"),
