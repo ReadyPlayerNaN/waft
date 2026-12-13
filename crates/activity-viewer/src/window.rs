@@ -1425,8 +1425,9 @@ impl ActivityViewerWindow {
         batch_center.append(&batch_count_label);
         batch_center.append(&batch_delete_button);
         batch_center.append(&batch_menu_button);
-        let batch_bar = gtk::ActionBar::new();
-        batch_bar.set_center_widget(Some(&batch_center));
+        // No ActionBar here: it would paint a full-width background
+        // strip. The toolbar/osd pill floats on its own.
+        batch_center.set_margin_bottom(8);
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
@@ -1438,8 +1439,8 @@ impl ActivityViewerWindow {
             .transition_type(gtk::RevealerTransitionType::SlideUp)
             .transition_duration(250)
             .valign(gtk::Align::End)
-            .halign(gtk::Align::Fill)
-            .child(&batch_bar)
+            .halign(gtk::Align::Center)
+            .child(&batch_center)
             .reveal_child(false)
             .build();
         content_overlay.add_overlay(&batch_revealer);
