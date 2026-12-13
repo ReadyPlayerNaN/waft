@@ -35,6 +35,7 @@ members = [
     "plugins/internal-apps",
     "plugins/xdg-apps",
     "plugins/niri",
+    "plugins/activity",
 ]
 
 [profile.release]

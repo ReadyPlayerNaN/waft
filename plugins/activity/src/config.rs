@@ -1,0 +1,128 @@
+//! Plugin settings, persisted in `~/.config/waft/activity.toml`.
+//!
+//! The file is owned by the plugin: waft-settings changes flow in via
+//! actions and are written back here. Defaults keep tracking OFF.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// Runtime-changeable settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActivityConfig {
+    /// Whether tracking records intervals. Default false (opt-in).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Idle threshold in seconds before the session counts as idle.
+    #[serde(default = "default_idle_threshold")]
+    pub idle_threshold_s: u64,
+    /// Whether window title changes start a new segment. Titles are logged.
+    #[serde(default = "default_true")]
+    pub log_titles: bool,
+    /// How many days of log to keep.
+    #[serde(default = "default_retention")]
+    pub retention_days: u64,
+}
+
+fn default_idle_threshold() -> u64 {
+    300
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_retention() -> u64 {
+    30
+}
+
+impl Default for ActivityConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            idle_threshold_s: default_idle_threshold(),
+            log_titles: default_true(),
+            retention_days: default_retention(),
+        }
+    }
+}
+
+/// Settings file location (`~/.config/waft/activity.toml`).
+pub fn config_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("waft").join("activity.toml"))
+}
+
+/// Load settings from disk; missing or unreadable file yields defaults.
+pub fn load() -> ActivityConfig {
+    match config_path() {
+        Some(path) => load_from(&path),
+        None => ActivityConfig::default(),
+    }
+}
+
+/// Load settings from an explicit path (tests use isolated locations).
+pub fn load_from(path: &std::path::Path) -> ActivityConfig {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match toml::from_str(&text) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                log::warn!("[activity/config] parse failed, using defaults: {e}");
+                ActivityConfig::default()
+            }
+        },
+        Err(_) => ActivityConfig::default(),
+    }
+}
+
+/// Persist settings to disk. Failures are logged and ignored - tracking
+/// must never die over a settings write.
+pub fn save(config: &ActivityConfig) {
+    if let Some(path) = config_path() {
+        save_at(&path, config);
+    }
+}
+
+/// Persist settings to an explicit path (tests use isolated locations).
+pub fn save_at(path: &std::path::Path, config: &ActivityConfig) {
+    if let Some(parent) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        log::warn!("[activity/config] mkdir failed: {e}");
+        return;
+    }
+    match toml::to_string_pretty(config) {
+        Ok(text) => {
+            if let Err(e) = std::fs::write(path, text) {
+                log::warn!("[activity/config] write failed: {e}");
+            }
+        }
+        Err(e) => log::warn!("[activity/config] serialize failed: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_opt_in() {
+        let cfg = ActivityConfig::default();
+        assert!(!cfg.enabled);
+        assert_eq!(cfg.idle_threshold_s, 300);
+        assert!(cfg.log_titles);
+        assert_eq!(cfg.retention_days, 30);
+    }
+
+    #[test]
+    fn toml_roundtrip() {
+        let cfg = ActivityConfig {
+            enabled: true,
+            idle_threshold_s: 120,
+            log_titles: false,
+            retention_days: 7,
+        };
+        let text = toml::to_string_pretty(&cfg).expect("serialize");
+        let back: ActivityConfig = toml::from_str(&text).expect("deserialize");
+        assert_eq!(back, cfg);
+    }
+}

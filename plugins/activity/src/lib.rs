@@ -1,0 +1,312 @@
+//! Activity tracking daemon library.
+//!
+//! The plugin records which window had focus and when, plus idle and lock
+//! intervals, into `~/.local/state/waft/activity.db`. Opt-in: records
+//! nothing until enabled. Settings live in `~/.config/waft/activity.toml`,
+//! managed via plugin actions from waft-settings.
+
+pub mod config;
+pub mod event_stream;
+pub mod idle;
+pub mod logind;
+pub mod store;
+
+use std::sync::{Arc, Mutex as StdMutex};
+
+use waft_plugin::{Entity, EntityNotifier, StateLocker};
+use waft_protocol::Urn;
+use waft_protocol::entity::activity::{ActivityStatus, ACTIVITY_STATUS_ENTITY_TYPE};
+
+use crate::store::{Event, Interval, IntervalKind, Phase, State};
+
+pub fn i18n() -> &'static waft_i18n::I18n {
+    use std::sync::LazyLock;
+    static I18N: LazyLock<waft_i18n::I18n> = LazyLock::new(|| {
+        waft_i18n::I18n::new(&[
+            ("en-US", include_str!("../locales/en-US/activity.ftl")),
+            ("cs-CZ", include_str!("../locales/cs-CZ/activity.ftl")),
+        ])
+    });
+    &I18N
+}
+
+/// The activity tracking plugin.
+pub struct ActivityPlugin {
+    pub state: Arc<StdMutex<State>>,
+    pub persist: store::persist::Persist,
+    pub idle_commands: Option<flume::Sender<idle::IdleCommand>>,
+    pub logind_conn: Option<zbus::Connection>,
+    pub notifier: EntityNotifier,
+    /// Where `handle_action` persists settings. Tests point this at an
+    /// isolated file; the default is `~/.config/waft/activity.toml`.
+    pub config_path: std::path::PathBuf,
+}
+
+impl ActivityPlugin {
+    pub fn new(
+        state: Arc<StdMutex<State>>,
+        persist: store::persist::Persist,
+        idle_commands: Option<flume::Sender<idle::IdleCommand>>,
+        logind_conn: Option<zbus::Connection>,
+        notifier: EntityNotifier,
+    ) -> Self {
+        Self {
+            state,
+            persist,
+            idle_commands,
+            logind_conn,
+            notifier,
+            config_path: config::config_path()
+                .unwrap_or_else(|| std::path::PathBuf::from("/nonexistent/activity.toml")),
+        }
+    }
+
+    /// Signal the runtime to refresh entities. Returns false when stopped.
+    fn notify(&self) -> bool {
+        self.notifier.notify()
+    }
+
+    /// Build the status entity from the current state.
+    ///
+    /// The state lock is released before the persistence query runs
+    /// (`today_active_seconds` takes the same mutex - std Mutex is not
+    /// reentrant).
+    fn status_entity(&self) -> Entity {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let (status_fields, today_active_seconds) = {
+            let guard = self.state.lock_or_recover();
+            let (current_app_id, current_title) = match &guard.phase {
+                Phase::Active(a) => (Some(a.app_id.clone()), Some(a.title.clone())),
+                _ => (
+                    guard.last_focus.as_ref().map(|w| w.app_id.clone()),
+                    guard.last_focus.as_ref().map(|w| w.title.clone()),
+                ),
+            };
+            let fields = (
+                guard.enabled,
+                current_app_id,
+                current_title,
+                matches!(guard.phase, Phase::Idle),
+                matches!(guard.phase, Phase::Locked),
+                guard.idle_threshold_s,
+                guard.log_titles,
+                guard.retention_days,
+            );
+            drop(guard);
+            (fields, self.persist.today_active_seconds(now_ms))
+        };
+        let (enabled, current_app_id, current_title, idle, locked, idle_threshold_s, log_titles, retention_days) =
+            status_fields;
+        let status = ActivityStatus {
+            enabled,
+            current_app_id,
+            current_title,
+            idle,
+            locked,
+            today_active_seconds,
+            idle_threshold_s,
+            log_titles,
+            retention_days,
+        };
+        Entity::new(
+            Urn::new("activity", ACTIVITY_STATUS_ENTITY_TYPE, "default"),
+            ACTIVITY_STATUS_ENTITY_TYPE,
+            &status,
+        )
+    }
+
+    /// Apply a monitoring event through the state machine and persist any
+    /// closed interval.
+    pub fn handle_event(&self, event: Event) {
+        process_event(&self.state, &self.persist, &self.notifier, event);
+    }
+
+    /// Toggle tracking. Disabling closes the open interval; enabling seeds
+    /// the initial phase from logind hints and the last known focus.
+    pub fn set_enabled(&self, enabled: bool) {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let was = self.state.lock_or_recover().enabled;
+        if was == enabled {
+            return;
+        }
+        let closed: Option<Interval> = {
+            let mut guard = self.state.lock_or_recover();
+            guard.enabled = enabled;
+            if enabled {
+                None
+            } else {
+                let idle_closed = |kind: IntervalKind, start_ms: i64| Interval {
+                    kind,
+                    start_ms,
+                    end_ms: now_ms,
+                    app_id: None,
+                    title: None,
+                    window_id: None,
+                    workspace_id: None,
+                };
+                match std::mem::take(&mut guard.phase) {
+                    Phase::Active(a) => Some(Interval {
+                        kind: IntervalKind::Active,
+                        app_id: Some(a.app_id.clone()),
+                        title: Some(a.title.clone()),
+                        window_id: a.window_id.clone(),
+                        workspace_id: a.workspace_id,
+                        start_ms: a.start_ms,
+                        end_ms: now_ms,
+                    }),
+                    Phase::Idle => Some(idle_closed(IntervalKind::Idle, now_ms.saturating_sub(guard.idle_threshold_s as i64 * 1000))),
+                    _ => Some(idle_closed(IntervalKind::Idle, now_ms)),
+                }
+            }
+        };
+        if let Some(interval) = closed {
+            if interval.start_ms != interval.end_ms {
+                self.persist.insert_interval(&interval);
+            }
+            self.persist.clear_current();
+        }
+        config::save_at(&self.config_path, &self.current_config());
+        if enabled {
+            self.seed_initial_phase();
+        }
+        log::info!("[activity] tracking {}", if enabled { "enabled" } else { "disabled" });
+        self.notify();
+    }
+
+    /// Open the initial interval phase from logind hints.
+    fn seed_initial_phase(&self) {
+        let Some(conn) = self.logind_conn.clone() else {
+            return;
+        };
+        let state = self.state.clone();
+        tokio::spawn(async move {
+            let hints = logind::initial_hints(&conn).await;
+            let mut guard = state.lock_or_recover();
+            guard.phase = if hints.locked {
+                Phase::Locked
+            } else if hints.idle {
+                Phase::Idle
+            } else {
+                Phase::None
+            };
+        });
+    }
+
+    fn current_config(&self) -> config::ActivityConfig {
+        let guard = self.state.lock_or_recover();
+        config::ActivityConfig {
+            enabled: guard.enabled,
+            idle_threshold_s: guard.idle_threshold_s,
+            log_titles: guard.log_titles,
+            retention_days: guard.retention_days,
+        }
+    }
+}
+
+/// Process a monitoring event: state machine transition, persistence, and
+/// entity refresh. Shared by the plugin and the background monitoring tasks.
+pub fn process_event(
+    state: &Arc<StdMutex<State>>,
+    persist: &store::persist::Persist,
+    notifier: &EntityNotifier,
+    event: Event,
+) {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let closed = {
+        let mut guard = state.lock_or_recover();
+        store::apply(&mut guard, event, now_ms)
+    };
+    if let Some(interval) = closed {
+        persist.insert_interval(&interval);
+        persist.clear_current();
+        log::info!(
+            "[activity] recorded {} interval {} -> {} ({})",
+            interval.kind.as_str(),
+            interval.start_ms,
+            interval.end_ms,
+            interval.app_id.as_deref().unwrap_or("-"),
+        );
+    }
+    persist.sync_current();
+    notifier.notify();
+}
+
+#[async_trait::async_trait]
+impl waft_plugin::Plugin for ActivityPlugin {
+    fn get_entities(&self) -> Vec<Entity> {
+        vec![self.status_entity()]
+    }
+
+    async fn handle_action(
+        &self,
+        _urn: Urn,
+        action: String,
+        params: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        match action.as_str() {
+            "toggle" => {
+                let current = self.state.lock_or_recover().enabled;
+                self.set_enabled(!current);
+            }
+            "set-enabled" => {
+                let enabled = params
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .ok_or_else(|| anyhow::anyhow!("missing 'enabled'"))?;
+                self.set_enabled(enabled);
+            }
+            "set-idle-threshold" => {
+                let seconds = params
+                    .get("seconds")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| anyhow::anyhow!("missing 'seconds'"))?;
+                let seconds = seconds.clamp(30, 3600);
+                {
+                    let mut guard = self.state.lock_or_recover();
+                    guard.idle_threshold_s = seconds;
+                }
+                config::save_at(&self.config_path, &self.current_config());
+                if let Some(tx) = &self.idle_commands {
+                    let _ = tx.send(idle::IdleCommand::SetThreshold(seconds));
+                }
+                log::info!("[activity] idle threshold set to {seconds}s");
+            }
+            "set-log-titles" => {
+                let log_titles = params
+                    .get("log_titles")
+                    .and_then(serde_json::Value::as_bool)
+                    .ok_or_else(|| anyhow::anyhow!("missing 'log_titles'"))?;
+                {
+                    let mut guard = self.state.lock_or_recover();
+                    guard.log_titles = log_titles;
+                }
+                config::save_at(&self.config_path, &self.current_config());
+                log::info!("[activity] log_titles set to {log_titles}");
+            }
+            "set-retention-days" => {
+                let days = params
+                    .get("days")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| anyhow::anyhow!("missing 'days'"))?;
+                let days = days.clamp(1, 3650);
+                {
+                    let mut guard = self.state.lock_or_recover();
+                    guard.retention_days = days;
+                }
+                config::save_at(&self.config_path, &self.current_config());
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let removed = self.persist.prune(days, now_ms);
+                log::info!("[activity] retention set to {days}d, pruned {removed} rows");
+            }
+            other => anyhow::bail!("[activity] unknown action: {other}"),
+        }
+        self.notify();
+        Ok(serde_json::Value::Null)
+    }
+
+    fn can_stop(&self) -> bool {
+        // Can stop gracefully when not recording; the settings page will
+        // respawn the plugin on demand via its entity subscription.
+        !self.state.lock_or_recover().enabled
+    }
+}

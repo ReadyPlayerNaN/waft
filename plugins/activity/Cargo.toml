@@ -1,0 +1,35 @@
+[package]
+name = "waft-plugin-activity"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "waft-activity-daemon"
+path = "bin/waft-activity-daemon.rs"
+
+[dependencies]
+waft-plugin = { path = "../../crates/plugin" }
+waft-i18n = { path = "../../crates/i18n" }
+waft-protocol = { path = "../../crates/protocol" }
+async-trait = "0.1"
+anyhow = "1"
+log = "0.4"
+tokio = { version = "1", features = ["full"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flume = "0.11"
+dirs = "6"
+toml = "0.9"
+chrono = "0.4"
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+futures-util = "0.3"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }

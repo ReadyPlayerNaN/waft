@@ -1158,6 +1158,18 @@ dependencies = [
 
 [[package]]
 name = "flume"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da0e4dd2a88388a1f4ccc7c9ce104604dab68d9f408dc34cd45823d5a9069095"
+dependencies = [
+ "futures-core",
+ "futures-sink",
+ "nanorand",
+ "spin",
+]
+
+[[package]]
+name = "flume"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
@@ -2585,6 +2597,15 @@ checksum = "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b"
 dependencies = [
  "num-traits",
  "pxfm",
+]
+
+[[package]]
+name = "nanorand"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a51313c5820b0b02bd422f4b44776fbf47961755c74ce64afc73bfad10226c3"
+dependencies = [
+ "getrandom 0.2.17",
 ]
 
 [[package]]
@@ -4462,6 +4483,21 @@ dependencies = [
 
 [[package]]
 name = "toml"
+version = "0.9.12+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf92845e79fc2e2def6a5d828f0801e29a2f8acc037becc5ab08595c7d5e9863"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned 1.1.1",
+ "toml_datetime 0.7.5+spec-1.1.0",
+ "toml_parser",
+ "toml_writer",
+ "winnow 0.7.15",
+]
+
+[[package]]
+name = "toml"
 version = "1.1.2+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "81f3d15e84cbcd896376e6730314d59fb5a87f31e4b038454184435cd57defee"
@@ -4482,6 +4518,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "22cddaf88f4fbc13c51aebbf5f8eceb5c7c5a9da2ac40a13519eb5b0a0e8f11c"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "toml_datetime"
+version = "0.7.5+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92e1cfed4a3038bc5a127e35a2d360f145e1f4b971b551a2ba5fd7aedf7e1347"
+dependencies = [
+ "serde_core",
 ]
 
 [[package]]
@@ -4824,10 +4869,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "waft-activity-viewer"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dirs 6.0.0",
+ "env_logger",
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "log",
+ "rusqlite",
+ "waft-i18n",
+]
+
+[[package]]
 name = "waft-client"
 version = "0.1.0"
 dependencies = [
- "flume",
+ "flume 0.12.0",
  "libc",
  "log",
  "serde",
@@ -4876,7 +4936,7 @@ dependencies = [
  "anyhow",
  "dirs 5.0.1",
  "env_logger",
- "flume",
+ "flume 0.12.0",
  "gtk4",
  "gtk4-layer-shell",
  "libadwaita",
@@ -4904,7 +4964,7 @@ dependencies = [
  "dirs 5.0.1",
  "env_logger",
  "fluent-bundle",
- "flume",
+ "flume 0.12.0",
  "futures-util",
  "gio",
  "glib",
@@ -4955,6 +5015,32 @@ dependencies = [
  "uuid",
  "waft-i18n",
  "waft-protocol",
+ "zbus",
+]
+
+[[package]]
+name = "waft-plugin-activity"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "dirs 6.0.0",
+ "flume 0.11.1",
+ "futures-util",
+ "libc",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "uuid",
+ "waft-i18n",
+ "waft-plugin",
+ "waft-protocol",
+ "wayland-client",
+ "wayland-protocols",
  "zbus",
 ]
 
@@ -5153,7 +5239,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "flume",
+ "flume 0.12.0",
  "futures-util",
  "log",
  "serde",
@@ -5189,7 +5275,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "flume",
+ "flume 0.12.0",
  "kdl 6.7.1",
  "log",
  "serde",
@@ -5210,7 +5296,7 @@ dependencies = [
  "base64",
  "dirs 5.0.1",
  "env_logger",
- "flume",
+ "flume 0.12.0",
  "indexmap",
  "log",
  "png 0.17.16",
@@ -5364,7 +5450,7 @@ dependencies = [
  "base64",
  "clap",
  "env_logger",
- "flume",
+ "flume 0.12.0",
  "glib",
  "gtk4",
  "kdl 6.7.1",

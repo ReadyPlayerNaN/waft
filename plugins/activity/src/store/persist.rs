@@ -1,0 +1,437 @@
+//! SQLite persistence for the activity log.
+//!
+//! Layout: `~/.local/state/waft/activity.db` with two tables:
+//! - `intervals`: finished records (`kind`, app metadata, start/end ms)
+//! - `current`:  the single in-progress interval, refreshed periodically,
+//!   closed at boot when stale (crash recovery)
+//!
+//! Schema notes for external consumers (timesheet tools):
+//! - timestamps are wall-clock epoch milliseconds
+//! - `kind` is one of `active`, `idle`, `locked`
+//! - `app_id` / `title` / `window_id` / `workspace_id` are NULL except for
+//!   `active` intervals
+//! - time not covered by any interval (gaps) is unspecified downtime
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Result;
+use chrono::{Datelike, Local, TimeZone};
+use rusqlite::Connection;
+use waft_plugin::StateLocker;
+
+use super::state::{ActiveSession, Interval, IntervalKind, Phase, State};
+
+/// Database file location (`~/.local/state/waft/activity.db`).
+pub fn db_path() -> Option<PathBuf> {
+    dirs::state_dir().map(|d| d.join("waft").join("activity.db"))
+}
+
+/// A row in the `current` table: the in-progress interval.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurrentRow {
+    pub kind: IntervalKind,
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub window_id: Option<String>,
+    pub workspace_id: Option<u64>,
+    pub start_ms: i64,
+}
+
+fn kind_str(kind: IntervalKind) -> &'static str {
+    kind.as_str()
+}
+
+fn parse_kind(raw: &str) -> Option<IntervalKind> {
+    match raw {
+        "active" => Some(IntervalKind::Active),
+        "idle" => Some(IntervalKind::Idle),
+        "locked" => Some(IntervalKind::Locked),
+        _ => None,
+    }
+}
+
+fn open(path: &std::path::Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         CREATE TABLE IF NOT EXISTS intervals (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             kind TEXT NOT NULL,
+             app_id TEXT,
+             title TEXT,
+             window_id TEXT,
+             workspace_id INTEGER,
+             start_ms INTEGER NOT NULL,
+             end_ms INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_intervals_start ON intervals(start_ms);
+         CREATE INDEX IF NOT EXISTS idx_intervals_end ON intervals(end_ms);
+         CREATE TABLE IF NOT EXISTS current (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             kind TEXT NOT NULL,
+             app_id TEXT,
+             title TEXT,
+             window_id TEXT,
+             workspace_id INTEGER,
+             start_ms INTEGER NOT NULL
+         );",
+    )?;
+    Ok(conn)
+}
+
+/// Persistence handle. Disabled when the DB is unavailable - tracking must
+/// never die over storage. Cheap to clone (Arcs inside).
+#[derive(Clone)]
+pub struct Persist {
+    conn: Arc<std::sync::Mutex<Option<Connection>>>,
+    state: Arc<std::sync::Mutex<State>>,
+}
+
+impl Persist {
+    /// Open the database at the default location, or run disabled.
+    pub fn open(state: Arc<std::sync::Mutex<State>>) -> Self {
+        match db_path() {
+            Some(path) => Self::open_at(&path, state),
+            None => {
+                log::warn!("[activity/persist] no state dir, running without persistence");
+                Self {
+                    state,
+                    conn: Arc::new(std::sync::Mutex::new(None)),
+                }
+            }
+        }
+    }
+
+    /// Open (or create) the database at an explicit path. Tests use isolated
+    /// locations; `open` is the production entrypoint.
+    pub fn open_at(path: &std::path::Path, state: Arc<std::sync::Mutex<State>>) -> Self {
+        let conn = open(path)
+            .ok()
+            .map(Some)
+            .unwrap_or_else(|| {
+                log::warn!("[activity/persist] database unavailable, running without persistence");
+                None
+            });
+        Self {
+            state,
+            conn: Arc::new(std::sync::Mutex::new(conn)),
+        }
+    }
+
+    /// Disabled handle (tests).
+    pub fn disabled(state: Arc<std::sync::Mutex<State>>) -> Self {
+        Self {
+            state,
+            conn: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    /// Mirror the in-progress interval into the `current` table. Called
+    /// periodically; a crash then loses at most one flush window.
+    pub fn sync_current(&self) {
+        let current = {
+            let guard = self.state.lock_or_recover();
+            match &guard.phase {
+                Phase::Active(a) => Some(CurrentRow {
+                    kind: IntervalKind::Active,
+                    app_id: Some(a.app_id.clone()),
+                    title: guard.log_titles.then(|| a.title.clone()),
+                    window_id: a.window_id.clone(),
+                    workspace_id: a.workspace_id,
+                    start_ms: a.start_ms,
+                }),
+                Phase::Idle => Some(CurrentRow {
+                    kind: IntervalKind::Idle,
+                    app_id: None,
+                    title: None,
+                    window_id: None,
+                    workspace_id: None,
+                    start_ms: now_less_threshold(&guard),
+                }),
+                Phase::Locked => Some(CurrentRow {
+                    kind: IntervalKind::Locked,
+                    app_id: None,
+                    title: None,
+                    window_id: None,
+                    workspace_id: None,
+                    start_ms: now_less_threshold(&guard),
+                }),
+                Phase::None => None,
+            }
+        };
+        let conn_guard = self.conn.lock_or_recover();
+        let Some(conn) = conn_guard.as_ref() else {
+            return;
+        };
+        if let Err(e) = write_current(conn, current.as_ref()) {
+            log::warn!("[activity/persist] sync failed: {e}");
+        }
+    }
+
+    /// On startup: any stale `current` row gets closed at `now_ms` and moved
+    /// to `intervals` (crash recovery).
+    pub fn recover(&self, now_ms: i64) {
+        let conn_guard = self.conn.lock_or_recover();
+        let Some(conn) = conn_guard.as_ref() else {
+            return;
+        };
+        if let Err(e) = recover_current(conn, now_ms) {
+            log::warn!("[activity/persist] recovery failed: {e}");
+        }
+    }
+
+    /// Insert a finished interval.
+    pub fn insert_interval(&self, interval: &Interval) {
+        let conn_guard = self.conn.lock_or_recover();
+        let Some(conn) = conn_guard.as_ref() else {
+            return;
+        };
+        let result = conn.execute(
+            "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                kind_str(interval.kind),
+                interval.app_id,
+                interval.title,
+                interval.window_id,
+                interval.workspace_id.map(|w| w as i64),
+                interval.start_ms,
+                interval.end_ms,
+            ],
+        );
+        if let Err(e) = result {
+            log::warn!("[activity/persist] insert failed: {e}");
+        }
+    }
+
+    /// Drop the current-row mirror (interval was closed and inserted).
+    pub fn clear_current(&self) {
+        let conn_guard = self.conn.lock_or_recover();
+        let Some(conn) = conn_guard.as_ref() else {
+            return;
+        };
+        if let Err(e) = conn.execute("DELETE FROM current WHERE id = 1", []) {
+            log::warn!("[activity/persist] clear current failed: {e}");
+        }
+    }
+
+    /// Total recorded `active` seconds for the local calendar day containing
+    /// `now_ms`, including the contribution of the still-open interval.
+    pub fn today_active_seconds(&self, now_ms: i64) -> u64 {
+        let Some(day_start) = local_day_start(now_ms) else {
+            return 0;
+        };
+        let conn_guard = self.conn.lock_or_recover();
+        let Some(conn) = conn_guard.as_ref() else {
+            return 0;
+        };
+        // Clip each interval to the local day and clamp per-row so a wall
+        // clock jump (end < start) cannot deflate the total.
+        let closed: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(MAX(MIN(end_ms, ?2) - MAX(start_ms, ?1), 0)), 0)
+                 FROM intervals
+                 WHERE kind = 'active' AND end_ms > ?1",
+                rusqlite::params![day_start, now_ms],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        drop(conn_guard);
+
+        // Add the open interval's contribution if it is active.
+        let guard = self.state.lock_or_recover();
+        let open = match &guard.phase {
+            Phase::Active(a) => (now_ms - a.start_ms).max(0),
+            _ => 0,
+        };
+        ((closed + open).max(0) as u64) / 1000
+    }
+
+    /// Delete intervals older than the retention window. Returns the number
+    /// of removed rows.
+    pub fn prune(&self, retention_days: u64, now_ms: i64) -> usize {
+        let cutoff = now_ms - (retention_days as i64).saturating_mul(86_400_000);
+        let conn_guard = self.conn.lock_or_recover();
+        let Some(conn) = conn_guard.as_ref() else {
+            return 0;
+        };
+        conn.execute("DELETE FROM intervals WHERE end_ms < ?1", [cutoff])
+            .unwrap_or(0)
+    }
+
+    /// Idle flush interval for the periodic task.
+    pub fn flush_period(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+}
+
+fn now_less_threshold(state: &State) -> i64 {
+    let now = chrono::Utc::now().timestamp_millis();
+    now.saturating_sub(state.idle_threshold_s as i64 * 1000)
+}
+
+fn write_current(conn: &Connection, current: Option<&CurrentRow>) -> Result<()> {
+    match current {
+        Some(row) => {
+            conn.execute(
+                "INSERT INTO current (id, kind, app_id, title, window_id, workspace_id, start_ms)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(id) DO UPDATE SET
+                     kind = ?1, app_id = ?2, title = ?3, window_id = ?4,
+                     workspace_id = ?5, start_ms = ?6",
+                rusqlite::params![
+                    kind_str(row.kind),
+                    row.app_id,
+                    row.title,
+                    row.window_id,
+                    row.workspace_id.map(|w| w as i64),
+                    row.start_ms
+                ],
+            )?;
+        }
+        None => {
+            conn.execute("DELETE FROM current WHERE id = 1", [])?;
+        }
+    }
+    Ok(())
+}
+
+fn recover_current(conn: &Connection, now_ms: i64) -> Result<()> {
+    let row = conn.query_row(
+        "SELECT kind, app_id, title, window_id, workspace_id, start_ms FROM current WHERE id = 1",
+        [],
+        |row| {
+            Ok(CurrentRow {
+                kind: parse_kind(&row.get::<_, String>(0)?).unwrap_or(IntervalKind::Active),
+                app_id: row.get(1)?,
+                title: row.get(2)?,
+                window_id: row.get(3)?,
+                workspace_id: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
+                start_ms: row.get(5)?,
+            })
+        },
+    );
+    let Ok(row) = row else {
+        return Ok(()); // nothing open
+    };
+    let end = row.start_ms.max(now_ms);
+    conn.execute(
+        "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
+         SELECT kind, app_id, title, window_id, workspace_id, start_ms, ?1 FROM current WHERE id = 1",
+        [end],
+    )?;
+    conn.execute("DELETE FROM current WHERE id = 1", [])?;
+    log::info!(
+        "[activity/persist] recovered open {} interval from boot",
+        row.kind.as_str()
+    );
+    Ok(())
+}
+
+/// Start of the local calendar day containing `now_ms`, in epoch ms.
+fn local_day_start(now_ms: i64) -> Option<i64> {
+    let start = Local.timestamp_opt(now_ms / 1000, 0).single()?;
+    let day = start.date_naive();
+    let day_start = Local
+        .with_ymd_and_hms(day.year(), day.month(), day.day(), 0, 0, 0)
+        .single()?;
+    Some(day_start.timestamp_millis())
+}
+
+/// Snapshot of the open active session for the current-row mirror.
+pub fn current_from_active(a: &ActiveSession, log_titles: bool) -> CurrentRow {
+    CurrentRow {
+        kind: IntervalKind::Active,
+        app_id: Some(a.app_id.clone()),
+        title: log_titles.then(|| a.title.clone()),
+        window_id: a.window_id.clone(),
+        workspace_id: a.workspace_id,
+        start_ms: a.start_ms,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db() -> (PathBuf, Connection) {
+        let dir = std::env::temp_dir().join(format!("activity-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join(format!("test-{}.db", std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos()));
+        let conn = open(&path).expect("open");
+        (path, conn)
+    }
+
+    #[test]
+    fn schema_and_crud() {
+        let (_dir, conn) = temp_db();
+        conn.execute(
+            "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
+             VALUES ('active', 'ff', 'A', '1', 1, 1000, 5000)",
+            [],
+        )
+        .expect("insert");
+        let total: i64 = conn
+            .query_row(
+                "SELECT end_ms - start_ms FROM intervals WHERE kind = 'active'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("query");
+        assert_eq!(total, 4000);
+    }
+
+    #[test]
+    fn current_upsert_and_recover() {
+        let (_dir, conn) = temp_db();
+        let row = CurrentRow {
+            kind: IntervalKind::Active,
+            app_id: Some("ff".into()),
+            title: None,
+            window_id: Some("1".into()),
+            workspace_id: Some(2),
+            start_ms: 1000,
+        };
+        write_current(&conn, Some(&row)).expect("upsert");
+        write_current(&conn, Some(&row)).expect("upsert again");
+        recover_current(&conn, 9000).expect("recover");
+        let (count, end): (i64, i64) = conn
+            .query_row("SELECT COUNT(*), MAX(end_ms) FROM intervals", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .expect("query");
+        assert_eq!(count, 1);
+        assert_eq!(end, 9000);
+        let open: i64 = conn
+            .query_row("SELECT COUNT(*) FROM current", [], |r| r.get(0))
+            .expect("query");
+        assert_eq!(open, 0);
+    }
+
+    #[test]
+    fn prunes_old_intervals() {
+        let (_dir, conn) = temp_db();
+        conn.execute(
+            "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
+             VALUES ('active', 'ff', 'A', '1', 1, 0, 100)",
+            [],
+        )
+        .expect("insert old");
+        conn.execute(
+            "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
+             VALUES ('active', 'ff', 'A', '1', 1, 90_000_000, 91_000_000)",
+            [],
+        )
+        .expect("insert new");
+        let removed = conn
+            .execute("DELETE FROM intervals WHERE end_ms < ?1", [10_000])
+            .expect("prune");
+        assert_eq!(removed, 1);
+    }
+}
