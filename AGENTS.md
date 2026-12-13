@@ -56,7 +56,8 @@ waft protocol --entity-type clock  # Show single entity type (verbose)
 - **`waft-config`** - Configuration loading from `~/.config/waft/config.toml`
 - **`waft-i18n`** - Fluent localization: `system_locale()` returns BCP47 locale, `I18n` struct for translations with `t()` and `t_args()`.
 - **`waft-launcher`** - Standalone GTK4/libadwaita launcher application. Searches XDG applications and niri compositor windows. Supports fuzzy matching, keyboard navigation, and usage-based ranking. Subscribes to `app` and `window` entity types.
-- **`waft-settings`** - Standalone GTK4/libadwaita settings application. `AdwNavigationSplitView` with categorized sidebar, `gtk::Stack` for page switching, and `adw::NavigationView` for sub-page drill-down. Pages: Bluetooth, WiFi, Wired, Online Accounts (Connectivity); Appearance, Display, Windows, Wallpaper (Visual); Audio, Notifications, Sounds (Feedback); Keyboard, Keyboard Shortcuts (Inputs); Weather (Info); Power, Plugins, Services, Startup (System). Uses same `WaftClient` + `EntityStore` pattern as overview. Startup, Keyboard Shortcuts, and Windows pages use direct KDL config file editing (niri config) rather than entity-based approach. Appearance page has sub-pages for dark mode automation and night light configuration. Settings-app-specific preferences stored in `~/.config/waft/settings-app.toml`.
+- **`waft-settings`** - Standalone GTK4/libadwaita settings application. `AdwNavigationSplitView` with categorized sidebar, `gtk::Stack` for page switching, and `adw::NavigationView` for sub-page drill-down. Pages: Bluetooth, WiFi, Wired, Online Accounts (Connectivity); Appearance, Display, Windows, Wallpaper (Visual); Audio, Notifications, Sounds (Feedback); Keyboard, Keyboard Shortcuts (Inputs); Weather (Info); Power, Plugins, Services, Startup (System); Activity (System, own `~/.config/waft/activity.toml`). Uses same `WaftClient` + `EntityStore` pattern as overview. Startup, Keyboard Shortcuts, and Windows pages use direct KDL config file editing (niri config) rather than entity-based approach. Appearance page has sub-pages for dark mode automation and night light configuration. Settings-app-specific preferences stored in `~/.config/waft/settings-app.toml`.
+- **`waft-activity-viewer`** - Standalone GTK4/libadwaita browser for the activity log. Opens `~/.local/state/waft/activity.db` read-only (WAL allows concurrent reads while the daemon records). Day navigation, active/idle/locked totals, per-app totals, interval timeline. No daemon connection; no layer-shell (regular window).
 - **`waft-core`** - Common types: `Callback<T>`, `VoidCallback`, `DbusHandle` (zbus wrapper). Re-exports `waft-config`.
 
 ### Plugins
@@ -86,6 +87,7 @@ All bundled plugins are standalone daemon binaries implementing the `Plugin` tra
 | **awww**            | `wallpaper-manager`                                                                                                         | Per-output wallpaper management (static / day-tracking / style-tracking) via awww or swww CLI |
 | **providers**       | `provider-usage`                                                                                                           | Usage quota windows for configured AI providers via the `quotas` crate |
 | **internal-apps**   | `app`                                                                                                                       | Launchable entries for waft's own apps (e.g. `waft-settings`)       |
+| **activity**        | `activity-status`                                                                                                           | Opt-in activity tracker: focused-window sessions (title changes segment), idle (ext-idle-notify), lock boundaries (logind) into `~/.local/state/waft/activity.db`. Opt-in via `waft-settings` or the overview tile; `waft-activity-viewer` browses the log |
 | **xdg-apps**        | `app`                                                                                                                       | Launchable entries discovered from XDG `.desktop` files             |
 
 Additionally, _session lock detection_ is an internal feature in `crates/overview/src/features/session/`.
@@ -168,6 +170,11 @@ crates/
             fuzzy.rs              # Fuzzy string matching algorithm
             usage.rs              # Launch frequency tracking (XDG data dir)
             window.rs             # LauncherWindow, layer-shell setup, animations
+    activity-viewer/              # waft-activity-viewer: activity log browser (read-only SQLite)
+        src/
+            main.rs               # GTK entrypoint (no tokio, no daemon connection)
+            db.rs                 # Read-only queries: DayData, app totals, day bounds
+            window.rs             # Day navigation, summary, timeline
 plugins/
     clock/          bin/          # Entity types: clock
     darkman/        bin/          # Entity types: dark-mode
@@ -191,6 +198,7 @@ plugins/
     providers/      bin/          # Entity types: provider-usage
     internal-apps/  bin/          # Entity types: app
     xdg-apps/       bin/          # Entity types: app
+    activity/       bin/          # Entity types: activity-status
 crates/
     settings/                     # waft-settings: standalone settings application
         src/
@@ -216,6 +224,7 @@ crates/
                 weather.rs        # Smart container: weather display
                 plugins.rs        # Smart container: plugin lifecycle status
                 services.rs       # Smart container: systemd user services
+                activity.rs       # Smart container: activity tracking opt-in, idle threshold, titles, retention
             bluetooth/            # Dumb widgets: adapter_group, device_row, paired/discovered groups
             display/              # Widgets: accent_colour_section, dark_mode_section, night_light_section, settings_sub_page, and more
             wifi/                 # Dumb widgets: adapter_group, network_row, known/available groups, password_dialog, network_detail, share_dialog
@@ -395,7 +404,8 @@ See `prevent-silent-hangs` skill: covers `let _ =` on fallible ops, logging asyn
 - `waft-plugin` with `Plugin` trait, `PluginRuntime`, `EntityNotifier`, extended manifest (`provides --describe`)
 - `waft` central daemon with discovery, spawning, routing, crash recovery, CLI (clap), plugin-status meta-entities
 - `waft-overview` with `WaftClient` + `EntityStore`, socket reconnection, right column tabs (controls/exit), ISO week numbers in calendar, audio device name deduplication
-- `waft-settings` with Bluetooth, WiFi (with network detail sub-page, forget, settings, QR sharing), Wired, Online Accounts (with provider picker for add-account), Appearance (with sub-pages and accent colour), Display (unified brightness + output controls per connector), Wallpaper (with gallery and background colour), Windows (niri layout settings), Audio (with virtual device volume/mute tracking), Notifications (with recording toggle), Sounds, Keyboard, Keyboard Shortcuts, Weather, Plugins, Services, Startup pages
+- `waft-settings` with Bluetooth, WiFi (with network detail sub-page, forget, settings, QR sharing), Wired, Online Accounts (with provider picker for add-account), Appearance (with sub-pages and accent colour), Display (unified brightness + output controls per connector), Wallpaper (with gallery and background colour), Windows (niri layout settings), Audio (with virtual device volume/mute tracking), Notifications (with recording toggle), Sounds, Keyboard, Keyboard Shortcuts, Weather, Plugins, Services, Startup, Activity pages
+- `waft-activity-viewer` with read-only day browser over `~/.local/state/waft/activity.db` (totals, per-app totals, interval timeline); activity tracking is opt-in via the settings page or the overview feature tile
 
 **Legacy code**: parts of `waft-core` (`Callback`, `DbusHandle`) are still in the workspace and in active use; full phase-out is deferred.
 **Active Branch:** `larger-larger-picture`

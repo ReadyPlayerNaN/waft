@@ -37,6 +37,7 @@ package() {
   install -Dm755 "$root/bin/waft-overview" "$pkgdir/usr/bin/waft-overview"
   install -Dm755 "$root/bin/waft-settings" "$pkgdir/usr/bin/waft-settings"
   install -Dm755 "$root/bin/waft-launcher" "$pkgdir/usr/bin/waft-launcher"
+  install -Dm755 "$root/bin/waft-activity-viewer" "$pkgdir/usr/bin/waft-activity-viewer"
 
   for binary in "$root"/bin/waft-*-daemon; do
     install -Dm755 "$binary" "$pkgdir/usr/bin/$(basename "$binary")"
@@ -48,5 +49,7 @@ package() {
     "$pkgdir/usr/lib/systemd/user/waft.service"
   install -Dm644 "$root/share/applications/waft-settings.desktop" \
     "$pkgdir/usr/share/applications/waft-settings.desktop"
+  install -Dm644 "$root/share/applications/waft-activity-viewer.desktop" \
+    "$pkgdir/usr/share/applications/waft-activity-viewer.desktop"
   install -Dm644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

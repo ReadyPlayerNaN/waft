@@ -33,6 +33,10 @@ Detailed control center for the entire system.
 
 Tiny extensible pop up launcher.
 
+### `waft-activity-viewer`
+
+Read-only browser for the opt-in activity log (`~/.local/state/waft/activity.db`): day navigation, active/idle/locked totals, per-app totals, and the raw interval timeline. Tracking itself is enabled in `waft-settings` (Activity) or from the overview tile.
+
 ## Architecture
 
 Everything is built around the central daemon (`waft`) that discovers, spawns, and supervises plugins. It routes entity updates and actions between plugins and apps via Unix sockets. The plugins provide data and methods to the UI apps and the apps provide interface to the user.
@@ -111,6 +115,7 @@ All plugins are standalone daemon binaries implementing the `Plugin` trait from 
 | eds | waft-eds-daemon | `calendar-event` | Calendar integration via Evolution Data Server |
 | sunsetr | waft-sunsetr-daemon | `night-light` | Night light control via sunsetr CLI |
 | syncthing | waft-syncthing-daemon | `backup-method` | Syncthing service toggle |
+| activity | waft-activity-daemon | `activity-status` | Opt-in activity tracking: focus sessions, idle, lock periods into a local SQLite log; browsed by `waft-activity-viewer` |
 
 ## Architecture
 
@@ -124,6 +129,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for the full entity-based architecture de
 | `waft-plugin` | `crates/plugin/` | Plugin SDK: `Plugin` trait, `PluginRuntime`, `EntityNotifier` |
 | `waft` | `crates/waft/` | Central daemon: routing, lifecycle, discovery |
 | `waft-overview` | `crates/overview/` | GTK4 overlay app with `WaftClient` |
+| `waft-activity-viewer` | `crates/activity-viewer/` | Standalone GTK4 browser for the activity log (read-only SQLite) |
 | `waft-ui-gtk` | `crates/waft-ui-gtk/` | GTK4 widget library: `WidgetBase`, dumb widgets (`*Props`/`*Output`) |
 | `waft-config` | `crates/config/` | TOML configuration loading |
 | `waft-i18n` | `crates/i18n/` | Fluent localization |

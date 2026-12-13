@@ -73,7 +73,7 @@ jobs:
             ' plugins/*/Cargo.toml
           )
 
-          bin_args=(--bin waft --bin waft-overview --bin waft-settings --bin waft-launcher)
+          bin_args=(--bin waft --bin waft-overview --bin waft-settings --bin waft-launcher --bin waft-activity-viewer)
           for bin in "${plugin_bins[@]}"; do
             bin_args+=(--bin "$bin")
           done
@@ -93,12 +93,14 @@ jobs:
           install -Dm755 target/release/waft-overview "$bundle/bin/waft-overview"
           install -Dm755 target/release/waft-settings "$bundle/bin/waft-settings"
           install -Dm755 target/release/waft-launcher "$bundle/bin/waft-launcher"
+          install -Dm755 target/release/waft-activity-viewer "$bundle/bin/waft-activity-viewer"
           for binary in target/release/waft-*-daemon; do
             install -Dm755 "$binary" "$bundle/bin/$(basename "$binary")"
           done
           install -Dm644 data/org.waft.Daemon.service "$bundle/share/dbus-1/services/org.waft.Daemon.service"
           install -Dm644 data/waft.service "$bundle/lib/systemd/user/waft.service"
           install -Dm644 data/waft-settings.desktop "$bundle/share/applications/waft-settings.desktop"
+          install -Dm644 data/waft-activity-viewer.desktop "$bundle/share/applications/waft-activity-viewer.desktop"
           install -Dm644 LICENSE "$bundle/LICENSE"
 
           tar -czf "$bundle.tar.gz" "$bundle"

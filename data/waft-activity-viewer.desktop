@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Waft Activity Viewer
+Comment=Browse your recorded activity log
+Exec=waft-activity-viewer
+Icon=x-office-calendar-symbolic
+Terminal=false
+Categories=Utility;GTK;
