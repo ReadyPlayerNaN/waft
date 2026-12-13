@@ -316,6 +316,31 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                 "Open the system online accounts page",
             )],
         },
+        // ── activity ──
+        EntityTypeInfo {
+            entity_type: super::activity::ACTIVITY_STATUS_ENTITY_TYPE,
+            domain: "activity",
+            description: "Live activity tracking status (focus sessions, idle, lock)",
+            urn_pattern: "{plugin}/activity-status/{id}",
+            properties: &[
+                prop("enabled", "bool", "Whether tracking is currently recording"),
+                prop("current_app_id", "string", "app_id of the focused window"),
+                prop("current_title", "string", "Title of the focused window"),
+                prop("idle", "bool", "Whether the session is currently idle"),
+                prop("locked", "bool", "Whether the session is currently locked"),
+                prop("today_active_seconds", "u64", "Active time today in seconds"),
+                prop("idle_threshold_s", "u64", "Idle threshold in seconds"),
+                prop("log_titles", "bool", "Whether title changes segment the log"),
+                prop("retention_days", "u64", "Log retention period in days"),
+            ],
+            actions: &[
+                action("toggle", "Toggle tracking on/off"),
+                action_p("set-enabled", "Enable or disable tracking", &[param("enabled", "bool", "New state")]),
+                action_p("set-idle-threshold", "Set the idle threshold", &[param("seconds", "u64", "Idle threshold in seconds")]),
+                action_p("set-log-titles", "Toggle title segmentation", &[param("log_titles", "bool", "New state")]),
+                action_p("set-retention-days", "Set log retention", &[param("days", "u64", "Retention in days")]),
+            ],
+        },
         // ── ai ──
         EntityTypeInfo {
             entity_type: super::ai::CONFIG_ENTITY_TYPE,
@@ -1728,6 +1753,7 @@ mod tests {
             super::super::accounts::ONLINE_ACCOUNT_ENTITY_TYPE,
             super::super::accounts::ONLINE_ACCOUNT_PROVIDER_ENTITY_TYPE,
             super::super::accounts::ONLINE_ACCOUNTS_STATUS_ENTITY_TYPE,
+            super::super::activity::ACTIVITY_STATUS_ENTITY_TYPE,
             super::super::ai::ENTITY_TYPE,
             super::super::ai::CONFIG_ENTITY_TYPE,
             super::super::app::ENTITY_TYPE,
@@ -1827,6 +1853,7 @@ mod tests {
     fn all_domains_are_valid_module_names() {
         let valid_domains = [
             "accounts",
+            "activity",
             "ai",
             "app",
             "audio",
