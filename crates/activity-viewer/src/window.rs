@@ -55,11 +55,11 @@ impl ActivityViewerWindow {
 
         // --- header navigation ---
         let date_label = gtk::Label::builder()
-            .css_classes(["heading", "osd"])
+            .css_classes(["heading"])
             .build();
 
         let prev_button = gtk::Button::from_icon_name("go-previous-symbolic");
-        let next_button = gtk::Button::from_icon_name("go-next-symbolic-rtl");
+        let next_button = gtk::Button::from_icon_name("go-next-symbolic");
         let today_button = gtk::Button::with_label(&t("viewer-today"));
 
         let header = gtk::HeaderBar::new();
