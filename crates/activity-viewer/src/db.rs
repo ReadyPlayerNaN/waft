@@ -28,6 +28,9 @@ pub struct IntervalRow {
     /// Free-form note authored in the viewer; `None` when absent or when
     /// the database predates the column.
     pub note: Option<String>,
+    /// Viewer-authored reusable tags, sorted by name; empty when none or
+    /// when the database predates the tag tables.
+    pub tags: Vec<String>,
 }
 
 impl IntervalRow {
@@ -146,6 +149,8 @@ pub fn load_range(from: Option<NaiveDate>, to: Option<NaiveDate>) -> RangeData {
                     start_ms: row.get(5)?,
                     end_ms: row.get(6)?,
                     note: row.get(7)?,
+                    // Merged from the tag tables below.
+                    tags: Vec::new(),
                 })
             })?
             .collect::<Result<Vec<_>, rusqlite::Error>>()
@@ -153,6 +158,33 @@ pub fn load_range(from: Option<NaiveDate>, to: Option<NaiveDate>) -> RangeData {
 
     match result {
         Ok(intervals) => {
+            // Tag links are viewer-authored; on databases predating the
+            // tag tables the join fails and rows simply carry no tags.
+            let tag_links: Vec<(i64, String)> = conn
+                .prepare(
+                    "SELECT it.interval_id, t.name \
+                     FROM interval_tags it JOIN tags t ON t.id = it.tag_id \
+                     ORDER BY t.name",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_map([], |row| {
+                        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                    })?
+                    .collect::<Result<_, _>>()
+                })
+                .unwrap_or_default();
+            let mut tags_by_id: std::collections::HashMap<i64, Vec<String>> =
+                std::collections::HashMap::new();
+            for (interval_id, name) in tag_links {
+                tags_by_id.entry(interval_id).or_default().push(name);
+            }
+            let intervals: Vec<IntervalRow> = intervals
+                .into_iter()
+                .map(|mut row| {
+                    row.tags = tags_by_id.remove(&row.id).unwrap_or_default();
+                    row
+                })
+                .collect();
             let mut app_ms: std::collections::HashMap<(String, String), i64> =
                 std::collections::HashMap::new();
             for row in &intervals {
@@ -420,6 +452,166 @@ pub fn set_category_many_at(
     Ok(updated)
 }
 
+/// Ensure the viewer-owned tag tables exist. The daemon migration creates
+/// them as well; this keeps the viewer working on databases from older
+/// daemons (additive `CREATE TABLE IF NOT EXISTS`, never touches daemon
+/// columns).
+fn ensure_tag_tables(conn: &rusqlite::Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tags (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             name TEXT NOT NULL UNIQUE
+         );
+         CREATE TABLE IF NOT EXISTS interval_tags (
+             interval_id INTEGER NOT NULL,
+             tag_id INTEGER NOT NULL,
+             PRIMARY KEY (interval_id, tag_id)
+         );",
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// All tag names, most used first, then alphabetically. An empty list
+/// also results when the database predates the tag tables.
+pub fn list_tags() -> Vec<String> {
+    let Some(path) = db_path() else {
+        return Vec::new();
+    };
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        &path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT t.name, COUNT(it.interval_id) \
+         FROM tags t LEFT JOIN interval_tags it ON it.tag_id = t.id \
+         GROUP BY t.id \
+         ORDER BY COUNT(it.interval_id) DESC, t.name",
+    ) else {
+        return Vec::new();
+    };
+    match stmt.query_map([], |row| row.get::<_, String>(0)) {
+        Ok(rows) => rows.flatten().collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Tag names attached to one interval, sorted. Empty when the interval
+/// has none or the database predates the tag tables.
+pub fn tags_for_interval(id: i64) -> Vec<String> {
+    let Some(path) = db_path() else {
+        return Vec::new();
+    };
+    tags_for_interval_at(&path, id)
+}
+
+/// [`tags_for_interval`] on an explicit database path.
+pub fn tags_for_interval_at(path: &std::path::Path, id: i64) -> Vec<String> {
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT t.name FROM interval_tags it JOIN tags t ON t.id = it.tag_id \
+         WHERE it.interval_id = ?1 \
+         ORDER BY t.name",
+    ) else {
+        return Vec::new();
+    };
+    match stmt.query_map([id], |row| row.get::<_, String>(0)) {
+        Ok(rows) => rows.flatten().collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Replace the tag set of every given interval with `names` (order
+/// ignored, duplicates collapsed by the schema, names trimmed). Missing
+/// tags are created once; the UNIQUE constraint on `tags.name` makes them
+/// reusable across entries. Links whose interval no longer exists (the
+/// daemon prunes intervals without knowing the tag tables) are dropped in
+/// the same transaction.
+pub fn set_tags_many(ids: &[i64], names: &[String]) -> Result<usize, String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    set_tags_many_at(&path, ids, names)
+}
+
+/// [`set_tags_many`] on an explicit database path.
+pub fn set_tags_many_at(
+    path: &std::path::Path,
+    ids: &[i64],
+    names: &[String],
+) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    ensure_tag_tables(&conn)?;
+    let names: Vec<String> = names
+        .iter()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    // Stale links first: deleted intervals leave orphans behind because
+    // the daemon prunes by date and never touches these tables.
+    tx.execute(
+        "DELETE FROM interval_tags WHERE interval_id NOT IN (SELECT id FROM intervals)",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    // Resolve tag ids, creating the missing ones (INSERT OR IGNORE keeps
+    // the UNIQUE name invariant).
+    {
+        let mut ensure = tx
+            .prepare("INSERT OR IGNORE INTO tags (name) VALUES (?1)")
+            .map_err(|e| e.to_string())?;
+        for name in &names {
+            ensure.execute([name]).map_err(|e| e.to_string())?;
+        }
+    }
+    let mut tag_ids: std::collections::HashMap<String, i64> =
+        std::collections::HashMap::new();
+    {
+        let mut select = tx
+            .prepare("SELECT id, name FROM tags")
+            .map_err(|e| e.to_string())?;
+        let rows = select
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for (id, name) in rows.flatten() {
+            tag_ids.insert(name, id);
+        }
+    }
+    let mut updated = 0;
+    {
+        let mut clear = tx
+            .prepare("DELETE FROM interval_tags WHERE interval_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let mut link = tx
+            .prepare("INSERT OR IGNORE INTO interval_tags (interval_id, tag_id) VALUES (?1, ?2)")
+            .map_err(|e| e.to_string())?;
+        for id in ids {
+            clear.execute([id]).map_err(|e| e.to_string())?;
+            for name in &names {
+                if let Some(tag_id) = tag_ids.get(name) {
+                    link.execute(rusqlite::params![id, tag_id])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            updated += 1;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
 /// Localized weekday key suffix (`mon`..`sun`) for the date header.
 pub fn weekday_key_suffix(day: NaiveDate) -> &'static str {
     match day.weekday() {
@@ -477,6 +669,7 @@ mod tests {
             start_ms: 1000,
             end_ms: 500,
             note: None,
+            tags: Vec::new(),
         };
         assert_eq!(row.duration_ms(), 0);
     }
@@ -539,6 +732,105 @@ mod tests {
         assert!(removed, "existing id is removed");
         let removed = super::delete_interval_at(&path, id).expect("delete again");
         assert!(!removed, "unknown id reports false");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tags_unique_and_reusable() {
+        let path = std::env::temp_dir().join(format!(
+            "activity-viewer-tags-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open test db");
+        conn.execute_batch(
+            "CREATE TABLE intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                app_id TEXT,
+                title TEXT,
+                window_id TEXT,
+                workspace_id TEXT,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL
+            );
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('active', 1000, 2000);
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('active', 3000, 4000);
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('active', 5000, 6000);",
+        )
+        .expect("seed");
+
+        // Two tags on entry 1.
+        let applied = super::set_tags_many_at(
+            &path,
+            &[1],
+            &["audit".into(), " deep work ".into()],
+        )
+        .expect("set on 1");
+        assert_eq!(applied, 1);
+        let tags = super::tags_for_interval_at(&path, 1);
+        assert_eq!(tags, vec!["audit", "deep work"], "sorted, trimmed");
+
+        // Reuse `audit` on entry 2: still exactly two tag rows (UNIQUE).
+        super::set_tags_many_at(&path, &[2], &["audit".into()]).expect("set on 2");
+        let tag_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tags", [], |row| row.get(0))
+            .expect("tag rows");
+        assert_eq!(tag_rows, 2, "reusing a tag never duplicates it");
+        assert_eq!(super::tags_for_interval_at(&path, 2), vec!["audit"]);
+
+        // Same set on several rows in one call (batch).
+        let applied = super::set_tags_many_at(
+            &path,
+            &[1, 2, 3],
+            &["audit".into(), "focus".into()],
+        )
+        .expect("batch set");
+        assert_eq!(applied, 3);
+        assert_eq!(super::tags_for_interval_at(&path, 3), vec!["audit", "focus"]);
+        assert_eq!(super::tags_for_interval_at(&path, 1), vec!["audit", "focus"]);
+
+        // Clearing leaves the tag definitions in place (reusable later).
+        super::set_tags_many_at(&path, &[1, 2, 3], &[]).expect("clear");
+        let links: i64 = conn
+            .query_row("SELECT COUNT(*) FROM interval_tags", [], |row| row.get(0))
+            .expect("links");
+        assert_eq!(links, 0, "all links cleared");
+        let tag_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tags", [], |row| row.get(0))
+            .expect("tag rows");
+        assert_eq!(tag_rows, 3, "tag definitions survive clearing");
+
+        // Setting a cleared tag again reuses the existing definition.
+        super::set_tags_many_at(&path, &[1], &["focus".into()]).expect("re-set");
+        let tag_rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tags", [], |row| row.get(0))
+            .expect("tag rows");
+        assert_eq!(tag_rows, 3, "no duplicate tag rows after reuse");
+
+        // Orphan pruning: deleting an interval drops its links on the
+        // next tag write.
+        conn.execute("DELETE FROM intervals WHERE id = 3", [])
+            .expect("delete interval");
+        super::set_tags_many_at(&path, &[1], &["focus".into()]).expect("prune pass");
+        let orphans: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM interval_tags WHERE interval_id NOT IN \
+                 (SELECT id FROM intervals)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("orphans");
+        assert_eq!(orphans, 0, "links of deleted intervals are pruned");
+
+        // Empty-name and duplicate inputs collapse into one tag.
+        super::set_tags_many_at(
+            &path,
+            &[2],
+            &["  ".into(), "focus".into(), "focus".into()],
+        )
+        .expect("dedupe");
+        assert_eq!(super::tags_for_interval_at(&path, 2), vec!["focus"]);
         let _ = std::fs::remove_file(&path);
     }
 

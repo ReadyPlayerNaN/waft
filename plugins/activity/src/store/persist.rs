@@ -114,6 +114,21 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute("ALTER TABLE intervals ADD COLUMN note TEXT", [])?;
         log::info!("[activity/persist] added note column to intervals");
     }
+    // Tag tables are viewer-authored too (the activity viewer attaches
+    // reusable labels to intervals); the plugin never reads them. Created
+    // here so viewer writes work on untouched databases, mirroring the
+    // note column above.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tags (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             name TEXT NOT NULL UNIQUE
+         );
+         CREATE TABLE IF NOT EXISTS interval_tags (
+             interval_id INTEGER NOT NULL,
+             tag_id INTEGER NOT NULL,
+             PRIMARY KEY (interval_id, tag_id)
+         );",
+    )?;
     Ok(())
 }
 
@@ -487,7 +502,12 @@ mod tests {
         let db_path = std::env::temp_dir().join(format!("activity-work-split-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&db_path);
         let persist = Persist::open_at(&db_path, state.clone());
-        let now = chrono::Utc::now().timestamp_millis();
+        // Evaluate "today" at local noon: a wall-clock lookback of an
+        // hour then never crosses the day start, so the test does not
+        // flake when it runs shortly after midnight.
+        let day_start = local_day_start(chrono::Utc::now().timestamp_millis())
+            .expect("local day start");
+        let now = day_start + 12 * 3_600_000;
         let insert = |app: &str, _cat: &str, start: i64, end: i64| {
             state.lock_or_recover().work_apps = vec!["work-app".into()];
             persist.insert_interval(&Interval {
@@ -513,6 +533,25 @@ mod tests {
             (1780..=1820).contains(&total),
             "total seconds ≈ 30 min, got {total}"
         );
+    }
+
+    #[test]
+    fn migrate_creates_tag_tables() {
+        let state = Arc::new(std::sync::Mutex::new(State::new(true, true, 300, 30)));
+        let db_path = std::env::temp_dir().join(format!("activity-tags-mig-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&db_path);
+        let _persist = Persist::open_at(&db_path, state);
+        let conn = Connection::open(&db_path).expect("reopen");
+        let tags: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
+                 AND name IN ('tags', 'interval_tags')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("sqlite_master");
+        assert_eq!(tags, 2, "tag tables created by migration");
+        let _ = std::fs::remove_file(&db_path);
     }
 
     #[test]

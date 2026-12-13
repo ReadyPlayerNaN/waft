@@ -71,3 +71,6 @@ viewer-day-thu = čt
 viewer-day-fri = pá
 viewer-day-sat = so
 viewer-day-sun = ne
+viewer-tags-title = Štítky
+viewer-tags-add = Přidat štítek
+viewer-tags-edit = Štítky…

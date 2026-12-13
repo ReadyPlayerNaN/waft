@@ -71,3 +71,6 @@ viewer-day-thu = Th
 viewer-day-fri = Fr
 viewer-day-sat = Sa
 viewer-day-sun = Su
+viewer-tags-title = Tags
+viewer-tags-add = Add tag
+viewer-tags-edit = Tags…

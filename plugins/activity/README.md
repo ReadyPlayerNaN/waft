@@ -43,8 +43,9 @@ SQLite database at `~/.local/state/waft/activity.db` (WAL mode):
 
 Timesheet tools can read the DB directly while the daemon runs (WAL allows
 concurrent readers). The bundled viewer additionally maintains a `note`
-free-text column on `intervals` for per-entry annotations; the plugin itself
-never reads or writes it.
+free-text column on `intervals` and the `tags` / `interval_tags` tables for
+per-entry annotations and reusable tags; the plugin itself never reads or
+writes them.
 
 ## Configuration
 

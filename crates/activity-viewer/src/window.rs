@@ -349,6 +349,7 @@ struct ViewState {
     batch_work_item: gtk::Button,
     batch_other_item: gtk::Button,
     batch_note_item: gtk::Button,
+    batch_tag_item: gtk::Button,
     batch_delete_button: gtk::Button,
     scrolled: gtk::ScrolledWindow,
     today: NaiveDate,
@@ -394,6 +395,7 @@ impl ViewState {
         self.batch_delete_button.set_sensitive(has_rows);
         self.batch_menu_button.set_sensitive(has_rows);
         self.batch_note_item.set_sensitive(has_rows);
+        self.batch_tag_item.set_sensitive(has_rows);
         // A category action that would change nothing on every picked row
         // is hidden instead of being a no-op.
         let selected = self.selected.borrow();
@@ -810,6 +812,25 @@ impl ViewState {
                 1,
             );
         }
+
+        // Tag chips: viewer-authored reusable labels on their own grid
+        // row; the row is absent entirely when the entry has no tags.
+        if !interval.tags.is_empty() {
+            let chips = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(4)
+                .halign(gtk::Align::Start)
+                .build();
+            for tag in &interval.tags {
+                chips.append(
+                    &gtk::Label::builder()
+                        .label(tag)
+                        .css_classes(["tag-chip"])
+                        .build(),
+                );
+            }
+            grid.attach(&chips, 0, 2, 2, 1);
+        }
         content.append(&grid);
 
         // Work/other toggle at the right edge: square, on = work, off =
@@ -1020,6 +1041,21 @@ impl ViewState {
             }
             container.append(&note);
 
+            let tags = gtk::Button::builder()
+                .label(t("viewer-tags-edit"))
+                .css_classes(["flat"])
+                .build();
+            {
+                let state = self.clone();
+                let popover = popover.clone();
+                let ids = ids.clone();
+                tags.connect_clicked(move |_| {
+                    popover.popdown();
+                    state.open_tag_editor(ids.clone());
+                });
+            }
+            container.append(&tags);
+
             let delete = gtk::Button::builder()
                 .label(t("viewer-row-delete-many"))
                 .css_classes(["flat", "destructive-action"])
@@ -1091,6 +1127,20 @@ impl ViewState {
             });
         }
         container.append(&note);
+
+        let tags = gtk::Button::builder()
+            .label(t("viewer-tags-edit"))
+            .css_classes(["flat"])
+            .build();
+        {
+            let state = self.clone();
+            let popover = popover.clone();
+            tags.connect_clicked(move |_| {
+                popover.popdown();
+                state.open_tag_editor(vec![id]);
+            });
+        }
+        container.append(&tags);
 
         let delete = gtk::Button::builder()
             .label(t("viewer-row-delete"))
@@ -1189,6 +1239,157 @@ impl ViewState {
         text.grab_focus();
         editor.present();
     }
+
+    /// Open the tag editor for the given intervals. The checked set is
+    /// applied to every id on Apply (batch semantics mirror the note
+    /// editor: every row ends with the same set). Tags are global and
+    /// unique, so the same tag rows are reused across entries.
+    fn open_tag_editor(self: &Rc<Self>, ids: Vec<i64>) {
+        if ids.is_empty() {
+            return;
+        }
+        // Pending set: the row's tags, or for a batch the tags common to
+        // ALL picked rows (the intersection, like a batch note prefill).
+        let mut current: Vec<String> = match ids.as_slice() {
+            [id] => db::tags_for_interval(*id),
+            _ => {
+                let mut common = db::tags_for_interval(ids[0]);
+                for id in &ids[1..] {
+                    let own = db::tags_for_interval(*id);
+                    common.retain(|tag| own.contains(tag));
+                }
+                common
+            }
+        };
+        current.sort();
+
+        let editor = adw::Window::builder()
+            .title(t("viewer-tags-title"))
+            .modal(true)
+            .transient_for(&self.window)
+            .default_width(420)
+            .default_height(360)
+            .build();
+
+        let set: std::rc::Rc<std::cell::RefCell<std::collections::BTreeSet<String>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(current.iter().cloned().collect()));
+
+        // Existing tags as toggle chips (most used first). Toggling only
+        // edits the pending set; nothing is written until Apply.
+        let flow = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .max_children_per_line(4)
+            .column_spacing(6)
+            .row_spacing(6)
+            .hexpand(true)
+            .build();
+        for name in db::list_tags() {
+            let button = gtk::ToggleButton::builder()
+                .label(&name)
+                .active(set.borrow().contains(&name))
+                .build();
+            {
+                let set = set.clone();
+                let name = name.clone();
+                button.connect_toggled(move |btn| {
+                    if btn.is_active() {
+                        set.borrow_mut().insert(name.clone());
+                    } else {
+                        set.borrow_mut().remove(&name);
+                    }
+                });
+            }
+            flow.append(&button);
+        }
+
+        // New tag: trimmed, deduplicated against the pending set; the tag
+        // row itself is only created on Apply.
+        let entry = adw::EntryRow::builder()
+            .title(t("viewer-tags-add"))
+            .show_apply_button(true)
+            .build();
+        let add: std::rc::Rc<dyn Fn(&adw::EntryRow)> = {
+            let set = set.clone();
+            let flow = flow.clone();
+            std::rc::Rc::new(move |entry: &adw::EntryRow| {
+                let name = entry.text().trim().to_string();
+                if name.is_empty() {
+                    return;
+                }
+                entry.set_text("");
+                if !set.borrow_mut().insert(name.clone()) {
+                    return;
+                }
+                let button = gtk::ToggleButton::builder()
+                    .label(&name)
+                    .active(true)
+                    .build();
+                {
+                    let set = set.clone();
+                    let name = name.clone();
+                    button.connect_toggled(move |btn| {
+                        if btn.is_active() {
+                            set.borrow_mut().insert(name.clone());
+                        } else {
+                            set.borrow_mut().remove(&name);
+                        }
+                    });
+                }
+                flow.append(&button);
+            })
+        };
+        {
+            let add = add.clone();
+            let entry2 = entry.clone();
+            entry.connect_activate(move |_| add(&entry2));
+        }
+        {
+            let add = add.clone();
+            let entry2 = entry.clone();
+            entry.connect_apply(move |_| add(&entry2));
+        }
+
+        let apply = gtk::Button::builder().label(t("viewer-apply")).build();
+        let header = gtk::HeaderBar::new();
+        header.set_title_widget(Some(&gtk::Label::new(Some(&t("viewer-tags-title")))));
+        header.pack_start(&apply);
+
+        {
+            let state = self.clone();
+            let set = set.clone();
+            let editor2 = editor.clone();
+            apply.connect_clicked(move |_| {
+                let names: Vec<String> = set.borrow().iter().cloned().collect();
+                let applied = db::set_tags_many(&ids, &names).is_ok();
+                editor2.close();
+                if applied {
+                    state.refresh();
+                }
+            });
+        }
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        content.append(&flow);
+        content.append(&entry);
+
+        let editor_toolbar = adw::ToolbarView::new();
+        editor_toolbar.add_top_bar(&header);
+        let editor_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&content)
+            .vexpand(true)
+            .build();
+        editor_toolbar.set_content(Some(&editor_scroll));
+        editor.set_content(Some(&editor_toolbar));
+        editor.present();
+    }
 }
 
 pub struct ActivityViewerWindow {
@@ -1234,7 +1435,8 @@ impl ActivityViewerWindow {
              .work-toggle { min-width: 28px; min-height: 28px; padding: 0; margin: 0 4px 0 8px; font-weight: bold; }\n\
              .day-cell { min-width: 36px; min-height: 36px; padding: 0; border-radius: 8px; }\n\
              .day-other { opacity: 0.35; }\n\
-             .day-mid { background: alpha(@accent_bg_color, 0.35); border-radius: 0; }",
+             .day-mid { background: alpha(@accent_bg_color, 0.35); border-radius: 0; }\n\
+             .tag-chip { background: alpha(currentColor, 0.12); border-radius: 999px; padding: 2px 8px; font-size: 90%; }",
         );
         gtk::style_context_add_provider_for_display(
             &gtk::gdk::Display::default().expect("no display"),
@@ -1386,6 +1588,9 @@ impl ActivityViewerWindow {
         let batch_note_item = gtk::Button::builder()
             .label(t("viewer-note-title"))
             .build();
+        let batch_tag_item = gtk::Button::builder()
+            .label(t("viewer-tags-edit"))
+            .build();
         let batch_menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .build();
@@ -1405,6 +1610,7 @@ impl ActivityViewerWindow {
             container.append(&batch_work_item);
             container.append(&batch_other_item);
             container.append(&batch_note_item);
+            container.append(&batch_tag_item);
             batch_menu_popover.set_child(Some(&container));
         }
         batch_menu_button.set_popover(Some(&batch_menu_popover));
@@ -1468,6 +1674,7 @@ impl ActivityViewerWindow {
             batch_work_item,
             batch_other_item,
             batch_note_item,
+            batch_tag_item: batch_tag_item.clone(),
             batch_delete_button,
             scrolled,
             today,
@@ -1875,6 +2082,15 @@ impl ActivityViewerWindow {
                     return;
                 }
                 s.open_note_editor(ids);
+            });
+            let s = state.clone();
+            let tag = s.batch_tag_item.clone();
+            tag.connect_clicked(move |_| {
+                let ids = s.selected_ids();
+                if ids.is_empty() {
+                    return;
+                }
+                s.open_tag_editor(ids);
             });
         }
 
