@@ -5,6 +5,7 @@
       <Battery />
       <Weather />
       <ProviderUsage />
+      <WorkHours />
     </Row>
     <Row halign="end">
       <KeyboardLayout />

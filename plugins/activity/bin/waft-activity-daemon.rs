@@ -23,12 +23,16 @@ fn main() -> anyhow::Result<()> {
 
 async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
     let cfg = config::load();
-    let state = Arc::new(StdMutex::new(State::new(
-        cfg.enabled,
-        cfg.log_titles,
-        cfg.idle_threshold_s,
-        cfg.retention_days,
-    )));
+    let state = Arc::new(StdMutex::new({
+        let mut s = State::new(
+            cfg.enabled,
+            cfg.log_titles,
+            cfg.idle_threshold_s,
+            cfg.retention_days,
+        );
+        s.work_apps = cfg.work_apps.clone();
+        s
+    }));
 
     let persist = store::persist::Persist::open(state.clone());
     let now_ms = chrono::Utc::now().timestamp_millis();

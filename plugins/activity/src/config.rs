@@ -22,6 +22,10 @@ pub struct ActivityConfig {
     /// How many days of log to keep.
     #[serde(default = "default_retention")]
     pub retention_days: u64,
+    /// app_ids whose active intervals count as work. Everything else
+    /// records as `other`.
+    #[serde(default)]
+    pub work_apps: Vec<String>,
 }
 
 fn default_idle_threshold() -> u64 {
@@ -43,6 +47,7 @@ impl Default for ActivityConfig {
             idle_threshold_s: default_idle_threshold(),
             log_titles: default_true(),
             retention_days: default_retention(),
+            work_apps: Vec::new(),
         }
     }
 }
@@ -120,6 +125,7 @@ mod tests {
             idle_threshold_s: 120,
             log_titles: false,
             retention_days: 7,
+            work_apps: vec!["alacritty".into()],
         };
         let text = toml::to_string_pretty(&cfg).expect("serialize");
         let back: ActivityConfig = toml::from_str(&text).expect("deserialize");

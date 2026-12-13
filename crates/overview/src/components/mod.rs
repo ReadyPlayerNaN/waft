@@ -17,6 +17,7 @@ pub mod system_actions;
 pub mod throttled_sender;
 pub mod toggles;
 pub mod weather;
+pub mod work_hours;
 
 /// Single GTK test entry point for component tests that create widgets.
 ///

@@ -31,6 +31,8 @@ struct ActivityPageState {
     status_label: gtk::Label,
     today_label: gtk::Label,
     status_group: adw::PreferencesGroup,
+    work_apps_box: gtk::Box,
+    work_app_entry: adw::EntryRow,
     urn: RefCell<Option<Urn>>,
 }
 
@@ -107,6 +109,22 @@ impl ActivityPage {
 
         root.append(&group);
 
+        // Work apps group: apps whose tracked time counts as work.
+        let work_group = adw::PreferencesGroup::builder()
+            .title(t("activity-work-apps-title"))
+            .description(t("activity-work-apps-description"))
+            .build();
+        let work_apps_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
+        work_group.add(&work_apps_box);
+        let work_app_entry = adw::EntryRow::builder()
+            .title(t("activity-work-apps-add"))
+            .show_apply_button(true)
+            .build();
+        work_group.add(&work_app_entry);
+        root.append(&work_group);
+
         {
             let mut index = search_index.borrow_mut();
             index.backfill_widget("activity", &t("activity-title"), None, Some(&group));
@@ -126,6 +144,8 @@ impl ActivityPage {
             status_label,
             today_label,
             status_group,
+            work_apps_box,
+            work_app_entry,
             urn: RefCell::new(None),
         });
 
@@ -223,11 +243,45 @@ impl ActivityPage {
             });
         }
 
+        // Work app entry: submit on Enter or on the built-in apply button.
+        fn submit_work_app(
+            state: &Rc<ActivityPageState>,
+            callback: &EntityActionCallback,
+            entry: &adw::EntryRow,
+        ) {
+            let app_id = entry.text().trim().to_string();
+            if app_id.is_empty() {
+                return;
+            }
+            let Some(urn) = state.urn.borrow().clone() else {
+                return;
+            };
+            let _ = callback(
+                urn,
+                "add-work-app".to_string(),
+                serde_json::json!({ "app_id": app_id }),
+            );
+            entry.set_text("");
+        }
+        {
+            let state2 = state.clone();
+            let callback2 = action_callback.clone();
+            state.work_app_entry.connect_activate(move |entry| {
+                submit_work_app(&state2, &callback2, entry);
+            });
+            let state2 = state.clone();
+            let callback2 = action_callback.clone();
+            state.work_app_entry.connect_apply(move |entry| {
+                submit_work_app(&state2, &callback2, entry);
+            });
+        }
+
         subscribe_entities::<ActivityStatus, _>(entity_store, ACTIVITY_STATUS_ENTITY_TYPE, {
             let state = state.clone();
             let search_index = search_index.clone();
+            let action_callback = action_callback.clone();
             move |statuses| {
-                reconcile(&state, &statuses, &search_index);
+                reconcile(&state, &statuses, &action_callback, &search_index);
             }
         });
 
@@ -268,6 +322,7 @@ fn format_today(seconds: u64) -> String {
 fn reconcile(
     state: &Rc<ActivityPageState>,
     statuses: &[(Urn, ActivityStatus)],
+    action_callback: &EntityActionCallback,
     search_index: &Rc<RefCell<SearchIndex>>,
 ) {
     let Some((urn, status)) = statuses.first() else {
@@ -300,6 +355,33 @@ fn reconcile(
     state.retention_row.set_value(status.retention_days as f64);
     state.retention_updating.set(false);
 
+    // Rebuild the work-app list. Actions only fire from user input, so a
+    // wholesale rebuild cannot feed back into the daemon.
+    while let Some(child) = state.work_apps_box.first_child() {
+        state.work_apps_box.remove(&child);
+    }
+    for app in &status.work_apps {
+        let row = adw::ActionRow::builder().title(app).build();
+        let remove = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat", "destructive-action"])
+            .tooltip_text(t("activity-work-apps-remove"))
+            .build();
+        let urn = urn.clone();
+        let app_id = app.clone();
+        let callback = action_callback.clone();
+        remove.connect_clicked(move |_| {
+            let _ = callback(
+                urn.clone(),
+                "remove-work-app".to_string(),
+                serde_json::json!({ "app_id": app_id }),
+            );
+        });
+        row.add_suffix(&remove);
+        state.work_apps_box.append(&row);
+    }
+
     // Live status line.
     let state_text = if status.locked {
         t("activity-status-locked")
@@ -320,6 +402,11 @@ fn reconcile(
         t("activity-today"),
         format_today(status.today_active_seconds)
     ));
+    state.today_label.set_tooltip_text(Some(&format!(
+        "{}: {}",
+        t("activity-today-work"),
+        format_today(status.today_work_seconds)
+    )));
 
     let page_title = t("settings-activity");
     let section_title = t("activity-title");

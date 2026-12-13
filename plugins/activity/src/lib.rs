@@ -73,7 +73,7 @@ impl ActivityPlugin {
     /// reentrant).
     fn status_entity(&self) -> Entity {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let (status_fields, today_active_seconds) = {
+        let (status_fields, today_active_seconds, today_work_seconds) = {
             let guard = self.state.lock_or_recover();
             let (current_app_id, current_title) = match &guard.phase {
                 Phase::Active(a) => (Some(a.app_id.clone()), Some(a.title.clone())),
@@ -91,11 +91,12 @@ impl ActivityPlugin {
                 guard.idle_threshold_s,
                 guard.log_titles,
                 guard.retention_days,
+                guard.work_apps.clone(),
             );
             drop(guard);
-            (fields, self.persist.today_active_seconds(now_ms))
+            (fields, self.persist.today_active_seconds(now_ms), self.persist.today_work_seconds(now_ms))
         };
-        let (enabled, current_app_id, current_title, idle, locked, idle_threshold_s, log_titles, retention_days) =
+        let (enabled, current_app_id, current_title, idle, locked, idle_threshold_s, log_titles, retention_days, work_apps) =
             status_fields;
         let status = ActivityStatus {
             enabled,
@@ -104,9 +105,11 @@ impl ActivityPlugin {
             idle,
             locked,
             today_active_seconds,
+            today_work_seconds,
             idle_threshold_s,
             log_titles,
             retention_days,
+            work_apps,
         };
         Entity::new(
             Urn::new("activity", ACTIVITY_STATUS_ENTITY_TYPE, "default"),
@@ -199,6 +202,7 @@ impl ActivityPlugin {
             idle_threshold_s: guard.idle_threshold_s,
             log_titles: guard.log_titles,
             retention_days: guard.retention_days,
+            work_apps: guard.work_apps.clone(),
         }
     }
 }
@@ -282,6 +286,29 @@ impl waft_plugin::Plugin for ActivityPlugin {
                 }
                 config::save_at(&self.config_path, &self.current_config());
                 log::info!("[activity] log_titles set to {log_titles}");
+            }
+            "add-work-app" => {
+                let app_id = params
+                    .get("app_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("missing 'app_id'"))?
+                    .to_string();
+                let mut guard = self.state.lock_or_recover();
+                if !guard.work_apps.iter().any(|w| w == &app_id) {
+                    guard.work_apps.push(app_id.clone());
+                }
+                log::info!("[activity] work app added: {app_id}");
+            }
+            "remove-work-app" => {
+                let app_id = params
+                    .get("app_id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| anyhow::anyhow!("missing 'app_id'"))?;
+                let mut guard = self.state.lock_or_recover();
+                guard.work_apps.retain(|w| w != app_id);
+                log::info!("[activity] work app removed: {app_id}");
             }
             "set-retention-days" => {
                 let days = params

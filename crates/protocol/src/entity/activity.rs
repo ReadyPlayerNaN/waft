@@ -29,12 +29,19 @@ pub struct ActivityStatus {
     /// Active (non-idle, non-locked) time today in seconds, including the
     /// still-open current interval.
     pub today_active_seconds: u64,
+    /// Work-categorized active time today in seconds (app on the work list).
+    #[serde(default)]
+    pub today_work_seconds: u64,
     /// Configured idle threshold in seconds.
     pub idle_threshold_s: u64,
     /// Whether window title changes are logged as separate segments.
     pub log_titles: bool,
     /// Log retention period in days.
     pub retention_days: u64,
+    /// app_ids classified as work. Active intervals of these apps record
+    /// with category `work`; everything else records as `other`.
+    #[serde(default)]
+    pub work_apps: Vec<String>,
 }
 
 #[cfg(test)]
@@ -50,9 +57,11 @@ mod tests {
             idle: false,
             locked: false,
             today_active_seconds: 3600,
+            today_work_seconds: 2700,
             idle_threshold_s: 300,
             log_titles: true,
             retention_days: 30,
+            work_apps: vec!["alacritty".into()],
         };
         let json = serde_json::to_string(&status).expect("serialize");
         let back: ActivityStatus = serde_json::from_str(&json).expect("deserialize");

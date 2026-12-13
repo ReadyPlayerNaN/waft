@@ -102,7 +102,8 @@ fn parse_node(node: &roxmltree::Node) -> Result<LayoutNode> {
         | "TetheringToggles"
         | "AirplaneToggle"
         | "BackupToggle"
-        | "ProviderUsage") => Ok(LayoutNode::Component {
+        | "ProviderUsage"
+        | "WorkHours") => Ok(LayoutNode::Component {
             name: tag.to_string(),
         }),
         tag => Err(anyhow!("Unknown layout tag: {tag}")),
@@ -179,7 +180,7 @@ mod tests {
                 {
                     assert_eq!(header_children.len(), 2);
                     if let LayoutNode::Row { children, .. } = &header_children[0] {
-                        assert_eq!(children.len(), 4);
+                        assert_eq!(children.len(), 5);
                         assert!(
                             matches!(&children[0], LayoutNode::Component { name } if name == "Clock")
                         );
@@ -191,6 +192,9 @@ mod tests {
                         );
                         assert!(
                             matches!(&children[3], LayoutNode::Component { name } if name == "ProviderUsage")
+                        );
+                        assert!(
+                            matches!(&children[4], LayoutNode::Component { name } if name == "WorkHours")
                         );
                     }
                     if let LayoutNode::Row { halign, children } = &header_children[1] {

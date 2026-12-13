@@ -173,3 +173,5 @@ notification-card-show-more = Show more
 notification-card-show-less = Show less
 notification-mute-tooltip = Mute app notifications
 notification-unmute-tooltip = Unmute app notifications
+
+work-hours-label = Work today

@@ -24,6 +24,7 @@ use crate::components::keyboard_layout::KeyboardLayoutComponent;
 use crate::components::notification_list::NotificationsComponent;
 use crate::components::providers::ProvidersComponent;
 use crate::components::right_column_stack::RightColumnStackComponent;
+use crate::components::work_hours::WorkHoursComponent;
 use crate::components::session_actions::SessionActionsComponent;
 use crate::components::settings_button::SettingsButtonComponent;
 use crate::components::system_actions::SystemActionsComponent;
@@ -348,6 +349,12 @@ fn render_component(
         }
         "ProviderUsage" => {
             let c = ProvidersComponent::new(&ctx.store);
+            let w = c.widget();
+            keep.push(Box::new(c));
+            w
+        }
+        "WorkHours" => {
+            let c = WorkHoursComponent::new(&ctx.store);
             let w = c.widget();
             keep.push(Box::new(c));
             w

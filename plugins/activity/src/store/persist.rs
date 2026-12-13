@@ -37,6 +37,7 @@ pub struct CurrentRow {
     pub window_id: Option<String>,
     pub workspace_id: Option<u64>,
     pub start_ms: i64,
+    pub category: String,
 }
 
 fn kind_str(kind: IntervalKind) -> &'static str {
@@ -65,7 +66,8 @@ fn open(path: &std::path::Path) -> Result<Connection> {
              window_id TEXT,
              workspace_id INTEGER,
              start_ms INTEGER NOT NULL,
-             end_ms INTEGER NOT NULL
+             end_ms INTEGER NOT NULL,
+             category TEXT NOT NULL DEFAULT 'other'
          );
          CREATE INDEX IF NOT EXISTS idx_intervals_start ON intervals(start_ms);
          CREATE INDEX IF NOT EXISTS idx_intervals_end ON intervals(end_ms);
@@ -76,10 +78,57 @@ fn open(path: &std::path::Path) -> Result<Connection> {
              title TEXT,
              window_id TEXT,
              workspace_id INTEGER,
-             start_ms INTEGER NOT NULL
+             start_ms INTEGER NOT NULL,
+             category TEXT NOT NULL DEFAULT 'other'
          );",
     )?;
+    migrate(&conn)?;
     Ok(conn)
+}
+
+/// Add columns introduced after the first release. Idempotent.
+fn migrate(conn: &Connection) -> Result<()> {
+    for table in ["intervals", "current"] {
+        let has_category: bool = conn
+            .prepare(&format!("PRAGMA table_info({table})"))?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == "category");
+        if !has_category {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN category TEXT NOT NULL DEFAULT 'other'"),
+                [],
+            )?;
+            log::info!("[activity/persist] added category column to {table}");
+        }
+    }
+    // Notes are viewer-authored free text; the plugin never reads them but
+    // keeps the column present so viewer writes never need a schema change
+    // on an untouched database.
+    let has_note: bool = conn
+        .prepare("PRAGMA table_info(intervals)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == "note");
+    if !has_note {
+        conn.execute("ALTER TABLE intervals ADD COLUMN note TEXT", [])?;
+        log::info!("[activity/persist] added note column to intervals");
+    }
+    Ok(())
+}
+
+/// Classify an interval: active sessions of work apps are `work`,
+/// everything else (including idle and lock periods) is `other`.
+fn classify(kind: IntervalKind, app_id: Option<&str>, work_apps: &[String]) -> &'static str {
+    match kind {
+        IntervalKind::Active => {
+            let on_list = app_id
+                .map(|app| work_apps.iter().any(|w| w == app))
+                .unwrap_or(false);
+            if on_list { "work" } else { "other" }
+        }
+        _ => "other",
+    }
 }
 
 /// Persistence handle. Disabled when the DB is unavailable - tracking must
@@ -137,6 +186,7 @@ impl Persist {
             match &guard.phase {
                 Phase::Active(a) => Some(CurrentRow {
                     kind: IntervalKind::Active,
+                    category: classify(IntervalKind::Active, Some(&a.app_id), &guard.work_apps).to_string(),
                     app_id: Some(a.app_id.clone()),
                     title: guard.log_titles.then(|| a.title.clone()),
                     window_id: a.window_id.clone(),
@@ -145,6 +195,7 @@ impl Persist {
                 }),
                 Phase::Idle => Some(CurrentRow {
                     kind: IntervalKind::Idle,
+                    category: classify(IntervalKind::Idle, None, &guard.work_apps).to_string(),
                     app_id: None,
                     title: None,
                     window_id: None,
@@ -153,6 +204,7 @@ impl Persist {
                 }),
                 Phase::Locked => Some(CurrentRow {
                     kind: IntervalKind::Locked,
+                    category: classify(IntervalKind::Locked, None, &guard.work_apps).to_string(),
                     app_id: None,
                     title: None,
                     window_id: None,
@@ -183,15 +235,21 @@ impl Persist {
         }
     }
 
-    /// Insert a finished interval.
+    /// Insert a finished interval. The category is resolved at close time
+    /// from the current work-app list; changing the list later does not
+    /// reclassify history.
     pub fn insert_interval(&self, interval: &Interval) {
+        let category = {
+            let guard = self.state.lock_or_recover();
+            classify(interval.kind, interval.app_id.as_deref(), &guard.work_apps)
+        };
         let conn_guard = self.conn.lock_or_recover();
         let Some(conn) = conn_guard.as_ref() else {
             return;
         };
         let result = conn.execute(
-            "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 kind_str(interval.kind),
                 interval.app_id,
@@ -200,6 +258,7 @@ impl Persist {
                 interval.workspace_id.map(|w| w as i64),
                 interval.start_ms,
                 interval.end_ms,
+                category,
             ],
         );
         if let Err(e) = result {
@@ -221,6 +280,17 @@ impl Persist {
     /// Total recorded `active` seconds for the local calendar day containing
     /// `now_ms`, including the contribution of the still-open interval.
     pub fn today_active_seconds(&self, now_ms: i64) -> u64 {
+        self.today_seconds(now_ms, None)
+    }
+
+    /// Active time today attributed to work apps (category `work`).
+    pub fn today_work_seconds(&self, now_ms: i64) -> u64 {
+        self.today_seconds(now_ms, Some("work"))
+    }
+
+    /// Active seconds today, clipped to the local day, optionally filtered
+    /// by category. `now_ms` caps the still-open interval.
+    fn today_seconds(&self, now_ms: i64, category: Option<&str>) -> u64 {
         let Some(day_start) = local_day_start(now_ms) else {
             return 0;
         };
@@ -230,21 +300,38 @@ impl Persist {
         };
         // Clip each interval to the local day and clamp per-row so a wall
         // clock jump (end < start) cannot deflate the total.
-        let closed: i64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(MAX(MIN(end_ms, ?2) - MAX(start_ms, ?1), 0)), 0)
-                 FROM intervals
-                 WHERE kind = 'active' AND end_ms > ?1",
-                rusqlite::params![day_start, now_ms],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
+        let closed = match category {
+            Some(cat) => conn
+                .query_row(
+                    "SELECT COALESCE(SUM(MAX(MIN(end_ms, ?2) - MAX(start_ms, ?1), 0)), 0)
+                     FROM intervals
+                     WHERE kind = 'active' AND end_ms > ?1 AND category = ?3",
+                    rusqlite::params![day_start, now_ms, cat],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0),
+            None => conn
+                .query_row(
+                    "SELECT COALESCE(SUM(MAX(MIN(end_ms, ?2) - MAX(start_ms, ?1), 0)), 0)
+                     FROM intervals
+                     WHERE kind = 'active' AND end_ms > ?1",
+                    rusqlite::params![day_start, now_ms],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0),
+        };
         drop(conn_guard);
 
-        // Add the open interval's contribution if it is active.
+        // Add the open interval's contribution if it matches the category.
         let guard = self.state.lock_or_recover();
         let open = match &guard.phase {
-            Phase::Active(a) => (now_ms - a.start_ms).max(0),
+            Phase::Active(a) => {
+                let matches = match category {
+                    None => true,
+                    Some(cat) => classify(IntervalKind::Active, Some(&a.app_id), &guard.work_apps) == cat,
+                };
+                if matches { (now_ms - a.start_ms).max(0) } else { 0 }
+            }
             _ => 0,
         };
         ((closed + open).max(0) as u64) / 1000
@@ -277,18 +364,19 @@ fn write_current(conn: &Connection, current: Option<&CurrentRow>) -> Result<()> 
     match current {
         Some(row) => {
             conn.execute(
-                "INSERT INTO current (id, kind, app_id, title, window_id, workspace_id, start_ms)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO current (id, kind, app_id, title, window_id, workspace_id, start_ms, category)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(id) DO UPDATE SET
                      kind = ?1, app_id = ?2, title = ?3, window_id = ?4,
-                     workspace_id = ?5, start_ms = ?6",
+                     workspace_id = ?5, start_ms = ?6, category = ?7",
                 rusqlite::params![
                     kind_str(row.kind),
                     row.app_id,
                     row.title,
                     row.window_id,
                     row.workspace_id.map(|w| w as i64),
-                    row.start_ms
+                    row.start_ms,
+                    row.category
                 ],
             )?;
         }
@@ -301,7 +389,7 @@ fn write_current(conn: &Connection, current: Option<&CurrentRow>) -> Result<()> 
 
 fn recover_current(conn: &Connection, now_ms: i64) -> Result<()> {
     let row = conn.query_row(
-        "SELECT kind, app_id, title, window_id, workspace_id, start_ms FROM current WHERE id = 1",
+        "SELECT kind, app_id, title, window_id, workspace_id, start_ms, category FROM current WHERE id = 1",
         [],
         |row| {
             Ok(CurrentRow {
@@ -311,6 +399,7 @@ fn recover_current(conn: &Connection, now_ms: i64) -> Result<()> {
                 window_id: row.get(3)?,
                 workspace_id: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
                 start_ms: row.get(5)?,
+                category: row.get(6)?,
             })
         },
     );
@@ -319,8 +408,8 @@ fn recover_current(conn: &Connection, now_ms: i64) -> Result<()> {
     };
     let end = row.start_ms.max(now_ms);
     conn.execute(
-        "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
-         SELECT kind, app_id, title, window_id, workspace_id, start_ms, ?1 FROM current WHERE id = 1",
+        "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category)
+         SELECT kind, app_id, title, window_id, workspace_id, start_ms, ?1, category FROM current WHERE id = 1",
         [end],
     )?;
     conn.execute("DELETE FROM current WHERE id = 1", [])?;
@@ -342,9 +431,14 @@ fn local_day_start(now_ms: i64) -> Option<i64> {
 }
 
 /// Snapshot of the open active session for the current-row mirror.
-pub fn current_from_active(a: &ActiveSession, log_titles: bool) -> CurrentRow {
+pub fn current_from_active(
+    a: &ActiveSession,
+    log_titles: bool,
+    work_apps: &[String],
+) -> CurrentRow {
     CurrentRow {
         kind: IntervalKind::Active,
+        category: classify(IntervalKind::Active, Some(&a.app_id), work_apps).to_string(),
         app_id: Some(a.app_id.clone()),
         title: log_titles.then(|| a.title.clone()),
         window_id: a.window_id.clone(),
@@ -388,10 +482,45 @@ mod tests {
     }
 
     #[test]
+    fn today_work_seconds_split() {
+        let state = Arc::new(std::sync::Mutex::new(State::new(true, true, 300, 30)));
+        let db_path = std::env::temp_dir().join(format!("activity-work-split-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&db_path);
+        let persist = Persist::open_at(&db_path, state.clone());
+        let now = chrono::Utc::now().timestamp_millis();
+        let insert = |app: &str, _cat: &str, start: i64, end: i64| {
+            state.lock_or_recover().work_apps = vec!["work-app".into()];
+            persist.insert_interval(&Interval {
+                kind: IntervalKind::Active,
+                app_id: Some(app.into()),
+                title: None,
+                window_id: None,
+                workspace_id: None,
+                start_ms: now - start,
+                end_ms: now - end,
+            });
+        };
+        insert("work-app", "work", 3_600_000, 2_400_000); // 20 min work
+        insert("other-app", "other", 1_200_000, 600_000); // 10 min other
+
+        let work = persist.today_work_seconds(now);
+        let total = persist.today_active_seconds(now);
+        assert!(
+            (1180..=1220).contains(&work),
+            "work seconds ≈ 20 min, got {work}"
+        );
+        assert!(
+            (1780..=1820).contains(&total),
+            "total seconds ≈ 30 min, got {total}"
+        );
+    }
+
+    #[test]
     fn current_upsert_and_recover() {
         let (_dir, conn) = temp_db();
         let row = CurrentRow {
             kind: IntervalKind::Active,
+            category: "work".into(),
             app_id: Some("ff".into()),
             title: None,
             window_id: Some("1".into()),

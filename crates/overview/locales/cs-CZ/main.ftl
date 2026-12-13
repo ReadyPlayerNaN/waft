@@ -183,3 +183,5 @@ activity-title = Sledování aktivity
 activity-toggle-locked = Uzamčeno
 activity-toggle-idle = Nečinné
 activity-toggle-active = Zaznamenává se
+
+work-hours-label = Práce dnes

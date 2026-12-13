@@ -95,6 +95,8 @@ pub enum Event {
 #[derive(Debug, Clone)]
 pub struct State {
     pub enabled: bool,
+    /// app_ids whose active intervals count as work (mirrors config).
+    pub work_apps: Vec<String>,
     pub log_titles: bool,
     pub idle_threshold_s: u64,
     pub retention_days: u64,
@@ -110,6 +112,7 @@ impl State {
             log_titles,
             idle_threshold_s,
             retention_days,
+            work_apps: Vec::new(),
             phase: Phase::None,
             last_focus: None,
         }

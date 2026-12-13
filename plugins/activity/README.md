@@ -42,7 +42,9 @@ SQLite database at `~/.local/state/waft/activity.db` (WAL mode):
   window).
 
 Timesheet tools can read the DB directly while the daemon runs (WAL allows
-concurrent readers).
+concurrent readers). The bundled viewer additionally maintains a `note`
+free-text column on `intervals` for per-entry annotations; the plugin itself
+never reads or writes it.
 
 ## Configuration
 
@@ -55,7 +57,14 @@ enabled = false          # opt-in; nothing records while false
 idle_threshold_s = 300   # seconds without input before the session counts as idle (30-3600)
 log_titles = true        # title changes start a new segment
 retention_days = 30      # older intervals are pruned (1-3650)
+work_apps = []           # app_ids whose active time counts as "work" instead of "other"
 ```
+
+`work_apps` entries are matched against the focused window's `app_id`
+(exactly as niri reports it, e.g. `"alacritty"`). The category is decided
+when an interval is closed — changing the list never rewrites history.
+Edit it in Waft Settings → Activity, or via the `add-work-app` /
+`remove-work-app` actions.
 
 ## Actions
 
@@ -66,6 +75,8 @@ retention_days = 30      # older intervals are pruned (1-3650)
 | `set-idle-threshold`  | `seconds: u64`                | Change idle threshold, re-arm monitor   |
 | `set-log-titles`      | `log_titles: bool`            | Toggle title segmentation               |
 | `set-retention-days`  | `days: u64`                   | Change retention, prune immediately     |
+| `add-work-app`        | `app_id: string`              | Classify an app as work                 |
+| `remove-work-app`     | `app_id: string`              | Remove the work classification          |
 
 ## Requirements
 
