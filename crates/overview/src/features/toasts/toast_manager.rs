@@ -9,9 +9,9 @@ use serde_json::Value;
 use waft_config::ToastPosition;
 use waft_protocol::Urn;
 use waft_protocol::entity::notification::{Dnd, Notification, NotificationUrgency};
+use waft_ui_gtk::widgets::expandable_description::ExpandLabels;
 use waft_ui_gtk::widgets::notification_card::{
-    ExpandLabels,
-    NotificationCardProps, NotificationCard, NotificationCardOutput,
+    NotificationCardProps, NotificationCard, NotificationCardOutput, NotificationCardUpdate,
 };
 
 use waft_client::EntityActionCallback;
@@ -114,7 +114,14 @@ impl ToastManager {
         {
             if item.entity != notification {
                 if let Some(card) = self.widgets.borrow().get(&urn) {
-                    card.update(&notification.title, &notification.description);
+                    card.update(NotificationCardUpdate {
+                        title: &notification.title,
+                        description: &notification.description,
+                        icon_hints: &notification.icon_hints,
+                        actions: &notification.actions,
+                        urgency: notification.urgency,
+                        image: notification.image.as_deref(),
+                    });
                 }
                 item.entity = notification;
             }

@@ -18,9 +18,10 @@ use waft_protocol::Urn;
 use waft_protocol::entity::notification::{NotificationAction, NotificationIconHint, NotificationUrgency};
 
 use super::countdown_bar::{CountdownBarOutput, CountdownBarWidget};
+use super::expandable_description::{ExpandLabels, ExpandableDescriptionOutput, ExpandableDescriptionProps, ExpandableDescriptionWidget};
 use super::notification_markup;
 use crate::icons::{Icon, IconWidget};
-use crate::links::{connect_label_link_handler, open_uri};
+use crate::links::open_uri;
 
 /// Type alias for output callback to reduce complexity.
 type OutputCallback<T> = Rc<RefCell<Option<Box<dyn Fn(T)>>>>;
@@ -34,13 +35,6 @@ pub enum NotificationCardOutput {
 }
 
 /// A notification card for the panel.
-/// Localized labels for the expand/collapse toggle of a long description.
-#[derive(Clone, Copy)]
-pub struct ExpandLabels<'a> {
-    pub show_more: &'a str,
-    pub show_less: &'a str,
-}
-
 /// Construction props for [`NotificationCard`].
 pub struct NotificationCardProps<'a> {
     pub urn: Urn,
@@ -55,16 +49,27 @@ pub struct NotificationCardProps<'a> {
     pub window_resize_callback: Option<Rc<dyn Fn()>>,
 }
 
+/// Refresh payload for an existing card, used when a sender replaces a
+/// notification via `replaces_id`. Everything except `toast_ttl` can change.
+#[derive(Clone, Copy)]
+pub struct NotificationCardUpdate<'a> {
+    pub title: &'a str,
+    pub description: &'a str,
+    pub icon_hints: &'a [NotificationIconHint],
+    pub actions: &'a [NotificationAction],
+    pub urgency: NotificationUrgency,
+    pub image: Option<&'a str>,
+}
+
 pub struct NotificationCard {
     urn: Urn,
     pub root: gtk::Box,
     revealer: gtk::Revealer,
+    card_box: gtk::Box,
     title_label: gtk::Label,
-    description_label: gtk::Label,
-    expanded_label: gtk::Label,
-    expand_revealer: gtk::Revealer,
-    expand_button: gtk::Button,
-    expand_more_label: Rc<RefCell<String>>,
+    icon_widget: IconWidget,
+    actions_box: gtk::Box,
+    expandable: ExpandableDescriptionWidget,
     on_output: OutputCallback<NotificationCardOutput>,
     hidden: Rc<RefCell<bool>>,
     countdown_bar: Option<CountdownBarWidget>,
@@ -103,6 +108,7 @@ impl NotificationCard {
         if urgency == NotificationUrgency::Critical {
             card_box.add_css_class("critical");
         }
+        let card_box = card_box;
 
         // Header
         let header = gtk::Box::builder()
@@ -118,6 +124,7 @@ impl NotificationCard {
         // Icon (32px)
         let icons = convert_icon_hints(icon_hints);
         let icon_widget = IconWidget::new(&icons, 32);
+        let icon_widget = icon_widget;
 
         // Content box
         let content_box = gtk::Box::builder()
@@ -139,97 +146,13 @@ impl NotificationCard {
             .build();
         title_label.set_markup(&prepared_title);
 
-        // Description (truncated to 3 lines)
+        // Description with expand/collapse body and optional preview image
         let prepared_desc = notification_markup::prepare_description(description);
-        let description_label = gtk::Label::builder()
-            .css_classes(["dim-label"])
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .xalign(0.0)
-            .use_markup(true)
-            .lines(3)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .build();
-        description_label.set_markup(&prepared_desc);
-        connect_label_link_handler(&description_label);
-
-        // Expanded description (full text, hidden by default)
-        let expanded_label = gtk::Label::builder()
-            .css_classes(["dim-label"])
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .xalign(0.0)
-            .use_markup(true)
-            .build();
-        expanded_label.set_markup(&prepared_desc);
-        connect_label_link_handler(&expanded_label);
-
-        // Attached preview image (expanded view only)
-        let preview = image.map(gtk::Picture::for_filename);
-        if let Some(ref picture) = preview {
-            picture.set_height_request(200);
-            picture.set_can_shrink(true);
-            picture.set_halign(gtk::Align::Fill);
-            picture.set_visible(false);
-        }
-
-        let expand_revealer = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(200)
-            .reveal_child(false)
-            .build();
-        if let Some(ref picture) = preview {
-            let image_box = gtk::Box::builder()
-                .orientation(gtk::Orientation::Vertical)
-                .spacing(4)
-                .build();
-            image_box.append(&expanded_label);
-            image_box.append(picture);
-            expand_revealer.set_child(Some(&image_box));
-        } else {
-            expand_revealer.set_child(Some(&expanded_label));
-        }
-
-        let expand_button = gtk::Button::builder()
-            .label(expand_labels.show_more)
-            .css_classes(["flat", "notification-expand-btn"])
-            .halign(gtk::Align::Start)
-            .visible(false)
-            .build();
-
-        // Toggle expand/collapse on button click
-        {
-            let desc_label = description_label.clone();
-            let exp_revealer = expand_revealer.clone();
-            let btn = expand_button.clone();
-            let preview_ref = preview.clone();
-            let labels = (expand_labels.show_more.to_string(), expand_labels.show_less.to_string());
-            expand_button.connect_clicked(move |_| {
-                let revealing = !exp_revealer.reveals_child();
-                exp_revealer.set_reveal_child(revealing);
-                desc_label.set_visible(!revealing);
-                btn.set_label(if revealing { &labels.1 } else { &labels.0 });
-                if let Some(ref picture) = preview_ref {
-                    picture.set_visible(revealing);
-                }
-            });
-        }
-
-        content_box.append(&title_label);
-        content_box.append(&description_label);
-        content_box.append(&expand_revealer);
-        content_box.append(&expand_button);
-
-        // Check if description is ellipsized and show expand button
-        {
-            let btn = expand_button.clone();
-            let label = description_label.clone();
-            gtk::glib::idle_add_local_once(move || {
-                if label.layout().is_ellipsized() {
-                    btn.set_visible(true);
-                }
-            });
-        }
+        let expandable = ExpandableDescriptionWidget::new(ExpandableDescriptionProps {
+            text_markup: &prepared_desc,
+            image,
+            expand_labels,
+        });
 
         // Spacer
         let spacer = gtk::Box::builder().hexpand(true).build();
@@ -248,46 +171,19 @@ impl NotificationCard {
         header.append(&close_btn);
         card_box.append(&header);
 
-        // Action buttons
-        let non_default_actions: Vec<_> = actions.iter().filter(|a| a.key != "default").collect();
-
-        if !non_default_actions.is_empty() {
-            let actions_box = gtk::Box::builder()
-                .orientation(gtk::Orientation::Horizontal)
-                .spacing(8)
-                .margin_start(16)
-                .margin_end(16)
-                .margin_bottom(12)
-                .halign(gtk::Align::End)
-                .build();
-
-            for action in &non_default_actions {
-                let action_btn = gtk::Button::builder()
-                    .label(&action.label)
-                    .css_classes(["notification-action"])
-                    .build();
-
-                let action_key = action.key.clone();
-                let urn_clone = urn.clone();
-                let on_output_ref = on_output.clone();
-                let hidden_ref = hidden.clone();
-                action_btn.connect_clicked(move |_| {
-                    if *hidden_ref.borrow() {
-                        return;
-                    }
-                    if let Some(ref cb) = *on_output_ref.borrow() {
-                        cb(NotificationCardOutput::ActionClick(
-                            urn_clone.clone(),
-                            action_key.clone(),
-                        ));
-                    }
-                });
-
-                actions_box.append(&action_btn);
-            }
-
-            card_box.append(&actions_box);
-        }
+        // Action buttons (always present, hidden while empty so the row
+        // keeps a stable position for later updates)
+        let actions_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .margin_start(16)
+            .margin_end(16)
+            .margin_bottom(12)
+            .halign(gtk::Align::End)
+            .visible(false)
+            .build();
+        fill_action_buttons(&actions_box, actions, &urn, &on_output, &hidden);
+        card_box.append(&actions_box);
 
         // Countdown bar (when toast_ttl is set)
         let countdown_bar = toast_ttl.map(|ttl_ms| {
@@ -335,12 +231,14 @@ impl NotificationCard {
         // update() when the entity store confirms the removal.
         if let Some(callback) = window_resize_callback {
             let cb_for_card = callback.clone();
+            let cb_for_reveal = callback.clone();
             revealer.connect_child_revealed_notify(move |_rev| {
                 cb_for_card();
             });
-            expand_revealer.connect_child_revealed_notify(move |_rev| {
-                callback();
+            expandable.connect_output(move |ExpandableDescriptionOutput::RevealSettled| {
+                cb_for_reveal();
             });
+            expandable.connect_reveal_settled(move || callback());
         }
 
         // Close button handler
@@ -442,12 +340,11 @@ impl NotificationCard {
             urn,
             root,
             revealer,
+            card_box,
             title_label,
-            description_label,
-            expanded_label,
-            expand_revealer,
-            expand_button,
-            expand_more_label: Rc::new(RefCell::new(expand_labels.show_more.to_string())),
+            icon_widget,
+            actions_box,
+            expandable,
             on_output,
             hidden,
             countdown_bar,
@@ -480,28 +377,36 @@ impl NotificationCard {
         self.revealer.set_reveal_child(false);
     }
 
-    /// Update the card content.
-    pub fn update(&self, title: &str, description: &str) {
+    /// Update the card content after a sender replaced the notification.
+    pub fn update(&self, upd: NotificationCardUpdate<'_>) {
+        let NotificationCardUpdate {
+            title,
+            description,
+            icon_hints,
+            actions,
+            urgency,
+            image,
+        } = upd;
+
         let prepared_title = notification_markup::prepare_title(title);
         let prepared_desc = notification_markup::prepare_description(description);
         self.title_label.set_markup(&prepared_title);
-        self.description_label.set_markup(&prepared_desc);
-        self.expanded_label.set_markup(&prepared_desc);
+        self.expandable.set_text_markup(&prepared_desc);
+        self.expandable.set_image(image);
+        self.icon_widget.update_icon(&convert_icon_hints(icon_hints));
 
-        // If expanded and new text no longer needs truncation, collapse
-        let expand_revealer = self.expand_revealer.clone();
-        let expand_button = self.expand_button.clone();
-        let description_label = self.description_label.clone();
-        let expand_more_label = self.expand_more_label.clone();
-        gtk::glib::idle_add_local_once(move || {
-            let is_ellipsized = description_label.layout().is_ellipsized();
-            if !is_ellipsized && expand_revealer.reveals_child() {
-                expand_revealer.set_reveal_child(false);
-                description_label.set_visible(true);
-                expand_button.set_label(&expand_more_label.borrow());
-            }
-            expand_button.set_visible(is_ellipsized);
-        });
+        self.card_box.remove_css_class("critical");
+        if urgency == NotificationUrgency::Critical {
+            self.card_box.add_css_class("critical");
+        }
+
+        fill_action_buttons(
+            &self.actions_box,
+            actions,
+            self.urn(),
+            &self.on_output,
+            &self.hidden,
+        );
     }
 
     pub fn urn(&self) -> &Urn {
@@ -528,6 +433,47 @@ impl Drop for NotificationCard {
         if let Some(ref bar) = self.countdown_bar {
             bar.stop();
         }
+    }
+}
+
+/// Rebuild the action button row from the given actions. Hides the row when
+/// there is nothing to show (only the non-default actions get buttons; the
+/// default action is the card's click behavior).
+fn fill_action_buttons(
+    actions_box: &gtk::Box,
+    actions: &[NotificationAction],
+    urn: &Urn,
+    on_output: &OutputCallback<NotificationCardOutput>,
+    hidden: &Rc<RefCell<bool>>,
+) {
+    while let Some(child) = actions_box.first_child() {
+        actions_box.remove(&child);
+    }
+    let non_default: Vec<_> = actions.iter().filter(|a| a.key != "default").collect();
+    actions_box.set_visible(!non_default.is_empty());
+    for action in non_default {
+        let action_btn = gtk::Button::builder()
+            .label(&action.label)
+            .css_classes(["notification-action"])
+            .build();
+
+        let action_key = action.key.clone();
+        let urn_clone = urn.clone();
+        let on_output_ref = on_output.clone();
+        let hidden_ref = hidden.clone();
+        action_btn.connect_clicked(move |_| {
+            if *hidden_ref.borrow() {
+                return;
+            }
+            if let Some(ref cb) = *on_output_ref.borrow() {
+                cb(NotificationCardOutput::ActionClick(
+                    urn_clone.clone(),
+                    action_key.clone(),
+                ));
+            }
+        });
+
+        actions_box.append(&action_btn);
     }
 }
 

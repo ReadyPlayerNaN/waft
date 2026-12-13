@@ -10,9 +10,8 @@ use waft_config::ToastPosition;
 use waft_protocol::entity::notification::{Notification, NotificationUrgency};
 use waft_protocol::{AppNotification, Urn};
 use waft_ui_gtk::widgets::countdown_bar::CountdownBarWidget;
-use waft_ui_gtk::widgets::notification_card::{
-    ExpandLabels, NotificationCard, NotificationCardProps,
-};
+use waft_ui_gtk::widgets::expandable_description::ExpandLabels;
+use waft_ui_gtk::widgets::notification_card::{NotificationCard, NotificationCardProps};
 
 use super::{ToastManager, reset_notification_session};
 

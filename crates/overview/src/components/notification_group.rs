@@ -16,8 +16,9 @@ use waft_protocol::entity::notification::{NotificationAction, NotificationIconHi
 use waft_ui_gtk::icons::{Icon, IconWidget};
 use waft_ui_gtk::widgets::menu_chevron::{MenuChevronProps, MenuChevronWidget};
 use waft_protocol::entity::notification::NotificationUrgency;
+use waft_ui_gtk::widgets::expandable_description::ExpandLabels;
 use waft_ui_gtk::widgets::notification_card::{
-    ExpandLabels, NotificationCard, NotificationCardOutput, NotificationCardProps,
+    NotificationCard, NotificationCardOutput, NotificationCardProps, NotificationCardUpdate,
 };
 
 use crate::menu_state::{MenuOp, MenuStore};
@@ -322,7 +323,14 @@ impl NotificationGroup {
 
             if let Some(existing) = cards.get(&key) {
                 // Update existing card content
-                existing.update(&notif.title, &notif.description);
+                existing.update(NotificationCardUpdate {
+                    title: &notif.title,
+                    description: &notif.description,
+                    icon_hints: &notif.icon_hints,
+                    actions: &notif.actions,
+                    urgency: notif.urgency,
+                    image: notif.image.as_deref(),
+                });
 
                 // Check if card needs to move between containers
                 let should_be_top = index == 0;

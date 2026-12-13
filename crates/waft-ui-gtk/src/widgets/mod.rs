@@ -5,6 +5,7 @@ pub mod connection_row;
 pub mod countdown_bar;
 pub mod drop_zone;
 pub mod empty_search_state;
+pub mod expandable_description;
 pub mod feature_grid;
 pub mod feature_toggle;
 pub mod info_card;
