@@ -1,0 +1,7 @@
+# Pin the toolchain so local clippy and CI clippy run the same lint
+# set. CI installs this via rustup (see .github/workflows/ci.yml);
+# bump this version together with any lint-dependent code changes.
+[toolchain]
+channel = "1.96.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
