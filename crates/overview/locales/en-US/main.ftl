@@ -34,6 +34,12 @@ dnd-silenced = Notifications silenced
 caffeine-title = Keep Awake
 caffeine-active = Screen will stay on
 
+# Activity
+activity-title = Activity Tracking
+activity-toggle-locked = Locked
+activity-toggle-idle = Idle
+activity-toggle-active = Recording
+
 # Dark Mode
 darkman-title = Dark Mode
 

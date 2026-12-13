@@ -34,6 +34,12 @@ dnd-silenced = Oznámení ztlumena
 caffeine-title = Nezamykat
 caffeine-active = Obrazovka zůstane zapnutá
 
+# Activity
+activity-title = Sledování aktivity
+activity-toggle-locked = Uzamčeno
+activity-toggle-idle = Nečinné
+activity-toggle-active = Zaznamenává se
+
 # Dark Mode
 darkman-title = Tmavý režim
 
@@ -171,3 +177,9 @@ notification-card-show-more = Zobrazit více
 notification-card-show-less = Zobrazit méně
 notification-mute-tooltip = Skrýt toasty aplikace
 notification-unmute-tooltip = Zobrazovat toasty aplikace
+
+# Activity
+activity-title = Sledování aktivity
+activity-toggle-locked = Uzamčeno
+activity-toggle-idle = Nečinné
+activity-toggle-active = Zaznamenává se

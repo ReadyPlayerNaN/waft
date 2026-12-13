@@ -29,6 +29,7 @@ use crate::components::settings_button::SettingsButtonComponent;
 use crate::components::system_actions::SystemActionsComponent;
 use crate::components::toggles::backup::BackupToggle;
 use crate::components::toggles::bluetooth::BluetoothToggles;
+use crate::components::toggles::activity::activity_toggle;
 use crate::components::toggles::caffeine::caffeine_toggle;
 use crate::components::toggles::dark_mode::dark_mode_toggle;
 use crate::components::toggles::dnd::dnd_toggle;
@@ -461,6 +462,15 @@ fn render_feature_toggle_grid(
                     }
                     "CaffeineToggle" => {
                         let t = Rc::new(caffeine_toggle(
+                            &ctx.store,
+                            &ctx.action_callback,
+                            dynamic_rebuild.clone(),
+                        ));
+                        dynamic_sources.push(t.clone());
+                        keep.push(Box::new(t));
+                    }
+                    "ActivityToggle" => {
+                        let t = Rc::new(activity_toggle(
                             &ctx.store,
                             &ctx.action_callback,
                             dynamic_rebuild.clone(),

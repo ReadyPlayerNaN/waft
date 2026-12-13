@@ -27,6 +27,7 @@
           <FeatureToggleGrid>
             <DndToggle />
             <CaffeineToggle />
+            <ActivityToggle />
             <DarkModeToggle />
             <NightLightToggle />
             <PowerProfilesToggle />
