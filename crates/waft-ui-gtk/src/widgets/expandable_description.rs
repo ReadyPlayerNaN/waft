@@ -135,15 +135,21 @@ impl ExpandableDescriptionWidget {
         root.append(&expand_revealer);
         root.append(&expand_button);
 
-        // Check if description is ellipsized and show expand button
+        // Check if description is ellipsized and show expand button. The
+        // idle check after construction can run before the label has an
+        // allocation (fresh card, not yet mapped), so re-check on map too.
         {
             let btn = expand_button.clone();
             let label = description_label.clone();
-            gtk::glib::idle_add_local_once(move || {
-                if label.layout().is_ellipsized() {
-                    btn.set_visible(true);
-                }
-            });
+            let check = move || {
+                let btn = btn.clone();
+                let label = label.clone();
+                gtk::glib::idle_add_local_once(move || {
+                    btn.set_visible(label.layout().is_ellipsized());
+                });
+            };
+            check();
+            description_label.connect_map(move |_| check());
         }
 
         let widget = Self {
@@ -204,6 +210,31 @@ impl ExpandableDescriptionWidget {
             }
             expand_button.set_visible(is_ellipsized);
         });
+    }
+
+    /// Programmatic expand/collapse toggle (tests and probes).
+    #[doc(hidden)]
+    pub fn toggle_expanded(&self) {
+        let revealing = !self.expand_revealer.reveals_child();
+        self.expand_revealer.set_reveal_child(revealing);
+        self.description_label.set_visible(!revealing);
+        let labels = self.expand_more_label.borrow().clone();
+        let _ = labels;
+        if let Some(ref picture) = *self.preview.borrow() {
+            picture.set_visible(revealing);
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn debug_state(&self) -> String {
+        format!(
+            "reveals={} desc_visible={} expanded_visible={} picture_visible={} child={}",
+            self.expand_revealer.reveals_child(),
+            self.description_label.is_visible(),
+            self.expanded_label.is_visible(),
+            self.preview.borrow().as_ref().map(gtk::prelude::WidgetExt::is_visible).unwrap_or_default(),
+            self.expand_revealer.child().map(|c| c.is_visible()).unwrap_or_default(),
+        )
     }
 
     /// Replace the attached preview image. Keeps the expanded label in place.

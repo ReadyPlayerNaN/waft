@@ -154,6 +154,9 @@ impl NotificationCard {
             expand_labels,
         });
 
+        content_box.append(&title_label);
+        content_box.append(expandable.root());
+
         // Spacer
         let spacer = gtk::Box::builder().hexpand(true).build();
 
@@ -411,6 +414,16 @@ impl NotificationCard {
 
     pub fn urn(&self) -> &Urn {
         &self.urn
+    }
+
+    #[doc(hidden)]
+    pub fn expandable_debug(&self) -> String {
+        self.expandable.debug_state()
+    }
+
+    #[doc(hidden)]
+    pub fn toggle_expanded(&self) {
+        self.expandable.toggle_expanded();
     }
 
     /// Get a reference to the revealer for animation-complete callbacks.
