@@ -185,6 +185,13 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
                 Phase::Active(active)
                     if active.window_id.as_deref() == Some(window_id.as_str()) =>
                 {
+                    if now_ms - active.start_ms < FOCUS_FLICKER_MS {
+                        // Flicker guard (see FocusChanged): a title change
+                        // right after a switch must not close the young
+                        // segment; only the title is refreshed in place.
+                        active.title = title;
+                        return None;
+                    }
                     if !state.log_titles || active.title == title {
                         active.title = title;
                         return None;
@@ -347,6 +354,21 @@ mod tests {
             title: title.into(),
             workspace_id: Some(1),
         }
+    }
+
+    #[test]
+    fn title_change_within_flicker_window_does_not_split() {
+        let mut s = tracking();
+        assert!(apply(&mut s, Event::FocusChanged { window: window("1", "ff", "A") }, 1000).is_none());
+        // A title flip 300ms after the segment opened only refreshes the
+        // title; the segment keeps running.
+        assert!(apply(&mut s, Event::TitleChanged { window_id: "1".into(), title: "B".into() }, 1300).is_none());
+        // After the threshold the same change segments normally and the
+        // closed interval carries the refreshed title.
+        let closed = apply(&mut s, Event::TitleChanged { window_id: "1".into(), title: "C".into() }, 2600)
+            .expect("post-threshold title change segments");
+        assert_eq!((closed.start_ms, closed.end_ms), (1000, 2600));
+        assert_eq!(closed.title.as_deref(), Some("B"));
     }
 
     #[test]

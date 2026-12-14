@@ -236,7 +236,7 @@ fn focus_events_record_intervals() {
     plugin.handle_event(store::Event::FocusChanged {
         window: open("Documentation"),
     });
-    std::thread::sleep(std::time::Duration::from_millis(600));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
     plugin.handle_event(store::Event::TitleChanged {
         window_id: "42".to_string(),
         title: "Documentation - Rust".to_string(),
