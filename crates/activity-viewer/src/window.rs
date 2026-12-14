@@ -985,8 +985,7 @@ impl ViewState {
         check.set_valign(gtk::Align::Center);
         {
             let state = self.clone();
-            let check2 = check.clone();
-            check.connect_toggled(move |_| {
+            check.connect_toggled(move |check2| {
                 let active = check2.is_active();
                 if active {
                     state.selected.borrow_mut().insert(id);
@@ -1169,7 +1168,7 @@ impl ViewState {
         // as the batch bar, scoped to this interval.
         {
             let state = self.clone();
-            let row2 = row.clone();
+            let row_weak = row.downgrade();
             let info = RowMenuInfo {
                 id,
                 kind: interval.kind.clone(),
@@ -1181,6 +1180,10 @@ impl ViewState {
             menu_click.set_button(gdk::BUTTON_SECONDARY);
             menu_click.connect_pressed(move |gesture, _, x, y| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
+                // Weak: the controller lives on the row, so a strong
+                // capture here would be a reference cycle and leak the
+                // whole row subtree on every rebuild.
+                let Some(row2) = row_weak.upgrade() else { return };
                 state.open_row_menu(row2.upcast_ref::<gtk::Widget>(), &info, x, y);
             });
             row.add_controller(menu_click);
@@ -1190,24 +1193,31 @@ impl ViewState {
         // the checkbox and the work toggle belong to those widgets.
         {
             let state = self.clone();
-            let row2 = row.clone();
-            let check2 = self
+            let row_weak = row.downgrade();
+            let check_weak = self
                 .checks
                 .borrow()
                 .get(&id)
-                .cloned()
-                .expect("check registered above");
+                .map(gtk::CheckButton::downgrade);
+            let toggle_weak = work_toggle.as_ref().map(gtk::ToggleButton::downgrade);
             let click = gtk::GestureClick::new();
             click.set_button(gdk::BUTTON_PRIMARY);
             click.connect_pressed(move |gesture, _, x, y| {
                 // Geometry hit-test: pick() breaks under display scaling.
                 // The checkbox only owns clicks in selection mode (the
                 // stack shows the app icon otherwise).
+                let Some(row2) = row_weak.upgrade() else { return };
+                let check2 = check_weak.as_ref().and_then(glib::WeakRef::upgrade);
                 let on_check = state.selecting.get()
-                    && row_point_in(check2.upcast_ref::<gtk::Widget>(), row2.upcast_ref::<gtk::Widget>(), x, y);
-                let on_toggle = work_toggle.as_ref().is_some_and(|toggle| {
-                    row_point_in(toggle.upcast_ref::<gtk::Widget>(), row2.upcast_ref::<gtk::Widget>(), x, y)
-                });
+                    && check2.is_some_and(|check2| {
+                        row_point_in(check2.upcast_ref::<gtk::Widget>(), row2.upcast_ref::<gtk::Widget>(), x, y)
+                    });
+                let on_toggle = toggle_weak
+                    .as_ref()
+                    .and_then(glib::WeakRef::upgrade)
+                    .is_some_and(|toggle| {
+                        row_point_in(toggle.upcast_ref::<gtk::Widget>(), row2.upcast_ref::<gtk::Widget>(), x, y)
+                    });
                 if on_check || on_toggle {
                     return;
                 }
@@ -1220,13 +1230,17 @@ impl ViewState {
         // Hover highlight.
         let motion = gtk::EventControllerMotion::new();
         {
-            let row2 = row.clone();
+            let row_weak = row.downgrade();
             motion.connect_enter(move |_, _, _| {
-                row2.add_css_class("row-hover");
+                if let Some(row2) = row_weak.upgrade() {
+                    row2.add_css_class("row-hover");
+                }
             });
-            let row2 = row.clone();
+            let row_weak = row.downgrade();
             motion.connect_leave(move |_| {
-                row2.remove_css_class("row-hover");
+                if let Some(row2) = row_weak.upgrade() {
+                    row2.remove_css_class("row-hover");
+                }
             });
             row.add_controller(motion);
         }
@@ -1453,7 +1467,7 @@ impl ViewState {
 
         {
             let state = self.clone();
-            let row2 = row.clone();
+            let row_weak = row.downgrade();
             let info = RowMenuInfo {
                 id: primary.id,
                 kind: primary.kind.clone(),
@@ -1465,6 +1479,7 @@ impl ViewState {
             menu_click.set_button(gdk::BUTTON_SECONDARY);
             menu_click.connect_pressed(move |gesture, _, x, y| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
+                let Some(row2) = row_weak.upgrade() else { return };
                 state.open_row_menu(row2.upcast_ref::<gtk::Widget>(), &info, x, y);
             });
             row.add_controller(menu_click);
@@ -1473,19 +1488,22 @@ impl ViewState {
         // Primary click selects/deselects every member at once.
         {
             let state = self.clone();
-            let row2 = row.clone();
-            let check2 = check.clone();
+            let row_weak = row.downgrade();
+            let check_weak = check.downgrade();
             let ids = ids.clone();
             let click = gtk::GestureClick::new();
             click.set_button(gdk::BUTTON_PRIMARY);
             click.connect_pressed(move |gesture, _, x, y| {
+                let Some(row2) = row_weak.upgrade() else { return };
                 let on_check = state.selecting.get()
-                    && row_point_in(
-                        check2.upcast_ref::<gtk::Widget>(),
-                        row2.upcast_ref::<gtk::Widget>(),
-                        x,
-                        y,
-                    );
+                    && check_weak.upgrade().is_some_and(|check2| {
+                        row_point_in(
+                            check2.upcast_ref::<gtk::Widget>(),
+                            row2.upcast_ref::<gtk::Widget>(),
+                            x,
+                            y,
+                        )
+                    });
                 if on_check {
                     return;
                 }
@@ -1501,13 +1519,17 @@ impl ViewState {
         // Hover highlight.
         let motion = gtk::EventControllerMotion::new();
         {
-            let row2 = row.clone();
+            let row_weak = row.downgrade();
             motion.connect_enter(move |_, _, _| {
-                row2.add_css_class("row-hover");
+                if let Some(row2) = row_weak.upgrade() {
+                    row2.add_css_class("row-hover");
+                }
             });
-            let row2 = row.clone();
+            let row_weak = row.downgrade();
             motion.connect_leave(move |_| {
-                row2.remove_css_class("row-hover");
+                if let Some(row2) = row_weak.upgrade() {
+                    row2.remove_css_class("row-hover");
+                }
             });
             row.add_controller(motion);
         }
@@ -2289,10 +2311,11 @@ fn make_tag_chip(
         let set = set.clone();
         let flow = flow.clone();
         let state = state.clone();
-        let chip = button.clone();
+        let chip_weak = button.downgrade();
         let name = name.to_string();
         menu.connect_pressed(move |gesture, _, _, _| {
             gesture.set_state(gtk::EventSequenceState::Claimed);
+            let Some(chip) = chip_weak.upgrade() else { return };
             open_tag_chip_menu(&chip, &name, &set, &flow, &state);
         });
     }
