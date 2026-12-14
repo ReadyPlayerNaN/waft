@@ -369,8 +369,20 @@ impl Persist {
         let Some(conn) = conn_guard.as_ref() else {
             return 0;
         };
-        conn.execute("DELETE FROM intervals WHERE end_ms < ?1", [cutoff])
-            .unwrap_or(0)
+        let removed = conn
+            .execute("DELETE FROM intervals WHERE end_ms < ?1", [cutoff])
+            .unwrap_or(0);
+        if removed > 0 {
+            // Bookkeeping on the viewer-owned tag tables: links of the
+            // just-pruned rows would linger forever (the viewer only
+            // cleans them on its own tag writes). Best effort - on
+            // databases predating the tag tables this is a no-op.
+            let _ = conn.execute(
+                "DELETE FROM interval_tags WHERE interval_id NOT IN (SELECT id FROM intervals)",
+                [],
+            );
+        }
+        removed
     }
 
     /// Idle flush interval for the periodic task.
@@ -542,6 +554,52 @@ mod tests {
             (1780..=1820).contains(&total),
             "total seconds ≈ 30 min, got {total}"
         );
+    }
+
+    #[test]
+    fn prune_cleans_orphan_tag_links() {
+        let state = Arc::new(std::sync::Mutex::new(State::new(true, true, 300, 30)));
+        let db_path =
+            std::env::temp_dir().join(format!("activity-prune-tags-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&db_path);
+        let persist = Persist::open_at(&db_path, state);
+        let conn = Connection::open(&db_path).expect("reopen");
+        conn.execute(
+            "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
+             VALUES ('active', 'ff', 'A', '1', 1, 0, 100)",
+            [],
+        )
+        .expect("insert old");
+        conn.execute(
+            "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
+             VALUES ('active', 'ff', 'A', '1', 1, 90_000_000, 91_000_000)",
+            [],
+        )
+        .expect("insert new");
+        // The viewer tags the old row; pruning must drop the link with it
+        // (the viewer itself only cleans on its own tag writes).
+        conn.execute_batch(
+            "INSERT INTO tags (id, name) VALUES (1, 'audit');
+             INSERT INTO interval_tags (interval_id, tag_id) VALUES (1, 1);",
+        )
+        .expect("tag the old row");
+
+        let removed = persist.prune(1, 100_000_000);
+        assert_eq!(removed, 1, "the old row is pruned");
+        let orphans: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM interval_tags WHERE interval_id NOT IN \
+                 (SELECT id FROM intervals)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("orphans");
+        assert_eq!(orphans, 0, "prune drops links of pruned rows");
+        let defs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tags", [], |row| row.get(0))
+            .expect("tag defs");
+        assert_eq!(defs, 1, "the tag definition stays reusable");
+        let _ = std::fs::remove_file(&db_path);
     }
 
     #[test]
