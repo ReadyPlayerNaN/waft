@@ -6,6 +6,7 @@ mod crash_tracker;
 mod daemon;
 mod plugin_discovery;
 mod plugin_spawner;
+mod project_command;
 mod protocol_command;
 mod query_command;
 mod registry;
@@ -14,7 +15,7 @@ mod socket_io;
 use std::path::PathBuf;
 
 use clap::Parser;
-use cli::{Cli, Command, PluginCommand};
+use cli::{Cli, Command, PluginCommand, ProjectCommand};
 use daemon::WaftDaemon;
 use log::info;
 
@@ -36,6 +37,13 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             PluginCommand::Describe { name } => {
                 plugin_discovery::print_plugin_description(&name, cli.json);
             }
+        },
+        Some(Command::Project { command }) => match command {
+            ProjectCommand::Run { name, cmd } => project_command::run(&name, &cmd),
+            ProjectCommand::Ls => project_command::ls(cli.json),
+            ProjectCommand::Close { name } => project_command::close(&name),
+            ProjectCommand::Exec { name, cmd } => project_command::exec(&name, &cmd),
+            ProjectCommand::Open { name, args } => project_command::open(&name, &args),
         },
         Some(Command::Commands {
             filter,

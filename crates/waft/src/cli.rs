@@ -20,6 +20,11 @@ pub enum Command {
         #[command(subcommand)]
         command: PluginCommand,
     },
+    /// Project containers: run applications inside a project context
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
     /// List protocol entity types and their schemas
     Protocol {
         /// Show an entity type or filter by domain
@@ -463,4 +468,40 @@ mod tests {
             _ => panic!("expected Query command"),
         }
     }
+}
+
+#[derive(Subcommand)]
+pub enum ProjectCommand {
+    /// Run a command inside the project container (systemd slice,
+    /// isolated XDG dirs, project PATH shims)
+    Run {
+        /// Project name from config
+        name: String,
+        /// Command to run (after `--`)
+        #[arg(last = true, allow_hyphen_values = true)]
+        cmd: Vec<String>,
+    },
+    /// List configured projects and their slice state
+    Ls,
+    /// Stop every process in the project's slice
+    Close {
+        /// Project name from config
+        name: String,
+    },
+    /// Internal: set the project environment and exec the command
+    /// (used by `run` as the systemd scope entrypoint)
+    #[command(hide = true)]
+    Exec {
+        name: String,
+        #[arg(last = true, allow_hyphen_values = true)]
+        cmd: Vec<String>,
+    },
+    /// Internal: open URLs/arguments in the project browser
+    /// (used by the project's `xdg-open` shim)
+    #[command(hide = true)]
+    Open {
+        name: String,
+        #[arg(last = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }

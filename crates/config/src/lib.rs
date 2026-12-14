@@ -113,6 +113,38 @@ impl Default for LauncherConfig {
     }
 }
 
+/// A project: applications launched inside a project container share a
+/// systemd slice (attribution truth), isolated XDG base dirs and PATH
+/// shims. See docs/plans/project-context-plan.md.
+#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+pub struct ProjectConfig {
+    /// Project identifier (slice `waft-proj-<name>.slice`, dirs under
+    /// `~/.local/share/waft/projects/<name>`). Alphanumeric plus `-`/`_`.
+    pub name: String,
+    /// Browser command template used by the project's `xdg-open` shim.
+    /// `{data_dir}`/`{config_dir}` placeholders expand to the project's
+    /// isolated directories. Empty = links resolve to the global default.
+    #[serde(default)]
+    pub browser: Vec<String>,
+    /// Extra environment for every process in the project
+    /// (e.g. `MOZ_APP_REMOTINGNAME = "waterfox-joober"`).
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+impl ProjectConfig {
+    /// systemd slice name for this project.
+    pub fn slice(&self) -> String {
+        format!("waft-proj-{}.slice", self.name)
+    }
+
+    /// Base directory for the project's runtime state (bin shims,
+    /// redirected XDG dirs) under the waft data dir.
+    pub fn base_dir(&self) -> Option<std::path::PathBuf> {
+        dirs::data_dir().map(|d| d.join("waft").join("projects").join(&self.name))
+    }
+}
+
 /// Top-level configuration.
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
@@ -125,6 +157,8 @@ pub struct Config {
     pub plugins: Vec<PluginConfigEntry>,
     #[serde(default)]
     pub launcher: LauncherConfig,
+    #[serde(default)]
+    pub projects: Vec<ProjectConfig>,
 }
 
 fn legacy_plugin_alias(plugin_id: &str) -> Option<&'static str> {
@@ -136,7 +170,17 @@ fn legacy_plugin_alias(plugin_id: &str) -> Option<&'static str> {
 
 impl Config {
     /// Get the configuration file path.
+    ///
+    /// `WAFT_CONFIG_PATH` overrides the default location: project
+    /// processes run with a redirected `XDG_CONFIG_HOME`, so the shim
+    /// entrypoints (`project open`/`exec`) must still find the original
+    /// config.
     pub fn config_path() -> Option<PathBuf> {
+        if let Some(p) =
+            std::env::var("WAFT_CONFIG_PATH").ok().filter(|p| !p.is_empty())
+        {
+            return Some(PathBuf::from(p));
+        }
         dirs::config_dir().map(|d| d.join("waft").join("config.toml"))
     }
 
@@ -185,6 +229,7 @@ mod tests {
             system: SystemConfig::default(),
             toasts: ToastsConfig::default(),
             launcher: LauncherConfig::default(),
+            projects: Vec::new(),
             plugins: vec![
                 PluginConfigEntry {
                     id: "clock".to_string(),
@@ -332,6 +377,7 @@ id = "battery"
             system: SystemConfig::default(),
             toasts: ToastsConfig::default(),
             launcher: LauncherConfig::default(),
+            projects: Vec::new(),
             plugins: vec![PluginConfigEntry {
                 id: "battery".to_string(),
                 use_daemon: Some(true),
@@ -355,6 +401,7 @@ id = "battery"
             system: SystemConfig::default(),
             toasts: ToastsConfig::default(),
             launcher: LauncherConfig::default(),
+            projects: Vec::new(),
             plugins: vec![PluginConfigEntry {
                 id: "power".to_string(),
                 use_daemon: None,
@@ -384,6 +431,7 @@ id = "battery"
             system: SystemConfig::default(),
             toasts: ToastsConfig::default(),
             launcher: LauncherConfig::default(),
+            projects: Vec::new(),
             plugins: vec![
                 PluginConfigEntry {
                     id: "battery".to_string(),
