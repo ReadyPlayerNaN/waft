@@ -308,6 +308,10 @@ struct RowMenuInfo {
     kind: String,
     category: String,
     has_note: bool,
+    /// Set on the aggregate row representing a group: menu actions then
+    /// apply to every member and the menu offers ungrouping instead of
+    /// grouping.
+    group_members: Option<Vec<i64>>,
 }
 
 /// True when the row-local point (px, py) falls inside `widget`'s
@@ -406,10 +410,18 @@ impl ViewState {
         self.batch_menu_button.set_sensitive(has_rows);
         self.batch_note_item.set_sensitive(has_rows);
         self.batch_tag_item.set_sensitive(has_rows);
-        // Group needs two or more rows; ungroup appears when every
+        // Group needs two or more rows and none of them may already
+        // belong to a group (no overlaps); ungroup appears when every
         // picked row belongs to the same existing group; split applies
         // to a single picked row.
-        self.batch_group_item.set_sensitive(count >= 2);
+        let none_grouped = {
+            let groups = self.groups.borrow();
+            self.selected
+                .borrow()
+                .iter()
+                .all(|id| groups.get(id).copied().flatten().is_none())
+        };
+        self.batch_group_item.set_sensitive(count >= 2 && none_grouped);
         let ungroup_ready = if count >= 1 {
             let groups = self.groups.borrow();
             let mut all_in_one = true;
@@ -588,14 +600,47 @@ impl ViewState {
             self.records_box.remove(&child);
         }
 
+        // Cache the per-row lookups for every interval first, INCLUDING
+        // members hidden inside collapsed group rows: menus, sensitivity
+        // and the split dialog all read these maps by member id.
+        let shown = data.intervals.len().min(TIMELINE_CAP);
+        for interval in &data.intervals[..shown] {
+            let id = interval.id;
+            self.notes.borrow_mut().insert(id, interval.note.clone());
+            self.categories
+                .borrow_mut()
+                .insert(id, interval.category.clone());
+            self.kinds.borrow_mut().insert(id, interval.kind.clone());
+            self.groups.borrow_mut().insert(id, interval.group_id);
+            self.times
+                .borrow_mut()
+                .insert(id, (interval.start_ms, interval.end_ms));
+        }
+
         // A single-day range already shows its date in the header.
         let single_day =
             self.from.get().is_some() && self.from.get() == self.to.get();
         let mut last_day: Option<NaiveDate> = None;
         let mut list: Option<gtk::ListBox> = None;
-        let shown = data.intervals.len().min(TIMELINE_CAP);
+        // Grouped members collapse into ONE aggregate row per group,
+        // placed at the primary (earliest) member's position; the other
+        // members render nothing until the group is dissolved.
+        let mut groups_seen: std::collections::HashSet<i64> =
+            std::collections::HashSet::new();
         for interval in &data.intervals[..shown] {
             let day = local_date(interval.start_ms);
+            let row = if let Some(group_id) = interval.group_id {
+                if !groups_seen.insert(group_id) {
+                    continue;
+                }
+                let members: Vec<&db::IntervalRow> = data.intervals[..shown]
+                    .iter()
+                    .filter(|r| r.group_id == Some(group_id))
+                    .collect();
+                self.build_group_row(&members)
+            } else {
+                self.build_row(interval)
+            };
             if last_day != Some(day) {
                 if !single_day {
                     self.records_box.append(
@@ -618,7 +663,6 @@ impl ViewState {
                 last_day = Some(day);
             }
             let list = list.as_ref().expect("list created above");
-            let row = self.build_row(interval);
             list.append(&row);
         }
         if data.intervals.len() > TIMELINE_CAP {
@@ -695,6 +739,29 @@ impl ViewState {
     /// both children permanently allocated, so the row layout never shifts
     /// when selection mode flips; rows without the work toggle keep an
     /// invisible placeholder so the right column never shifts.
+    /// Slot icon: the app icon for active rows; records that are not
+    /// from an app (idle/locked) carry the activity kind icon instead.
+    fn icon_name_for(&self, kind: &str, app_id: Option<&String>) -> String {
+        match kind {
+            "idle" => return "night-light-symbolic".to_string(),
+            "locked" => return "changes-prevent-symbolic".to_string(),
+            _ => {}
+        }
+        let theme = gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&self.window));
+        let mut name = "application-x-executable".to_string();
+        if let Some(app) = app_id {
+            if theme.has_icon(app) {
+                name = app.clone();
+            } else {
+                let lower = app.to_lowercase();
+                if theme.has_icon(&lower) {
+                    name = lower;
+                }
+            }
+        }
+        name
+    }
+
     fn build_row(self: &Rc<Self>, interval: &db::IntervalRow) -> gtk::ListBoxRow {
         let id = interval.id;
         self.notes.borrow_mut().insert(id, interval.note.clone());
@@ -736,27 +803,7 @@ impl ViewState {
                 state.update_batch_count();
             });
         }
-        let theme = gtk::IconTheme::for_display(&gtk::prelude::WidgetExt::display(&self.window));
-        // Slot icon: the app icon for active rows; records that are not
-        // from an app (idle/locked) carry the activity kind icon instead.
-        let icon_name = match interval.kind.as_str() {
-            "idle" => "night-light-symbolic".to_string(),
-            "locked" => "changes-prevent-symbolic".to_string(),
-            _ => {
-                let mut name = "application-x-executable".to_string();
-                if let Some(app) = &interval.app_id {
-                    if theme.has_icon(app) {
-                        name = app.clone();
-                    } else {
-                        let lower = app.to_lowercase();
-                        if theme.has_icon(&lower) {
-                            name = lower;
-                        }
-                    }
-                }
-                name
-            }
-        };
+        let icon_name = self.icon_name_for(&interval.kind, interval.app_id.as_ref());
         let app_icon = gtk::Image::builder()
             .icon_name(&icon_name)
             .pixel_size(16)
@@ -935,6 +982,7 @@ impl ViewState {
                 kind: interval.kind.clone(),
                 category: interval.category.clone(),
                 has_note: interval.note.is_some(),
+                group_members: None,
             };
             let menu_click = gtk::GestureClick::new();
             menu_click.set_button(gdk::BUTTON_SECONDARY);
@@ -993,6 +1041,289 @@ impl ViewState {
         row
     }
 
+    /// Build the aggregate row representing one group: span of all
+    /// members, primary (earliest) member's app/title/note, member count
+    /// chip and the union of member tags. Selecting the row selects every
+    /// member; the context menu acts on the member ids and offers
+    /// ungrouping.
+    fn build_group_row(self: &Rc<Self>, members: &[&db::IntervalRow]) -> gtk::ListBoxRow {
+        let ids: Vec<i64> = members.iter().map(|r| r.id).collect();
+        let primary = members
+            .iter()
+            .min_by_key(|r| (r.start_ms, r.id))
+            .expect("group with members");
+        let start = members.iter().map(|r| r.start_ms).min().unwrap_or(0);
+        let end = members.iter().map(|r| r.end_ms).max().unwrap_or(0);
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .margin_start(12)
+            .margin_end(8)
+            .margin_top(10)
+            .margin_bottom(10)
+            .valign(gtk::Align::Center)
+            .build();
+
+        let check = gtk::CheckButton::new();
+        check.set_valign(gtk::Align::Center);
+        {
+            let state = self.clone();
+            let ids = ids.clone();
+            check.connect_toggled(move |btn| {
+                state.set_members_selected(&ids, btn.is_active());
+            });
+        }
+        let icon_name =
+            self.icon_name_for(&primary.kind, primary.app_id.as_ref());
+        let app_icon = gtk::Image::builder()
+            .icon_name(&icon_name)
+            .pixel_size(16)
+            .valign(gtk::Align::Center)
+            .build();
+        let slot = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::None)
+            .valign(gtk::Align::Center)
+            .build();
+        slot.add_named(&app_icon, Some("icon"));
+        slot.add_named(&check, Some("check"));
+        slot.set_visible_child_name(if self.selecting.get() { "check" } else { "icon" });
+        content.append(&slot);
+        // One widget under every member id: slot flips and uncheck-all
+        // sweeps reach the aggregate row through any of them.
+        for id in &ids {
+            self.checks.borrow_mut().insert(*id, check.clone());
+            self.slots.borrow_mut().insert(*id, slot.clone());
+        }
+
+        let grid = gtk::Grid::builder()
+            .column_spacing(8)
+            .row_spacing(2)
+            .valign(gtk::Align::Center)
+            .hexpand(true)
+            .build();
+        grid.attach(
+            &gtk::Label::builder()
+                .label(format!("{} – {}", fmt_clock(start), fmt_clock(end)))
+                .halign(gtk::Align::Start)
+                .build(),
+            0,
+            0,
+            1,
+            1,
+        );
+        if let Some(app) = primary
+            .app_id
+            .as_deref()
+            .map(|app| app.rsplit('.').next().unwrap_or(app).to_string())
+        {
+            grid.attach(
+                &gtk::Label::builder()
+                    .label(app)
+                    .halign(gtk::Align::Start)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["caption", "dim-label"])
+                    .build(),
+                0,
+                1,
+                1,
+                1,
+            );
+        }
+        let title_label = if primary.kind == "active" {
+            primary.title.as_ref().map(|title| {
+                gtk::Label::builder()
+                    .label(title)
+                    .halign(gtk::Align::Start)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["dim-label"])
+                    .build()
+            })
+        } else {
+            Some(
+                gtk::Label::builder()
+                    .label(t(&format!("viewer-kind-{}", primary.kind)).as_str())
+                    .halign(gtk::Align::Start)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .css_classes(["dim-label"])
+                    .build(),
+            )
+        };
+        if let Some(title) = &title_label {
+            grid.attach(title, 1, 0, 1, 1);
+        }
+
+        // Description line: member count chip, tag union, primary note.
+        let desc_line = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(4)
+            .valign(gtk::Align::Center)
+            .build();
+        desc_line.append(
+            &gtk::Label::builder()
+                .label(format!("{}×", members.len()))
+                .valign(gtk::Align::Center)
+                .css_classes(["tag-chip"])
+                .build(),
+        );
+        let mut tags: Vec<String> = members
+            .iter()
+            .flat_map(|r| r.tags.iter().cloned())
+            .collect();
+        tags.sort();
+        tags.dedup();
+        for tag in &tags {
+            desc_line.append(
+                &gtk::Label::builder()
+                    .label(tag)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["tag-chip"])
+                    .build(),
+            );
+        }
+        if let Some(note) = &primary.note {
+            desc_line.append(
+                &gtk::Label::builder()
+                    .label(note)
+                    .halign(gtk::Align::Start)
+                    .hexpand(true)
+                    .ellipsize(gtk::pango::EllipsizeMode::End)
+                    .valign(gtk::Align::Center)
+                    .css_classes(["caption", "dim-label"])
+                    .build(),
+            );
+        }
+        grid.attach(&desc_line, 1, 1, 1, 1);
+        content.append(&grid);
+
+        // Work toggle only when every member is active with one category;
+        // toggling reclassifies the whole group.
+        let uniform_category = members.iter().all(|r| r.category == members[0].category);
+        if members.iter().all(|r| r.kind == "active") && uniform_category {
+            let toggle = gtk::ToggleButton::builder()
+                .label("$")
+                .tooltip_text(t("viewer-note-work-toggle").as_str())
+                .active(primary.category == "work")
+                .css_classes(["work-toggle"])
+                .valign(gtk::Align::Center)
+                .build();
+            toggle.set_cursor_from_name(Some("default"));
+            {
+                let state = self.clone();
+                let ids = ids.clone();
+                toggle.connect_toggled(move |btn| {
+                    let category = if btn.is_active() { "work" } else { "other" };
+                    if db::set_category_many(&ids, category).is_ok() {
+                        state.mutate_finished();
+                    }
+                });
+            }
+            content.append(&toggle);
+        } else {
+            let placeholder = gtk::ToggleButton::builder()
+                .label("$")
+                .css_classes(["work-toggle"])
+                .sensitive(false)
+                .opacity(0.0)
+                .valign(gtk::Align::Center)
+                .build();
+            content.append(&placeholder);
+        }
+
+        let row = gtk::ListBoxRow::builder()
+            .activatable(false)
+            .selectable(false)
+            .child(&content)
+            .build();
+        row.add_css_class("grouped");
+
+        {
+            let state = self.clone();
+            let row2 = row.clone();
+            let info = RowMenuInfo {
+                id: primary.id,
+                kind: primary.kind.clone(),
+                category: primary.category.clone(),
+                has_note: primary.note.is_some(),
+                group_members: Some(ids.clone()),
+            };
+            let menu_click = gtk::GestureClick::new();
+            menu_click.set_button(gdk::BUTTON_SECONDARY);
+            menu_click.connect_pressed(move |gesture, _, x, y| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                state.open_row_menu(row2.upcast_ref::<gtk::Widget>(), &info, x, y);
+            });
+            row.add_controller(menu_click);
+        }
+
+        // Primary click selects/deselects every member at once.
+        {
+            let state = self.clone();
+            let row2 = row.clone();
+            let check2 = check.clone();
+            let ids = ids.clone();
+            let click = gtk::GestureClick::new();
+            click.set_button(gdk::BUTTON_PRIMARY);
+            click.connect_pressed(move |gesture, _, x, y| {
+                let on_check = state.selecting.get()
+                    && row_point_in(
+                        check2.upcast_ref::<gtk::Widget>(),
+                        row2.upcast_ref::<gtk::Widget>(),
+                        x,
+                        y,
+                    );
+                if on_check {
+                    return;
+                }
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                let all_selected = ids
+                    .iter()
+                    .all(|id| state.selected.borrow().contains(id));
+                state.set_members_selected(&ids, !all_selected);
+            });
+            row.add_controller(click);
+        }
+
+        // Hover highlight.
+        let motion = gtk::EventControllerMotion::new();
+        {
+            let row2 = row.clone();
+            motion.connect_enter(move |_, _, _| {
+                row2.add_css_class("row-hover");
+            });
+            let row2 = row.clone();
+            motion.connect_leave(move |_| {
+                row2.remove_css_class("row-hover");
+            });
+            row.add_controller(motion);
+        }
+
+        row
+    }
+
+    /// Select or deselect a whole group's members at once.
+    fn set_members_selected(&self, members: &[i64], selected_now: bool) {
+        if selected_now {
+            self.selecting.set(true);
+        }
+        for slot in self.slots.borrow().values() {
+            slot.set_visible_child_name(if selected_now { "check" } else { "icon" });
+        }
+        {
+            let mut sel = self.selected.borrow_mut();
+            for id in members {
+                if selected_now {
+                    sel.insert(*id);
+                } else {
+                    sel.remove(id);
+                }
+            }
+        }
+        self.update_batch_count();
+    }
+
     /// Right-click menu for one row: the batch actions scoped to a single
     /// interval. Category actions only exist for active intervals and the
     /// one matching the current category is omitted.
@@ -1005,6 +1336,7 @@ impl ViewState {
     ) {
         let id = info.id;
         let (kind, category, has_note) = (&info.kind, &info.category, info.has_note);
+        let is_group_row = info.group_members.is_some();
         let popover = gtk::Popover::new();
         let container = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -1019,7 +1351,9 @@ impl ViewState {
         // actions, applied to every selected interval. The same no-op
         // hiding applies: a category action that would change nothing on
         // every picked row is left out.
-        let multi_ids = if self.selecting.get() {
+        let multi_ids = if let Some(members) = &info.group_members {
+            Some(members.clone())
+        } else if self.selecting.get() {
             let ids = self.selected_ids();
             (ids.len() > 1).then_some(ids)
         } else {
@@ -1105,29 +1439,42 @@ impl ViewState {
 
             // Group marks the picked rows as one reversible block
             // (nothing is merged); ungroup dissolves that block again.
-            let group = gtk::Button::builder()
-                .label(t("viewer-group"))
-                .css_classes(["flat"])
-                .build();
-            {
-                let state = self.clone();
-                let popover = popover.clone();
-                let ids = ids.clone();
-                group.connect_clicked(move |_| {
-                    popover.popdown();
-                    if db::group_intervals(&ids).is_ok() {
-                        state.mutate_finished();
-                    }
-                });
+            // A group row is already a block: it offers ungrouping only,
+            // and grouping refuses members of existing groups (no
+            // overlaps).
+            let none_grouped = !is_group_row && {
+                let groups = self.groups.borrow();
+                ids.iter()
+                    .all(|id| groups.get(id).copied().flatten().is_none())
+            };
+            if none_grouped {
+                let group = gtk::Button::builder()
+                    .label(t("viewer-group"))
+                    .css_classes(["flat"])
+                    .build();
+                {
+                    let state = self.clone();
+                    let popover = popover.clone();
+                    let ids = ids.clone();
+                    group.connect_clicked(move |_| {
+                        popover.popdown();
+                        if db::group_intervals(&ids).is_ok() {
+                            state.mutate_finished();
+                        }
+                    });
+                }
+                container.append(&group);
             }
-            container.append(&group);
 
-            let groups = self.groups.borrow();
-            let first = groups.get(&ids[0]).copied().flatten();
-            let all_in_one = first
-                .map(|want| ids.iter().all(|id| groups.get(id).copied().flatten() == Some(want)))
-                .unwrap_or(false);
-            drop(groups);
+            let all_in_one = is_group_row || {
+                let groups = self.groups.borrow();
+                let first = groups.get(&ids[0]).copied().flatten();
+                first
+                    .map(|want| {
+                        ids.iter().all(|id| groups.get(id).copied().flatten() == Some(want))
+                    })
+                    .unwrap_or(false)
+            };
             if all_in_one {
                 let ungroup = gtk::Button::builder()
                     .label(t("viewer-ungroup"))

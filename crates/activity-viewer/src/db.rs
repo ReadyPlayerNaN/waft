@@ -724,6 +724,21 @@ pub fn group_intervals_at(path: &std::path::Path, ids: &[i64]) -> Result<i64, St
     let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
     ensure_group_column(&conn)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
+    // Groups never overlap: every picked row must be ungrouped.
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let already: i64 = tx
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM intervals \
+                 WHERE id IN ({placeholders}) AND group_id IS NOT NULL"
+            ),
+            rusqlite::params_from_iter(ids.iter()),
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if already > 0 {
+        return Err("some intervals already belong to a group".to_string());
+    }
     let next: i64 = tx
         .query_row(
             "SELECT COALESCE(MAX(group_id), 0) + 1 FROM intervals",
@@ -961,17 +976,12 @@ mod tests {
             .expect("bounds");
         assert_eq!(bounds, (4000, 5000), "member rows keep their own span");
 
-        // The next group gets a fresh id.
-        let group2 = super::group_intervals_at(&path, &[1, 2]).expect("regroup");
-        assert_eq!(group2, 2, "monotonic group ids");
-        let stale: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM intervals WHERE group_id = 1",
-                [],
-                |row| row.get(0),
-            )
-            .expect("stale");
-        assert_eq!(stale, 1, "only row 3 keeps the old group");
+        // Groups never overlap: regrouping members of an existing group
+        // is refused.
+        assert!(
+            super::group_intervals_at(&path, &[1, 2]).is_err(),
+            "members of an existing group cannot join a new one"
+        );
 
         // Ungroup clears exactly the given rows.
         let cleared = super::ungroup_intervals_at(&path, &[1, 2]).expect("ungroup");
