@@ -685,11 +685,12 @@ impl ViewState {
             self.records_box.remove(&child);
         }
 
-        // Cache the per-row lookups for every interval first, INCLUDING
-        // members hidden inside collapsed group rows: menus, sensitivity
-        // and the split dialog all read these maps by member id.
+        // Cache the per-row lookups for EVERY interval, not only the
+        // rendered page: members hidden inside collapsed group rows
+        // (beyond the render limit) still drive the aggregate row -
+        // its count, day-span chip and menu act on the whole group.
         let shown = data.intervals.len().min(self.render_limit.get());
-        for interval in &data.intervals[..shown] {
+        for interval in &data.intervals {
             let id = interval.id;
             self.notes.borrow_mut().insert(id, interval.note.clone());
             self.categories
@@ -718,7 +719,8 @@ impl ViewState {
                 if !groups_seen.insert(group_id) {
                     continue;
                 }
-                let members: Vec<&db::IntervalRow> = data.intervals[..shown]
+                let members: Vec<&db::IntervalRow> = data
+                    .intervals
                     .iter()
                     .filter(|r| r.group_id == Some(group_id))
                     .collect();
