@@ -98,3 +98,8 @@ viewer-edit-times-title = Upravit čas
 viewer-edit-start = Začátek
 viewer-edit-end = Konec
 viewer-undo = Zpět
+viewer-group-days = { $count ->
+    [one] { $count } den
+    [few] { $count } dny
+   *[other] { $count } dní
+}

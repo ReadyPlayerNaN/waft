@@ -98,3 +98,7 @@ viewer-edit-times-title = Edit times
 viewer-edit-start = Start
 viewer-edit-end = End
 viewer-undo = Undo
+viewer-group-days = { $count ->
+    [one] { $count } day
+   *[other] { $count } days
+}

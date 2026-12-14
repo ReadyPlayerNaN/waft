@@ -1241,6 +1241,25 @@ impl ViewState {
                 .css_classes(["tag-chip"])
                 .build(),
         );
+        // Groups may span days: the aggregate renders in the primary's
+        // day, so a chip tells how many days the members cover.
+        let day_count: usize = members
+            .iter()
+            .map(|row| local_date(row.start_ms))
+            .collect::<HashSet<_>>()
+            .len();
+        if day_count > 1 {
+            desc_line.append(
+                &gtk::Label::builder()
+                    .label(t_args(
+                        "viewer-group-days",
+                        &[("count", &day_count.to_string())],
+                    ))
+                    .valign(gtk::Align::Center)
+                    .css_classes(["tag-chip"])
+                    .build(),
+            );
+        }
         let mut tags: Vec<String> = members
             .iter()
             .flat_map(|r| r.tags.iter().cloned())
