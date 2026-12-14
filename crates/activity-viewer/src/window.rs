@@ -420,6 +420,11 @@ struct ViewState {
     /// Undo history (most recent last) and its header button.
     undo_stack: RefCell<Vec<UndoAction>>,
     undo_button: gtk::Button,
+    /// How many rows the current rebuild shows; a "load more" button at
+    /// the tail extends it. Resets when the range changes.
+    render_limit: Cell<usize>,
+    /// Range of the last refresh (render_limit reset detection).
+    last_range: Cell<(Option<NaiveDate>, Option<NaiveDate>)>,
 }
 
 impl ViewState {
@@ -589,6 +594,13 @@ impl ViewState {
         // Keep the reading position across the rebuild.
         let scroll_pos = self.scrolled.vadjustment().value();
 
+        let range = (self.from.get(), self.to.get());
+        if self.last_range.get() != range {
+            // A new period starts from the first page; mutations keep the
+            // paging position.
+            self.render_limit.set(TIMELINE_CAP);
+        }
+        self.last_range.set(range);
         let tags = self.tag_filter.borrow().clone();
         let data = db::load_range_filtered(self.from.get(), self.to.get(), &tags);
         *self.last_intervals.borrow_mut() = data.intervals.clone();
@@ -676,7 +688,7 @@ impl ViewState {
         // Cache the per-row lookups for every interval first, INCLUDING
         // members hidden inside collapsed group rows: menus, sensitivity
         // and the split dialog all read these maps by member id.
-        let shown = data.intervals.len().min(TIMELINE_CAP);
+        let shown = data.intervals.len().min(self.render_limit.get());
         for interval in &data.intervals[..shown] {
             let id = interval.id;
             self.notes.borrow_mut().insert(id, interval.note.clone());
@@ -738,15 +750,20 @@ impl ViewState {
             let list = list.as_ref().expect("list created above");
             list.append(&row);
         }
-        if data.intervals.len() > TIMELINE_CAP {
-            let more = gtk::Label::builder()
-                .label(t_args(
-                    "viewer-more-rows",
-                    &[( "count", &(data.intervals.len() - TIMELINE_CAP).to_string())],
-                ))
-                .css_classes(["dim-label", "caption"])
+        if data.intervals.len() > shown {
+            let remaining = data.intervals.len() - shown;
+            let more = gtk::Button::builder()
+                .label(t_args("viewer-load-more", &[("count", &remaining.to_string())]))
+                .css_classes(["flat"])
                 .margin_top(6)
                 .build();
+            {
+                let state = self.clone();
+                more.connect_clicked(move |_| {
+                    state.render_limit.set(state.render_limit.get() + TIMELINE_CAP);
+                    state.refresh();
+                });
+            }
             self.records_box.append(&more);
         }
     }
@@ -2766,6 +2783,8 @@ impl ActivityViewerWindow {
             export_json_item: export_json_item.clone(),
             undo_stack: RefCell::new(Vec::new()),
             undo_button: undo_button.clone(),
+            render_limit: Cell::new(TIMELINE_CAP),
+            last_range: Cell::new((None, None)),
         });
 
         // Filter popover: rebuilt on every open so newly created tags
