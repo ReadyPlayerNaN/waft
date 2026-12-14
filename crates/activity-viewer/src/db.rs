@@ -824,6 +824,187 @@ pub fn split_interval_at(
     Ok(new_id)
 }
 
+/// Complete interval row including columns the timeline does not show,
+/// used to snapshot and restore rows across destructive edits (undo).
+#[derive(Debug, Clone)]
+pub struct FullInterval {
+    pub id: i64,
+    pub kind: String,
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub window_id: Option<String>,
+    pub workspace_id: Option<i64>,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub note: Option<String>,
+    pub category: Option<String>,
+    pub group_id: Option<i64>,
+    pub tags: Vec<String>,
+}
+
+/// Snapshot the given rows in full (undo source). Legacy databases
+/// read the missing viewer columns as `None`; unknown ids are skipped.
+pub fn fetch_full(ids: &[i64]) -> Vec<FullInterval> {
+    let Some(path) = db_path() else {
+        return Vec::new();
+    };
+    fetch_full_at(&path, ids)
+}
+
+/// [`fetch_full`] on an explicit database path.
+pub fn fetch_full_at(path: &std::path::Path, ids: &[i64]) -> Vec<FullInterval> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return Vec::new();
+    };
+    let columns: Vec<String> = conn
+        .prepare("PRAGMA table_info(intervals)")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .collect()
+        })
+        .unwrap_or_default();
+    let has = |name: &str| columns.iter().any(|c| c == name);
+    let note_expr = if has("note") { "note" } else { "NULL" };
+    let category_expr = if has("category") { "category" } else { "NULL" };
+    let group_expr = if has("group_id") { "group_id" } else { "NULL" };
+
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let rows: Vec<FullInterval> = conn
+        .prepare(&format!(
+            "SELECT id, kind, app_id, title, window_id, workspace_id, start_ms, end_ms, \
+             {note_expr}, {category_expr}, {group_expr} \
+             FROM intervals WHERE id IN ({placeholders})"
+        ))
+        .and_then(|mut stmt| {
+            stmt.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+                Ok(FullInterval {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    app_id: row.get(2)?,
+                    title: row.get(3)?,
+                    window_id: row.get(4)?,
+                    workspace_id: row.get(5)?,
+                    start_ms: row.get(6)?,
+                    end_ms: row.get(7)?,
+                    note: row.get(8)?,
+                    category: row.get(9)?,
+                    group_id: row.get(10)?,
+                    tags: Vec::new(),
+                })
+            })?
+            .collect::<Result<Vec<_>, rusqlite::Error>>()
+        })
+        .unwrap_or_default();
+
+    // Tag links (best effort: databases without the tables keep none).
+    let mut by_id: std::collections::HashMap<i64, FullInterval> =
+        rows.into_iter().map(|row| (row.id, row)).collect();
+    if let Ok(mut stmt) = conn.prepare(&format!(
+        "SELECT it.interval_id, t.name FROM interval_tags it JOIN tags t ON t.id = it.tag_id \
+         WHERE it.interval_id IN ({placeholders})"
+    )) {
+        let links: Vec<(i64, String)> = stmt
+            .query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default();
+        for (id, tag) in links {
+            if let Some(row) = by_id.get_mut(&id) {
+                row.tags.push(tag);
+            }
+        }
+    }
+    for row in by_id.values_mut() {
+        row.tags.sort();
+    }
+    let mut out: Vec<FullInterval> = by_id.into_values().collect();
+    out.sort_by_key(|row| row.id);
+    out
+}
+
+/// Restore snapshotted rows with their original ids and tag links.
+/// Rows whose id already exists again are skipped (AUTOINCREMENT never
+/// reuses ids, so a collision means a newer recording). Returns the
+/// restored count.
+pub fn restore_full(rows: &[FullInterval]) -> Result<usize, String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    restore_full_at(&path, rows)
+}
+
+/// [`restore_full`] on an explicit database path.
+pub fn restore_full_at(
+    path: &std::path::Path,
+    rows: &[FullInterval],
+) -> Result<usize, String> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    ensure_text_column(&conn, "note", "TEXT")?;
+    ensure_text_column(&conn, "category", "TEXT NOT NULL DEFAULT 'other'")?;
+    ensure_group_column(&conn)?;
+    ensure_tag_tables(&conn)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut restored = 0;
+    {
+        let mut insert = tx
+            .prepare(
+                "INSERT OR IGNORE INTO intervals \
+                 (id, kind, app_id, title, window_id, workspace_id, start_ms, end_ms, note, category, group_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, 'other'), ?11)",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut ensure_tag = tx
+            .prepare("INSERT OR IGNORE INTO tags (name) VALUES (?1)")
+            .map_err(|e| e.to_string())?;
+        let mut tag_id = tx
+            .prepare("SELECT id FROM tags WHERE name = ?1")
+            .map_err(|e| e.to_string())?;
+        let mut link = tx
+            .prepare("INSERT OR IGNORE INTO interval_tags (interval_id, tag_id) VALUES (?1, ?2)")
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let added = insert
+                .execute(rusqlite::params![
+                    row.id,
+                    row.kind,
+                    row.app_id,
+                    row.title,
+                    row.window_id,
+                    row.workspace_id,
+                    row.start_ms,
+                    row.end_ms,
+                    row.note,
+                    row.category,
+                    row.group_id,
+                ])
+                .map_err(|e| e.to_string())?;
+            if added == 0 {
+                continue;
+            }
+            restored += 1;
+            for tag in &row.tags {
+                ensure_tag.execute([tag]).map_err(|e| e.to_string())?;
+                if let Ok(id) = tag_id.query_row([tag], |r| r.get::<_, i64>(0)) {
+                    link.execute(rusqlite::params![row.id, id])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(restored)
+}
+
 /// Move one interval to `[start_ms, end_ms)` (manual time correction).
 /// The daemon is not running an interval by that id, so nothing else
 /// needs invalidating; overlapping neighbouring rows stay the caller's
@@ -1039,6 +1220,65 @@ pub fn export_json(intervals: &[IntervalRow]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fetch_and_restore_survive_a_delete() {
+        let path = std::env::temp_dir().join(format!(
+            "activity-viewer-undo-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open test db");
+        conn.execute_batch(
+            "CREATE TABLE intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                app_id TEXT,
+                title TEXT,
+                window_id TEXT,
+                workspace_id INTEGER,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL
+            );
+            INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
+                VALUES ('active', 'ff', 'News', '7', 1, 1000, 2000);
+            INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
+                VALUES ('idle', NULL, NULL, NULL, NULL, 3000, 4000);
+            CREATE TABLE tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+            CREATE TABLE interval_tags (interval_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (interval_id, tag_id));
+            INSERT INTO tags (id, name) VALUES (1, 'audit');
+            INSERT INTO interval_tags (interval_id, tag_id) VALUES (1, 1);",
+        )
+        .expect("seed");
+
+        let snap = super::fetch_full_at(&path, &[1, 2, 999]);
+        assert_eq!(snap.len(), 2, "unknown id 999 skipped");
+        assert_eq!(snap[0].tags, vec!["audit"]);
+        assert_eq!(snap[0].workspace_id, Some(1));
+
+        // Delete both rows and restore them exactly.
+        super::delete_many_at(&path, &[1, 2]).expect("delete");
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM intervals", [], |r| r.get(0))
+            .expect("left");
+        assert_eq!(left, 0);
+        let restored = super::restore_full_at(&path, &snap).expect("restore");
+        assert_eq!(restored, 2);
+        let row = super::fetch_full_at(&path, &[1]).remove(0);
+        assert_eq!(row.kind, "active");
+        assert_eq!(row.app_id.as_deref(), Some("ff"));
+        assert_eq!((row.start_ms, row.end_ms), (1000, 2000));
+        assert_eq!(row.tags, vec!["audit"], "links reconnected");
+        let orphan_links: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM interval_tags WHERE interval_id NOT IN (SELECT id FROM intervals)",
+                [],
+                |r| r.get(0),
+            )
+            .expect("orphans");
+        assert_eq!(orphan_links, 0);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn set_interval_times_moves_the_span() {

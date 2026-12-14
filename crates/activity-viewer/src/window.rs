@@ -314,6 +314,23 @@ fn step_days(from: Option<NaiveDate>, to: Option<NaiveDate>) -> i64 {
 /// Everything the right-click menu needs about one interval (owned, so a
 /// menu can outlive the rebuild that produced it).
 #[derive(Clone)]
+/// One reversible viewer edit. In-memory only: closing the window
+/// discards the history, and the restored rows keep their original ids.
+enum UndoAction {
+    /// Rows removed by delete (single, batch or range) with their tags.
+    Delete(Vec<db::FullInterval>),
+    /// Split: the first half used to reach `old_end`; `new_id` is the
+    /// second half created by the cut.
+    Split {
+        first_id: i64,
+        start: i64,
+        old_end: i64,
+        new_id: i64,
+    },
+    /// Manual time edit: the span before it was moved.
+    EditTimes { id: i64, start: i64, end: i64 },
+}
+
 struct RowMenuInfo {
     id: i64,
     kind: String,
@@ -400,6 +417,9 @@ struct ViewState {
     /// Export items in the hamburger menu.
     export_csv_item: gtk::Button,
     export_json_item: gtk::Button,
+    /// Undo history (most recent last) and its header button.
+    undo_stack: RefCell<Vec<UndoAction>>,
+    undo_button: gtk::Button,
 }
 
 impl ViewState {
@@ -507,6 +527,39 @@ impl ViewState {
             self.enter_selection(id);
         }
         self.update_batch_count();
+    }
+
+    /// Record one reversible edit and enable the undo button.
+    fn push_undo(&self, action: UndoAction) {
+        self.undo_stack.borrow_mut().push(action);
+        self.undo_button.set_sensitive(true);
+    }
+
+    /// Reverse the most recent edit and reload.
+    fn undo_last(self: &Rc<Self>) {
+        let Some(action) = self.undo_stack.borrow_mut().pop() else {
+            return;
+        };
+        self.undo_button
+            .set_sensitive(!self.undo_stack.borrow().is_empty());
+        let ok = match action {
+            UndoAction::Delete(rows) => db::restore_full(&rows).is_ok(),
+            UndoAction::Split {
+                first_id,
+                start,
+                old_end,
+                new_id,
+            } => {
+                db::set_interval_times(first_id, start, old_end).is_ok()
+                    && db::delete_many(&[new_id]).is_ok()
+            }
+            UndoAction::EditTimes { id, start, end } => {
+                db::set_interval_times(id, start, end).is_ok()
+            }
+        };
+        if ok {
+            self.mutate_finished();
+        }
     }
 
     /// Refresh after a selection-wide mutation: leave selection mode and
@@ -1521,9 +1574,12 @@ impl ViewState {
             {
                 let state = self.clone();
                 let popover = popover.clone();
+                let ids = ids.clone();
                 delete.connect_clicked(move |_| {
                     popover.popdown();
+                    let snapshot = db::fetch_full(&ids);
                     if db::delete_many(&ids).is_ok() {
+                        state.push_undo(UndoAction::Delete(snapshot));
                         state.mutate_finished();
                     }
                 });
@@ -1637,7 +1693,9 @@ impl ViewState {
             let popover = popover.clone();
             delete.connect_clicked(move |_| {
                 popover.popdown();
+                let snapshot = db::fetch_full(&[id]);
                 if db::delete_interval(id).unwrap_or(false) {
+                    state.push_undo(UndoAction::Delete(snapshot));
                     // A selected row disappearing updates the selection.
                     state.selected.borrow_mut().remove(&id);
                     state.update_batch_count();
@@ -1912,7 +1970,13 @@ impl ViewState {
                     entry.add_css_class("error");
                     return;
                 }
-                if db::split_interval(id, at_ms).is_ok() {
+                if let Ok(new_id) = db::split_interval(id, at_ms) {
+                    state.push_undo(UndoAction::Split {
+                        first_id: id,
+                        start: start_ms,
+                        old_end: end_ms,
+                        new_id,
+                    });
                     editor2.close();
                     state.refresh();
                 }
@@ -2012,6 +2076,11 @@ impl ViewState {
                     return;
                 }
                 if db::set_interval_times(id, new_start, new_end).is_ok() {
+                    state.push_undo(UndoAction::EditTimes {
+                        id,
+                        start: start_ms,
+                        end: end_ms,
+                    });
                     editor2.close();
                     state.mutate_finished();
                 }
@@ -2406,6 +2475,11 @@ impl ActivityViewerWindow {
             .label(t("viewer-tab-records"))
             .css_classes(["flat"])
             .build();
+        // Undo: reverses the last destructive edit (delete/split/time
+        // edit) in memory; disabled until one happened.
+        let undo_button = gtk::Button::from_icon_name("edit-undo-symbolic");
+        undo_button.set_tooltip_text(Some(&t("viewer-undo")));
+        undo_button.set_sensitive(false);
         // Tag filter: a popover of check buttons, one per known tag;
         // checking any narrows the view to rows carrying that tag.
         let filter_button = gtk::MenuButton::builder()
@@ -2433,6 +2507,7 @@ impl ActivityViewerWindow {
         // title widget.
         header.pack_start(&view_button);
         header.pack_start(&filter_button);
+        header.pack_start(&undo_button);
         header.pack_end(&menu_button);
         let period_group = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -2670,6 +2745,8 @@ impl ActivityViewerWindow {
             last_intervals: RefCell::new(Vec::new()),
             export_csv_item: export_csv_item.clone(),
             export_json_item: export_json_item.clone(),
+            undo_stack: RefCell::new(Vec::new()),
+            undo_button: undo_button.clone(),
         });
 
         // Filter popover: rebuilt on every open so newly created tags
@@ -3070,6 +3147,16 @@ impl ActivityViewerWindow {
             let menu_delete = s.menu_delete_button.clone();
             menu_delete.connect_clicked(move |_| {
                 let count = db::load_range(s.from.get(), s.to.get()).interval_count();
+                // Snapshot before the dialog: every row of the range is
+                // restorable through undo afterwards.
+                let snapshot = std::rc::Rc::new(std::cell::RefCell::new(Some({
+                    let ids: Vec<i64> = db::load_range(s.from.get(), s.to.get())
+                        .intervals
+                        .iter()
+                        .map(|row| row.id)
+                        .collect();
+                    db::fetch_full(&ids)
+                })));
                 let dialog = adw::AlertDialog::new(
                     Some(&t("viewer-delete-heading")),
                     Some(&t_args("viewer-delete-body", &[("count", &count.to_string())])),
@@ -3080,15 +3167,27 @@ impl ActivityViewerWindow {
                 dialog.set_default_response(Some("cancel"));
                 dialog.set_close_response("cancel");
                 let s2 = s.clone();
+                let snapshot = snapshot.clone();
                 let window2 = s.window.clone();
                 dialog.connect_response(None, move |_, response| {
                     if response == "delete"
                         && db::delete_range(s2.from.get(), s2.to.get()).is_ok()
                     {
+                        if let Some(rows) = snapshot.borrow_mut().take() {
+                            s2.push_undo(UndoAction::Delete(rows));
+                        }
                         s2.mutate_finished();
                     }
                 });
                 dialog.present(Some(&window2));
+            });
+        }
+
+        {
+            let s = state.clone();
+            let button = s.undo_button.clone();
+            button.connect_clicked(move |_| {
+                s.undo_last();
             });
         }
 
@@ -3120,7 +3219,9 @@ impl ActivityViewerWindow {
                 if ids.is_empty() {
                     return;
                 }
+                let snapshot = db::fetch_full(&ids);
                 if db::delete_many(&ids).is_ok() {
+                    s.push_undo(UndoAction::Delete(snapshot));
                     s.mutate_finished();
                 }
             });

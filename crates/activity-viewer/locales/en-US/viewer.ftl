@@ -97,3 +97,4 @@ viewer-edit-times = Edit times…
 viewer-edit-times-title = Edit times
 viewer-edit-start = Start
 viewer-edit-end = End
+viewer-undo = Undo

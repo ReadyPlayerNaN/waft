@@ -97,3 +97,4 @@ viewer-edit-times = Upravit čas…
 viewer-edit-times-title = Upravit čas
 viewer-edit-start = Začátek
 viewer-edit-end = Konec
+viewer-undo = Zpět
