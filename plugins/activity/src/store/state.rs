@@ -92,6 +92,10 @@ pub enum Event {
 }
 
 /// The tracking state.
+/// Focus switches younger than this do not close the running segment;
+/// they are absorbed by the next event (see the FocusChanged guard).
+pub const FOCUS_FLICKER_MS: i64 = 1000;
+
 #[derive(Debug, Clone)]
 pub struct State {
     pub enabled: bool,
@@ -136,6 +140,16 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
                     && active.title == window.title =>
                 {
                     None // same window, same title
+                }
+                // Focus flicker guard: a switch away from a segment younger
+                // than the threshold is absorbed instead of closing it -
+                // the NEXT event closes the segment (now covering the
+                // flicker window). Focus fights between windows (several
+                // switches per second) then yield one segment instead of
+                // n sub-second rows. Misattribution is bounded by the
+                // threshold.
+                Phase::Active(active) if now_ms - active.start_ms < FOCUS_FLICKER_MS => {
+                    None
                 }
                 Phase::Active(_) | Phase::Idle | Phase::None => {
                     let closed = match std::mem::replace(&mut state.phase, Phase::None) {
@@ -333,6 +347,38 @@ mod tests {
             title: title.into(),
             workspace_id: Some(1),
         }
+    }
+
+    #[test]
+    fn focus_flicker_is_absorbed_into_one_segment() {
+        let mut s = tracking();
+        // Window 1 focused at t=0; the segment is young, so switches to
+        // 2 and back to 1 within the threshold close nothing.
+        assert!(apply(&mut s, Event::FocusChanged { window: window("1", "ff", "A") }, 1000).is_none());
+        assert!(apply(&mut s, Event::FocusChanged { window: window("2", "ed", "B") }, 1300).is_none());
+        assert!(apply(&mut s, Event::FocusChanged { window: window("1", "ff", "A") }, 1600).is_none());
+
+        // The next event AFTER the threshold closes ONE segment spanning
+        // the whole storm, attributed to the last settled window.
+        let closed = apply(&mut s, Event::FocusChanged { window: window("3", "cc", "C") }, 2600)
+            .expect("storm collapses into one interval");
+        assert_eq!((closed.start_ms, closed.end_ms), (1000, 2600));
+        assert_eq!(closed.app_id.as_deref(), Some("ff"));
+    }
+
+    #[test]
+    fn a_settled_switch_still_records_normally() {
+        let mut s = tracking();
+        assert!(apply(&mut s, Event::FocusChanged { window: window("1", "ff", "A") }, 1000).is_none());
+        // 2s after the segment opened: a real switch, not flicker.
+        let closed = apply(&mut s, Event::FocusChanged { window: window("2", "ed", "B") }, 3100)
+            .expect("settled switch closes");
+        assert_eq!((closed.start_ms, closed.end_ms), (1000, 3100));
+        assert_eq!(closed.app_id.as_deref(), Some("ff"));
+        assert!(
+            matches!(&s.phase, Phase::Active(a) if a.app_id == "ed"),
+            "new segment opens"
+        );
     }
 
     #[test]
