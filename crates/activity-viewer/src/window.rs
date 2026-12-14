@@ -111,6 +111,11 @@ fn fmt_short(day: NaiveDate) -> String {
 /// Timeline rows rendered per rebuild; totals stay complete.
 const TIMELINE_CAP: usize = 400;
 
+/// Quiet window for live refreshes: at most one reload per window, and
+/// the last change lands ~one window after it settles (throttle with a
+/// trailing edge). One deadline per burst, no polling.
+const LIVE_QUIET: std::time::Duration = std::time::Duration::from_millis(2000);
+
 /// Shared redraw handle of the custom range calendar.
 type RedrawHandle = std::rc::Rc<std::cell::RefCell<Option<Box<dyn Fn()>>>>;
 
@@ -451,9 +456,12 @@ struct ViewState {
     live_paused: Cell<bool>,
     /// Daemon reachability (header button sensitivity + tooltip).
     daemon_up: Cell<bool>,
-    /// Debounce flag: one scheduled refresh per main-loop iteration no
-    /// matter how bursty the notifications are.
+    /// Throttle guard: a quiet-window deadline is already scheduled; new
+    /// notifications only set `live_dirty` instead of stacking timers.
     live_scheduled: Cell<bool>,
+    /// A live notification arrived since the last refresh (also set while
+    /// paused, so unpausing knows there is something to catch up on).
+    live_dirty: Cell<bool>,
     /// Header toggle switching live updates.
     live_button: gtk::ToggleButton,
 }
@@ -627,22 +635,38 @@ impl ViewState {
         }
     }
 
-    /// One live-update tick: schedule a single debounced reload of the
-    /// shown range, gated on pause and on the range covering today.
+    /// One live-update tick: mark the range dirty and, unless paused and
+    /// unless a quiet-window deadline is already running, schedule one
+    /// debounced reload. Churn bursts collapse into a single refresh.
     fn live_tick(self: &Rc<Self>) {
-        if self.live_paused.get() {
-            return;
-        }
         if !range_includes_today(self.from.get(), self.to.get(), self.today) {
             return;
         }
-        if self.live_scheduled.replace(true) {
+        self.live_dirty.set(true);
+        if self.live_paused.get() || self.live_scheduled.get() {
             return;
         }
+        self.schedule_live_timer();
+    }
+
+    /// Run the refresh after one quiet window; keep throttling while new
+    /// notifications keep arriving.
+    fn schedule_live_timer(self: &Rc<Self>) {
+        self.live_scheduled.set(true);
         let state = self.clone();
-        glib::idle_add_local_once(move || {
+        glib::timeout_add_local_once(LIVE_QUIET, move || {
             state.live_scheduled.set(false);
+            if state.live_paused.get() || !state.live_dirty.replace(false) {
+                return;
+            }
+            log::debug!("[activity-viewer] live refresh (throttled)");
             state.refresh();
+            if state.live_dirty.get()
+                && !state.live_paused.get()
+                && range_includes_today(state.from.get(), state.to.get(), state.today)
+            {
+                state.schedule_live_timer();
+            }
         });
     }
 
@@ -2927,6 +2951,7 @@ impl ActivityViewerWindow {
             live_paused: Cell::new(false),
             daemon_up: Cell::new(false),
             live_scheduled: Cell::new(false),
+            live_dirty: Cell::new(false),
             live_button: live_button.clone(),
         });
 
@@ -3491,9 +3516,11 @@ impl ActivityViewerWindow {
                 move |_| {
                     s.live_paused.set(!button.is_active());
                     s.update_live_button();
-                    if !s.live_paused.get() {
-                        // Catch up with whatever happened while paused.
-                        s.live_tick();
+                    if !s.live_paused.get() && s.live_dirty.replace(false) {
+                        // Catch up immediately with whatever happened
+                        // while paused; the throttle resumes from here.
+                        log::debug!("[activity-viewer] live refresh (unpause catch-up)");
+                        s.refresh();
                     }
                 }
             });
