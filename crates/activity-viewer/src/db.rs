@@ -612,6 +612,162 @@ pub fn set_tags_many_at(
     Ok(updated)
 }
 
+/// Merge several intervals into one: the earliest-starting row survives
+/// and spans from the earliest start to the latest end (gaps in between
+/// are absorbed). All rows must share the same kind (merging an idle row
+/// into app sessions would destroy the app metadata of the rest). The
+/// survivor keeps its app/title/category/note; the union of all tags
+/// stays attached. Returns the survivor id.
+pub fn merge_intervals(ids: &[i64]) -> Result<i64, String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    merge_intervals_at(&path, ids)
+}
+
+/// [`merge_intervals`] on an explicit database path.
+pub fn merge_intervals_at(path: &std::path::Path, ids: &[i64]) -> Result<i64, String> {
+    if ids.len() < 2 {
+        return Err("merging needs at least two intervals".to_string());
+    }
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let _ = &mut placeholders;
+    let query = format!(
+        "SELECT id, kind, start_ms, end_ms FROM intervals WHERE id IN ({placeholders})"
+    );
+    let mut rows: Vec<(i64, String, i64, i64)> = tx
+        .prepare(&query)
+        .map_err(|e| e.to_string())?
+        .query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    if rows.len() != ids.len() {
+        return Err("some ids no longer exist".to_string());
+    }
+    let kind = rows[0].1.clone();
+    if rows.iter().any(|(_, k, _, _)| *k != kind) {
+        return Err("merging requires the same kind".to_string());
+    }
+    rows.sort_by_key(|(_, _, start, id)| (*start, *id));
+    let (survivor, _, min_start, _) = rows[0].clone();
+    let max_end = rows.iter().map(|(_, _, _, end)| *end).max().unwrap_or(0);
+
+    // Union of all tag links moves to the survivor.
+    let tag_query = format!(
+        "SELECT DISTINCT tag_id FROM interval_tags WHERE interval_id IN ({placeholders})"
+    );
+    let tag_ids: Vec<i64> = tx
+        .prepare(&tag_query)
+        .map_err(|e| e.to_string())?
+        .query_map(rusqlite::params_from_iter(ids.iter()), |row| row.get(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE intervals SET start_ms = ?2, end_ms = ?3 WHERE id = ?1",
+        rusqlite::params![survivor, min_start, max_end],
+    )
+    .map_err(|e| e.to_string())?;
+    {
+        let mut link = tx
+            .prepare("INSERT OR IGNORE INTO interval_tags (interval_id, tag_id) VALUES (?1, ?2)")
+            .map_err(|e| e.to_string())?;
+        for tag_id in &tag_ids {
+            link.execute(rusqlite::params![survivor, tag_id])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    for (id, _, _, _) in &rows {
+        if *id != survivor {
+            tx.execute("DELETE FROM intervals WHERE id = ?1", [id])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM interval_tags WHERE interval_id = ?1", [id])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(survivor)
+}
+
+/// Split one interval at `at_ms` into two: the row keeps `[start, at)`
+/// and a new row carries `[at, end)` with the same kind, app, title,
+/// window, workspace and category (the note stays on the first half).
+/// Both halves share the tag set. Returns the new row id.
+pub fn split_interval(id: i64, at_ms: i64) -> Result<i64, String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    split_interval_at(&path, id, at_ms)
+}
+
+/// [`split_interval`] on an explicit database path.
+pub fn split_interval_at(
+    path: &std::path::Path,
+    id: i64,
+    at_ms: i64,
+) -> Result<i64, String> {
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    type SplitRow = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        i64,
+        i64,
+    );
+    let row: SplitRow = tx
+        .query_row(
+            "SELECT kind, app_id, title, window_id, workspace_id, category, start_ms, end_ms \
+             FROM intervals WHERE id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    let (kind, app_id, title, window_id, workspace_id, category, start, end) = row;
+    if at_ms <= start || at_ms >= end {
+        return Err("split point must lie inside the interval".to_string());
+    }
+    tx.execute(
+        "UPDATE intervals SET end_ms = ?2 WHERE id = ?1",
+        rusqlite::params![id, at_ms],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute(
+        "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![kind, app_id, title, window_id, workspace_id, at_ms, end, category],
+    )
+    .map_err(|e| e.to_string())?;
+    let new_id = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT OR IGNORE INTO interval_tags (interval_id, tag_id) \
+         SELECT ?1, tag_id FROM interval_tags WHERE interval_id = ?2",
+        rusqlite::params![new_id, id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(new_id)
+}
+
 /// Localized weekday key suffix (`mon`..`sun`) for the date header.
 pub fn weekday_key_suffix(day: NaiveDate) -> &'static str {
     match day.weekday() {
@@ -732,6 +888,114 @@ mod tests {
         assert!(removed, "existing id is removed");
         let removed = super::delete_interval_at(&path, id).expect("delete again");
         assert!(!removed, "unknown id reports false");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn merge_and_split_intervals() {
+        let path = std::env::temp_dir().join(format!(
+            "activity-viewer-merge-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open test db");
+        conn.execute_batch(
+            "CREATE TABLE intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                app_id TEXT,
+                title TEXT,
+                window_id TEXT,
+                workspace_id TEXT,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL,
+                category TEXT NOT NULL DEFAULT 'other'
+            );
+            CREATE TABLE tags (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE
+            );
+            CREATE TABLE interval_tags (
+                interval_id INTEGER NOT NULL,
+                tag_id INTEGER NOT NULL,
+                PRIMARY KEY (interval_id, tag_id)
+            );
+            INSERT INTO intervals (kind, app_id, title, start_ms, end_ms, category)
+                VALUES ('active', 'app', 'first', 1000, 2000, 'work');
+            INSERT INTO intervals (kind, app_id, title, start_ms, end_ms, category)
+                VALUES ('active', 'app', 'second', 4000, 5000, 'other');
+            INSERT INTO intervals (kind, app_id, title, start_ms, end_ms, category)
+                VALUES ('active', 'app', 'third', 6000, 8000, 'other');
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('idle', 100, 200);
+            INSERT INTO tags (id, name) VALUES (1, 'audit'), (2, 'deep');
+            INSERT INTO interval_tags VALUES (1, 1), (2, 2), (3, 2);",
+        )
+        .expect("seed");
+
+        // Merge refuses mixed kinds.
+        assert!(super::merge_intervals_at(&path, &[1, 4]).is_err());
+
+        // Merge 1+2+3: earliest row survives spanning [1000, 8000],
+        // tags union {audit, deep}.
+        let survivor = super::merge_intervals_at(&path, &[3, 1, 2]).expect("merge");
+        assert_eq!(survivor, 1, "earliest start wins regardless of id order");
+        let (start, end, title, category): (i64, i64, String, String) = conn
+            .query_row(
+                "SELECT start_ms, end_ms, title, category FROM intervals WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("survivor row");
+        assert_eq!((start, end), (1000, 8000), "range spans all three");
+        assert_eq!((title.as_str(), category.as_str()), ("first", "work"));
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM intervals WHERE kind = 'active'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count");
+        assert_eq!(left, 1, "merged rows are gone");
+        let mut tags = super::tags_for_interval_at(&path, 1);
+        tags.sort();
+        assert_eq!(tags, vec!["audit", "deep"], "tag union moves to survivor");
+        let orphans: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM interval_tags WHERE interval_id IN (2, 3)",
+                [],
+                |row| row.get(0),
+            )
+            .expect("orphans");
+        assert_eq!(orphans, 0, "links of merged rows are dropped");
+
+        // Split at a wall-clock ms inside the interval: first half keeps
+        // note-like columns, the new row copies kind/app/category/tags.
+        let new_id = super::split_interval_at(&path, 1, 5000).expect("split");
+        let (a_start, a_end): (i64, i64) = conn
+            .query_row(
+                "SELECT start_ms, end_ms FROM intervals WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("first half");
+        assert_eq!((a_start, a_end), (1000, 5000));
+        let (b_start, b_end, b_title, b_kind): (i64, i64, String, String) = conn
+            .query_row(
+                "SELECT start_ms, end_ms, title, kind FROM intervals WHERE id = ?1",
+                [new_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .expect("second half");
+        assert_eq!((b_start, b_end), (5000, 8000));
+        assert_eq!((b_title.as_str(), b_kind.as_str()), ("first", "active"));
+        let mut tags_b = super::tags_for_interval_at(&path, new_id);
+        tags_b.sort();
+        assert_eq!(tags_b, vec!["audit", "deep"], "both halves share tags");
+
+        // Bounds are enforced.
+        assert!(super::split_interval_at(&path, 1, 1000).is_err());
+        assert!(super::split_interval_at(&path, 1, 5000).is_err());
+        assert!(super::split_interval_at(&path, 1, 400).is_err());
         let _ = std::fs::remove_file(&path);
     }
 

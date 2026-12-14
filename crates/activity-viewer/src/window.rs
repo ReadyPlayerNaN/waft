@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use chrono::{Datelike, NaiveDate, TimeZone, Utc};
+use chrono::{Datelike, NaiveDate, TimeZone, Timelike, Utc};
 use gtk::glib;
 use gtk::gdk;
 
@@ -350,6 +350,8 @@ struct ViewState {
     batch_other_item: gtk::Button,
     batch_note_item: gtk::Button,
     batch_tag_item: gtk::Button,
+    batch_merge_item: gtk::Button,
+    batch_split_item: gtk::Button,
     batch_delete_button: gtk::Button,
     scrolled: gtk::ScrolledWindow,
     today: NaiveDate,
@@ -368,6 +370,11 @@ struct ViewState {
     notes: RefCell<std::collections::HashMap<i64, Option<String>>>,
     /// Categories of the current records page (batch menu no-op hiding).
     categories: RefCell<std::collections::HashMap<i64, String>>,
+    /// Kinds of the current records page (merge requires equal kinds).
+    kinds: RefCell<std::collections::HashMap<i64, String>>,
+    /// (start_ms, end_ms) of the current page (split dialog prefill
+    /// and bounds validation).
+    times: RefCell<std::collections::HashMap<i64, (i64, i64)>>,
 }
 
 impl ViewState {
@@ -396,6 +403,32 @@ impl ViewState {
         self.batch_menu_button.set_sensitive(has_rows);
         self.batch_note_item.set_sensitive(has_rows);
         self.batch_tag_item.set_sensitive(has_rows);
+        // Merge needs two or more rows of one kind; split applies to a
+        // single picked row.
+        let merge_ready = if count >= 2 {
+            let kinds = self.kinds.borrow();
+            let mut all_same = true;
+            let mut first: Option<&String> = None;
+            for id in self.selected.borrow().iter() {
+                let Some(kind) = kinds.get(id) else {
+                    all_same = false;
+                    break;
+                };
+                match first {
+                    None => first = Some(kind),
+                    Some(want) if want != kind => {
+                        all_same = false;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            all_same
+        } else {
+            false
+        };
+        self.batch_merge_item.set_sensitive(merge_ready);
+        self.batch_split_item.set_sensitive(count == 1);
         // A category action that would change nothing on every picked row
         // is hidden instead of being a no-op.
         let selected = self.selected.borrow();
@@ -543,6 +576,8 @@ impl ViewState {
         self.slots.borrow_mut().clear();
         self.notes.borrow_mut().clear();
         self.categories.borrow_mut().clear();
+        self.kinds.borrow_mut().clear();
+        self.times.borrow_mut().clear();
         while let Some(child) = self.records_box.first_child() {
             self.records_box.remove(&child);
         }
@@ -660,6 +695,10 @@ impl ViewState {
         self.categories
             .borrow_mut()
             .insert(id, interval.category.clone());
+        self.kinds.borrow_mut().insert(id, interval.kind.clone());
+        self.times
+            .borrow_mut()
+            .insert(id, (interval.start_ms, interval.end_ms));
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -1054,6 +1093,33 @@ impl ViewState {
             }
             container.append(&tags);
 
+            // Merge only appears when every picked row shares one kind:
+            // the earliest row survives, so a mixed selection would
+            // silently destroy app metadata of the others.
+            let kinds = self.kinds.borrow();
+            let same_kind = ids.iter().all(|id| {
+                kinds.get(id).map(String::as_str) == kinds.get(&ids[0]).map(String::as_str)
+            });
+            drop(kinds);
+            if same_kind {
+                let merge = gtk::Button::builder()
+                    .label(t("viewer-merge"))
+                    .css_classes(["flat"])
+                    .build();
+                {
+                    let state = self.clone();
+                    let popover = popover.clone();
+                    let ids = ids.clone();
+                    merge.connect_clicked(move |_| {
+                        popover.popdown();
+                        if db::merge_intervals(&ids).is_ok() {
+                            state.mutate_finished();
+                        }
+                    });
+                }
+                container.append(&merge);
+            }
+
             let delete = gtk::Button::builder()
                 .label(t("viewer-row-delete-many"))
                 .css_classes(["flat", "destructive-action"])
@@ -1139,6 +1205,20 @@ impl ViewState {
             });
         }
         container.append(&tags);
+
+        let split = gtk::Button::builder()
+            .label(t("viewer-split"))
+            .css_classes(["flat"])
+            .build();
+        {
+            let state = self.clone();
+            let popover = popover.clone();
+            split.connect_clicked(move |_| {
+                popover.popdown();
+                state.open_split_dialog(id);
+            });
+        }
+        container.append(&split);
 
         let delete = gtk::Button::builder()
             .label(t("viewer-row-delete"))
@@ -1388,6 +1468,103 @@ impl ViewState {
         editor.set_content(Some(&editor_toolbar));
         editor.present();
     }
+
+    /// Open the split dialog for one interval: a time entry prefilled
+    /// with the midpoint; confirming cuts the entry at that wall-clock
+    /// time into two rows.
+    fn open_split_dialog(self: &Rc<Self>, id: i64) {
+        let Some((start_ms, end_ms)) = self.times.borrow().get(&id).copied() else {
+            return;
+        };
+        let editor = adw::Window::builder()
+            .title(t("viewer-split-title"))
+            .modal(true)
+            .transient_for(&self.window)
+            .default_width(380)
+            .default_height(160)
+            .build();
+
+        // Midpoint prefill; the entry accepts HH:MM and HH:MM:SS.
+        let mid = (start_ms + end_ms) / 2;
+        let secs = (mid / 1000).rem_euclid(86_400);
+        let prefill = format!(
+            "{:02}:{:02}",
+            secs / 3600,
+            (secs % 3600) / 60
+        );
+        let entry = adw::EntryRow::builder()
+            .title(t("viewer-split-at"))
+            .text(&prefill)
+            .show_apply_button(true)
+            .build();
+
+        let apply = gtk::Button::builder().label(t("viewer-split-apply")).build();
+        let header = gtk::HeaderBar::new();
+        header.set_title_widget(Some(&gtk::Label::new(Some(&t("viewer-split-title")))));
+        header.pack_start(&apply);
+
+        let do_split: std::rc::Rc<dyn Fn()> = {
+            let state = self.clone();
+            let entry = entry.clone();
+            let editor2 = editor.clone();
+            std::rc::Rc::new(move || {
+                let text = entry.text().trim().to_string();
+                entry.remove_css_class("error");
+                let parsed = (|| -> Option<i64> {
+                    for format in ["%H:%M:%S", "%H:%M"] {
+                        if let Ok(t) = chrono::NaiveTime::parse_from_str(&text, format) {
+                            // The cut keeps the interval's start day; the
+                            // entry itself already validates the bounds.
+                            let secs = t.num_seconds_from_midnight() as i64;
+                            let day_start = start_ms - (start_ms.rem_euclid(86_400_000));
+                            return Some(day_start + secs * 1000);
+                        }
+                    }
+                    None
+                })();
+                let Some(at_ms) = parsed else {
+                    entry.add_css_class("error");
+                    return;
+                };
+                if at_ms <= start_ms || at_ms >= end_ms {
+                    entry.add_css_class("error");
+                    return;
+                }
+                if db::split_interval(id, at_ms).is_ok() {
+                    editor2.close();
+                    state.refresh();
+                }
+            })
+        };
+        {
+            let do_split = do_split.clone();
+            entry.connect_apply(move |_| do_split());
+        }
+        {
+            let do_split = do_split.clone();
+            entry.connect_activate(move |_| do_split());
+        }
+        {
+            let do_split = do_split.clone();
+            apply.connect_clicked(move |_| do_split());
+        }
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        content.append(&entry);
+
+        let editor_toolbar = adw::ToolbarView::new();
+        editor_toolbar.add_top_bar(&header);
+        editor_toolbar.set_content(Some(&content));
+        editor.set_content(Some(&editor_toolbar));
+        editor.present();
+    }
 }
 
 pub struct ActivityViewerWindow {
@@ -1589,6 +1766,12 @@ impl ActivityViewerWindow {
         let batch_tag_item = gtk::Button::builder()
             .label(t("viewer-tags-edit"))
             .build();
+        let batch_merge_item = gtk::Button::builder()
+            .label(t("viewer-merge"))
+            .build();
+        let batch_split_item = gtk::Button::builder()
+            .label(t("viewer-split"))
+            .build();
         let batch_menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .build();
@@ -1609,6 +1792,8 @@ impl ActivityViewerWindow {
             container.append(&batch_other_item);
             container.append(&batch_note_item);
             container.append(&batch_tag_item);
+            container.append(&batch_merge_item);
+            container.append(&batch_split_item);
             batch_menu_popover.set_child(Some(&container));
         }
         batch_menu_button.set_popover(Some(&batch_menu_popover));
@@ -1673,6 +1858,8 @@ impl ActivityViewerWindow {
             batch_other_item,
             batch_note_item,
             batch_tag_item: batch_tag_item.clone(),
+            batch_merge_item: batch_merge_item.clone(),
+            batch_split_item: batch_split_item.clone(),
             batch_delete_button,
             scrolled,
             today,
@@ -1684,6 +1871,8 @@ impl ActivityViewerWindow {
             slots: RefCell::new(std::collections::HashMap::new()),
             notes: RefCell::new(std::collections::HashMap::new()),
             categories: RefCell::new(std::collections::HashMap::new()),
+            kinds: RefCell::new(std::collections::HashMap::new()),
+            times: RefCell::new(std::collections::HashMap::new()),
         });
 
         // View dropdown: records or applications; both pages stay alive.
@@ -2089,6 +2278,26 @@ impl ActivityViewerWindow {
                     return;
                 }
                 s.open_tag_editor(ids);
+            });
+            let s = state.clone();
+            let merge = s.batch_merge_item.clone();
+            merge.connect_clicked(move |_| {
+                let ids = s.selected_ids();
+                if ids.len() < 2 {
+                    return;
+                }
+                if db::merge_intervals(&ids).is_ok() {
+                    s.mutate_finished();
+                }
+            });
+            let s = state.clone();
+            let split = s.batch_split_item.clone();
+            split.connect_clicked(move |_| {
+                let ids = s.selected_ids();
+                if ids.len() != 1 {
+                    return;
+                }
+                s.open_split_dialog(ids[0]);
             });
         }
 
