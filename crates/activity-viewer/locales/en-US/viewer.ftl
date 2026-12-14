@@ -86,3 +86,6 @@ viewer-tag-name = Name
 viewer-tag-delete = Delete tag
 viewer-tag-delete-title = Delete tag?
 viewer-tag-delete-body = The tag "{ $name }" disappears from all entries.
+viewer-filter = Filter by tag
+viewer-filter-all = All
+viewer-filter-empty = No tags

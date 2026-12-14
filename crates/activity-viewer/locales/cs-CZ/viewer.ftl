@@ -86,3 +86,6 @@ viewer-tag-name = Název
 viewer-tag-delete = Smazat štítek
 viewer-tag-delete-title = Smazat štítek?
 viewer-tag-delete-body = Štítek „{ $name }" zmizí ze všech záznamů.
+viewer-filter = Filtrovat podle štítku
+viewer-filter-all = Vše
+viewer-filter-empty = Žádné štítky

@@ -382,6 +382,12 @@ struct ViewState {
     /// (start_ms, end_ms) of the current page (split dialog prefill
     /// and bounds validation).
     times: RefCell<std::collections::HashMap<i64, (i64, i64)>>,
+    /// Active tag filter (ANY-of semantics); empty = unfiltered.
+    tag_filter: RefCell<Vec<String>>,
+    /// Filter popover button (relabelled/suggested while filtering).
+    filter_button: gtk::MenuButton,
+    /// Filter popover content; rebuilt every open (tags change over time).
+    filter_box: gtk::Box,
 }
 
 impl ViewState {
@@ -518,7 +524,8 @@ impl ViewState {
         // Keep the reading position across the rebuild.
         let scroll_pos = self.scrolled.vadjustment().value();
 
-        let data = db::load_range(self.from.get(), self.to.get());
+        let tags = self.tag_filter.borrow().clone();
+        let data = db::load_range_filtered(self.from.get(), self.to.get(), &tags);
         self.date_label
             .set_text(&range_label(self.from.get(), self.to.get()));
 
@@ -2247,12 +2254,33 @@ impl ActivityViewerWindow {
             .label(t("viewer-tab-records"))
             .css_classes(["flat"])
             .build();
+        // Tag filter: a popover of check buttons, one per known tag;
+        // checking any narrows the view to rows carrying that tag.
+        let filter_button = gtk::MenuButton::builder()
+            .icon_name("funnel-symbolic")
+            .tooltip_text(t("viewer-filter").as_str())
+            .css_classes(["flat"])
+            .build();
+        let filter_box = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(4)
+            .margin_top(8)
+            .margin_bottom(8)
+            .margin_start(8)
+            .margin_end(8)
+            .build();
+        filter_button.set_popover(Some(&{
+            let popover = gtk::Popover::new();
+            popover.set_child(Some(&filter_box));
+            popover
+        }));
 
         let header = gtk::HeaderBar::new();
         // View switch sits at the absolute left, menu at the absolute
         // right; the range selection group is the header's centered
         // title widget.
         header.pack_start(&view_button);
+        header.pack_start(&filter_button);
         header.pack_end(&menu_button);
         let period_group = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -2476,7 +2504,83 @@ impl ActivityViewerWindow {
             kinds: RefCell::new(std::collections::HashMap::new()),
             groups: RefCell::new(std::collections::HashMap::new()),
             times: RefCell::new(std::collections::HashMap::new()),
+            tag_filter: RefCell::new(Vec::new()),
+            filter_button: filter_button.clone(),
+            filter_box: filter_box.clone(),
         });
+
+        // Filter popover: rebuilt on every open so newly created tags
+        // appear without a restart. Toggling applies immediately.
+        {
+            let state = state.clone();
+            let filter_box = filter_box.clone();
+            let filter_button2 = filter_button.clone();
+            let rebuild = move |filter_box: &gtk::Box, state: &Rc<ViewState>| {
+                while let Some(child) = filter_box.first_child() {
+                    filter_box.remove(&child);
+                }
+                let names = db::list_tags();
+                if names.is_empty() {
+                    filter_box.append(
+                        &gtk::Label::builder()
+                            .label(t("viewer-filter-empty"))
+                            .css_classes(["dim-label"])
+                            .build(),
+                    );
+                    return;
+                }
+                for name in names {
+                    let check = gtk::CheckButton::builder()
+                        .label(&name)
+                        .active(state.tag_filter.borrow().contains(&name))
+                        .build();
+                    {
+                        let state = state.clone();
+                        let name = name.clone();
+                        let filter_button = filter_button2.clone();
+                        check.connect_toggled(move |btn| {
+                            let mut filter = state.tag_filter.borrow_mut();
+                            if btn.is_active() {
+                                if !filter.contains(&name) {
+                                    filter.push(name.clone());
+                                }
+                            } else {
+                                filter.retain(|tag| tag != &name);
+                            }
+                            filter_button.set_css_classes(if filter.is_empty() {
+                                &["flat"]
+                            } else {
+                                &["flat", "suggested-action"]
+                            });
+                            drop(filter);
+                            state.refresh();
+                        });
+                    }
+                    filter_box.append(&check);
+                }
+                // Reset item at the end: clears the filter in one click.
+                let all = gtk::Button::builder()
+                    .label(t("viewer-filter-all"))
+                    .css_classes(["flat"])
+                    .build();
+                {
+                    let state = state.clone();
+                    let filter_button = filter_button2.clone();
+                    all.connect_clicked(move |_| {
+                        state.tag_filter.borrow_mut().clear();
+                        filter_button.set_css_classes(&["flat"]);
+                        state.refresh();
+                    });
+                }
+                filter_box.append(&all);
+            };
+            rebuild(&filter_box, &state);
+            {
+                let filter_box = filter_box.clone();
+                let state = state.clone();
+                filter_button.connect_map(move |_| rebuild(&filter_box, &state));
+            }
+        }
 
         // View dropdown: records or applications; both pages stay alive.
         {

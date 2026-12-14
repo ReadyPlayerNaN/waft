@@ -84,7 +84,21 @@ fn range_bounds_ms(from: Option<NaiveDate>, to: Option<NaiveDate>) -> (Option<i6
 pub fn load_range(from: Option<NaiveDate>, to: Option<NaiveDate>) -> RangeData {
     db_path()
         .filter(|path| path.exists())
-        .map(|path| load_range_at(&path, from, to))
+        .map(|path| load_range_at(&path, from, to, &[]))
+        .unwrap_or_default()
+}
+
+/// [`load_range`] restricted to intervals carrying ANY of `tags` (the
+/// viewer's tag filter). A database predating the tag tables ignores the
+/// filter.
+pub fn load_range_filtered(
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    tags: &[String],
+) -> RangeData {
+    db_path()
+        .filter(|path| path.exists())
+        .map(|path| load_range_at(&path, from, to, tags))
         .unwrap_or_default()
 }
 
@@ -93,6 +107,7 @@ pub fn load_range_at(
     path: &std::path::Path,
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
+    tags: &[String],
 ) -> RangeData {
     let conn = match rusqlite::Connection::open_with_flags(
         path,
@@ -128,6 +143,35 @@ pub fn load_range_at(
     let has_note = columns.iter().any(|name| name == "note");
     let has_group = columns.iter().any(|name| name == "group_id");
 
+    // Tag filter: intervals carrying ANY of the picked tags. Placeholders
+    // start at ?3 (?1/?2 are the range bounds).
+    let filter_sql = if tags.is_empty() {
+        String::new()
+    } else {
+        let has_tag_tables = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
+                 AND name IN ('tags', 'interval_tags')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            == 2;
+        if has_tag_tables {
+            let placeholders = (0..tags.len())
+                .map(|i| format!("?{}", i + 3))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                " AND intervals.id IN (SELECT it.interval_id FROM interval_tags it \
+                 JOIN tags t ON t.id = it.tag_id WHERE t.name IN ({placeholders}))"
+            )
+        } else {
+            log::warn!("[activity-viewer] tag filter ignored: no tag tables");
+            String::new()
+        }
+    };
+
     // Empty strings (a recording bug of old daemons) read as missing:
     // rows render and aggregate like NULL rows.
     let query = match (has_note, has_group) {
@@ -136,6 +180,7 @@ pub fn load_range_at(
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
+             {filter_sql} \
              ORDER BY start_ms"
         ),
         (true, false) => format!(
@@ -143,6 +188,7 @@ pub fn load_range_at(
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
+             {filter_sql} \
              ORDER BY start_ms"
         ),
         (false, true) => format!(
@@ -150,6 +196,7 @@ pub fn load_range_at(
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
+             {filter_sql} \
              ORDER BY start_ms"
         ),
         (false, false) => format!(
@@ -157,13 +204,18 @@ pub fn load_range_at(
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
+             {filter_sql} \
              ORDER BY start_ms"
         ),
     };
+    let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(lower), Box::new(upper)];
+    for tag in tags {
+        params.push(Box::new(tag.clone()));
+    }
     let result = conn
         .prepare(&query)
         .and_then(|mut stmt| {
-            stmt.query_map(rusqlite::params![lower, upper], |row| {
+            stmt.query_map(rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())), |row| {
                 Ok(IntervalRow {
                     id: row.get(0)?,
                     kind: row.get(1)?,
@@ -917,7 +969,7 @@ mod tests {
 
         // 1970-01-01 covers the first two rows only.
         let day = NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid date");
-        let data = super::load_range_at(&path, Some(day), Some(day));
+        let data = super::load_range_at(&path, Some(day), Some(day), &[]);
         assert!(data.db_available);
         assert_eq!(data.intervals.len(), 2, "bounds filter applies");
         for row in &data.intervals {
@@ -927,10 +979,27 @@ mod tests {
         assert_eq!(data.idle_ms, 1000, "totals stay per kind");
 
         // Unbounded range loads all rows; the real app id survives.
-        let all = super::load_range_at(&path, None, None);
+        let all = super::load_range_at(&path, None, None, &[]);
         assert_eq!(all.intervals.len(), 3);
         assert_eq!(all.intervals[2].app_id.as_deref(), Some("ff"));
         assert_eq!(all.active_other_ms, 1500, "both active rows are 'other'");
+
+        // Tag filter: only rows carrying ANY of the picked tags pass.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+             CREATE TABLE IF NOT EXISTS interval_tags (interval_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (interval_id, tag_id));
+             INSERT INTO tags (id, name) VALUES (1, 'audit');
+             INSERT INTO interval_tags (interval_id, tag_id) VALUES (3, 1);",
+        )
+        .expect("seed tags");
+        let tagged = super::load_range_at(&path, None, None, &["audit".into()]);
+        assert_eq!(tagged.intervals.len(), 1, "only the tagged row passes");
+        assert_eq!(tagged.intervals[0].id, 3);
+        assert_eq!(tagged.active_other_ms, 500, "totals respect the filter");
+
+        // An empty filter is the unfiltered range again.
+        let none = super::load_range_at(&path, None, None, &[]);
+        assert_eq!(none.intervals.len(), 3);
         let _ = std::fs::remove_file(&path);
     }
 
