@@ -22,6 +22,9 @@ use gtk::gdk;
 
 use crate::db::{self, RangeData};
 use crate::i18n::{t, t_args};
+use waft_client::ClientEvent;
+use waft_protocol::entity::activity::ACTIVITY_STATUS_ENTITY_TYPE;
+use waft_protocol::{AppNotification, Urn};
 
 /// `1 h 25 min` / `25 min` / `0 min` - shared formatting for all durations.
 pub fn fmt_duration(ms: i64) -> String {
@@ -60,6 +63,24 @@ fn local_day_ms(day: NaiveDate, time: chrono::NaiveTime) -> i64 {
         .single()
         .map(|dt| dt.timestamp_millis())
         .unwrap_or_else(|| dt.and_utc().timestamp_millis())
+}
+
+/// True when the shown range covers `today` (unbounded sides always do).
+/// Live daemon updates only affect the recorded data, so refreshing a
+/// purely historical range is pointless.
+fn range_includes_today(
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    today: NaiveDate,
+) -> bool {
+    from.is_none_or(|f| f <= today) && to.is_none_or(|t| t >= today)
+}
+
+/// True for daemon notifications that may change the recorded data
+/// (any `activity/*` entity update, removal or staleness marker).
+fn live_relevant(entity_type: Option<&String>, urn: &Urn) -> bool {
+    entity_type.is_some_and(|t| t == ACTIVITY_STATUS_ENTITY_TYPE)
+        || urn.as_str().starts_with("activity/")
 }
 
 fn fmt_date(day: NaiveDate) -> String {
@@ -425,6 +446,16 @@ struct ViewState {
     render_limit: Cell<usize>,
     /// Range of the last refresh (render_limit reset detection).
     last_range: Cell<(Option<NaiveDate>, Option<NaiveDate>)>,
+    /// Live updates toggle: paused ignores daemon notifications (the
+    /// subscription itself stays, tracking is not affected).
+    live_paused: Cell<bool>,
+    /// Daemon reachability (header button sensitivity + tooltip).
+    daemon_up: Cell<bool>,
+    /// Debounce flag: one scheduled refresh per main-loop iteration no
+    /// matter how bursty the notifications are.
+    live_scheduled: Cell<bool>,
+    /// Header toggle switching live updates.
+    live_button: gtk::ToggleButton,
 }
 
 impl ViewState {
@@ -564,6 +595,76 @@ impl ViewState {
         };
         if ok {
             self.mutate_finished();
+        }
+    }
+
+    /// Daemon event router: connection state drives the header toggle,
+    /// activity-entity notifications drive the debounced reload.
+    fn on_daemon_event(self: &Rc<Self>, event: ClientEvent) {
+        match event {
+            ClientEvent::Connected => {
+                log::info!("[activity-viewer] daemon connected — live updates on");
+                self.daemon_up.set(true);
+                self.update_live_button();
+            }
+            ClientEvent::Disconnected => {
+                log::warn!("[activity-viewer] daemon disconnected — live updates off");
+                self.daemon_up.set(false);
+                self.update_live_button();
+            }
+            ClientEvent::Notification(notification) => match notification {
+                AppNotification::EntityUpdated { urn, entity_type, .. }
+                | AppNotification::EntityRemoved { urn, entity_type, .. }
+                | AppNotification::EntityStale { urn, entity_type, .. }
+                | AppNotification::EntityOutdated { urn, entity_type, .. }
+                    if live_relevant(entity_type.as_ref(), &urn) =>
+                {
+                    log::info!("[activity-viewer] live tick from {urn}");
+                    self.live_tick();
+                }
+                _ => {}
+            },
+        }
+    }
+
+    /// One live-update tick: schedule a single debounced reload of the
+    /// shown range, gated on pause and on the range covering today.
+    fn live_tick(self: &Rc<Self>) {
+        if self.live_paused.get() {
+            return;
+        }
+        if !range_includes_today(self.from.get(), self.to.get(), self.today) {
+            return;
+        }
+        if self.live_scheduled.replace(true) {
+            return;
+        }
+        let state = self.clone();
+        glib::idle_add_local_once(move || {
+            state.live_scheduled.set(false);
+            state.refresh();
+        });
+    }
+
+    /// Reflect pause + daemon state in the header toggle.
+    fn update_live_button(&self) {
+        let button = &self.live_button;
+        if !self.daemon_up.get() {
+            button.set_sensitive(false);
+            button.remove_css_class("suggested-action");
+            button.set_icon_name("media-playback-start-symbolic");
+            button.set_tooltip_text(Some(&t("viewer-live-unavailable")));
+            return;
+        }
+        button.set_sensitive(true);
+        if self.live_paused.get() {
+            button.remove_css_class("suggested-action");
+            button.set_icon_name("media-playback-start-symbolic");
+            button.set_tooltip_text(Some(&t("viewer-live-off")));
+        } else {
+            button.add_css_class("suggested-action");
+            button.set_icon_name("media-playback-pause-symbolic");
+            button.set_tooltip_text(Some(&t("viewer-live-on")));
         }
     }
 
@@ -2434,7 +2535,10 @@ pub struct ActivityViewerWindow {
 }
 
 impl ActivityViewerWindow {
-    pub fn new(app: &adw::Application) -> Self {
+    pub fn new(
+        app: &adw::Application,
+        event_rx: flume::Receiver<ClientEvent>,
+    ) -> Self {
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title(t("viewer-title"))
@@ -2513,6 +2617,17 @@ impl ActivityViewerWindow {
             .label(t("viewer-tab-records"))
             .css_classes(["flat"])
             .build();
+        // Live updates: toggles reacting to daemon notifications. The
+        // icon shows what pressing does (pause while live, resume while
+        // paused); the subscription itself never stops, so pausing the
+        // VIEWER never pauses the daemon's recording.
+        let live_button = gtk::ToggleButton::builder()
+            .icon_name("media-playback-pause-symbolic")
+            .active(true)
+            .css_classes(["flat"])
+            .sensitive(false)
+            .tooltip_text(t("viewer-live-unavailable"))
+            .build();
         // Undo: reverses the last destructive edit (delete/split/time
         // edit) in memory; disabled until one happened.
         let undo_button = gtk::Button::from_icon_name("edit-undo-symbolic");
@@ -2544,6 +2659,7 @@ impl ActivityViewerWindow {
         header.pack_start(&view_button);
         header.pack_start(&filter_button);
         header.pack_start(&undo_button);
+        header.pack_start(&live_button);
         header.pack_end(&menu_button);
         let period_group = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -2785,6 +2901,10 @@ impl ActivityViewerWindow {
             undo_button: undo_button.clone(),
             render_limit: Cell::new(TIMELINE_CAP),
             last_range: Cell::new((None, None)),
+            live_paused: Cell::new(false),
+            daemon_up: Cell::new(false),
+            live_scheduled: Cell::new(false),
+            live_button: live_button.clone(),
         });
 
         // Filter popover: rebuilt on every open so newly created tags
@@ -3340,7 +3460,93 @@ impl ActivityViewerWindow {
             });
         }
 
+        // Pause/resume the live updates (subscription keeps running).
+        {
+            let s = state.clone();
+            state.live_button.connect_toggled({
+                let button = state.live_button.clone();
+                move |_| {
+                    s.live_paused.set(!button.is_active());
+                    s.update_live_button();
+                    if !s.live_paused.get() {
+                        // Catch up with whatever happened while paused.
+                        s.live_tick();
+                    }
+                }
+            });
+        }
+
+        // Daemon notifications -> debounced reload (read path: tokio task
+        // -> flume -> glib future; flume is executor-agnostic).
+        {
+            let s = state.clone();
+            glib::spawn_future_local(async move {
+                while let Ok(event) = event_rx.recv_async().await {
+                    s.on_daemon_event(event);
+                }
+                log::warn!("[activity-viewer] daemon event loop exited");
+            });
+        }
+
         state.refresh();
         Self { window }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_range_gate() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 14).expect("valid date");
+        // Unbounded sides always include today.
+        assert!(range_includes_today(None, None, today));
+        assert!(range_includes_today(None, Some(today), today));
+        assert!(range_includes_today(Some(today), None, today));
+        // A range covering today, including single-day and touching edges.
+        assert!(range_includes_today(Some(today), Some(today), today));
+        assert!(range_includes_today(
+            Some(NaiveDate::from_ymd_opt(2026, 12, 13).expect("valid date")),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 20).expect("valid date")),
+            today
+        ));
+        // Historical or future-only ranges never refresh live.
+        assert!(!range_includes_today(
+            Some(NaiveDate::from_ymd_opt(2026, 12, 1).expect("valid date")),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 13).expect("valid date")),
+            today
+        ));
+        assert!(!range_includes_today(
+            Some(NaiveDate::from_ymd_opt(2026, 12, 15).expect("valid date")),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 20).expect("valid date")),
+            today
+        ));
+    }
+
+    #[test]
+    fn live_relevance_matches_activity_entities() {
+        let status = Urn::parse("activity/activity-status/main").expect("urn");
+        assert!(live_relevant(
+            Some(&ACTIVITY_STATUS_ENTITY_TYPE.to_string()),
+            &status
+        ));
+        assert!(live_relevant(None, &status), "urn prefix alone suffices");
+        assert!(
+            live_relevant(Some(&"battery".to_string()), &status),
+            "the plugin prefix of the urn decides (same plugin only sends activity entities)"
+        );
+        // Either signal alone marks the tick relevant (the daemon sends
+        // both consistently; OR only admits harmless extra refreshes).
+        let clock = Urn::parse("clock/clock/main").expect("urn");
+        assert!(live_relevant(
+            Some(&ACTIVITY_STATUS_ENTITY_TYPE.to_string()),
+            &clock
+        ));
+        let battery = Urn::parse("power/battery/BAT0").expect("urn");
+        assert!(!live_relevant(
+            Some(&"battery".to_string()),
+            &battery
+        ), "foreign plugin entities never tick");
     }
 }

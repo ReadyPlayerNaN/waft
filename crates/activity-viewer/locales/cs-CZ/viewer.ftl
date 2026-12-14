@@ -103,3 +103,6 @@ viewer-group-days = { $count ->
     [few] { $count } dny
    *[other] { $count } dní
 }
+viewer-live-on = Živé aktualizace běží — klikni pro pozastavení
+viewer-live-off = Živé aktualizace pozastaveny — klikni pro obnovení
+viewer-live-unavailable = Daemon nedostupný — živé aktualizace vypnuté

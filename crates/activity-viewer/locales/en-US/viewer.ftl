@@ -102,3 +102,6 @@ viewer-group-days = { $count ->
     [one] { $count } day
    *[other] { $count } days
 }
+viewer-live-on = Live updates running — click to pause
+viewer-live-off = Live updates paused — click to resume
+viewer-live-unavailable = Daemon unavailable — live updates off
