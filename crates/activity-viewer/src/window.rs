@@ -355,6 +355,8 @@ enum UndoAction {
     },
     /// Manual time edit: the span before it was moved.
     EditTimes { id: i64, start: i64, end: i64 },
+    /// Project batch assignment: per-row previous values.
+    Project(Vec<(i64, Option<String>)>),
 }
 
 struct RowMenuInfo {
@@ -438,6 +440,9 @@ struct ViewState {
     times: RefCell<std::collections::HashMap<i64, (i64, i64)>>,
     /// Active tag filter (ANY-of semantics); empty = unfiltered.
     tag_filter: RefCell<Vec<String>>,
+    /// Project container restriction (F3 agenda); opt-in display — the
+    /// whole section stays invisible until project data exists.
+    project_filter: RefCell<db::ProjectFilter>,
     /// The rows currently shown (export source; respects the tag filter).
     last_intervals: RefCell<Vec<db::IntervalRow>>,
     /// Export items in the hamburger menu.
@@ -600,6 +605,24 @@ impl ViewState {
             UndoAction::EditTimes { id, start, end } => {
                 db::set_interval_times(id, start, end).is_ok()
             }
+            UndoAction::Project(previous) => {
+                // Restore each row's old value, grouped by project name
+                // so one statement per distinct value suffices.
+                let mut unnamed: Vec<i64> = Vec::new();
+                let mut by_name: std::collections::BTreeMap<String, Vec<i64>> =
+                    std::collections::BTreeMap::new();
+                for (id, project) in &previous {
+                    match project {
+                        Some(name) => by_name.entry(name.clone()).or_default().push(*id),
+                        None => unnamed.push(*id),
+                    }
+                }
+                let mut ok = db::set_project_many(&unnamed, None).is_ok();
+                for (name, ids) in &by_name {
+                    ok = db::set_project_many(ids, Some(name)).is_ok() && ok;
+                }
+                ok
+            }
         };
         if ok {
             self.mutate_finished();
@@ -727,7 +750,8 @@ impl ViewState {
         }
         self.last_range.set(range);
         let tags = self.tag_filter.borrow().clone();
-        let data = db::load_range_filtered(self.from.get(), self.to.get(), &tags);
+        let project = self.project_filter.borrow().clone();
+        let data = db::load_range_filtered(self.from.get(), self.to.get(), &tags, &project);
         *self.last_intervals.borrow_mut() = data.intervals.clone();
         self.date_label
             .set_text(&range_label(self.from.get(), self.to.get()));
@@ -795,6 +819,44 @@ impl ViewState {
                     .build(),
             );
             self.stats_box.append(&column);
+        }
+        // Project totals (active time per container) only appear when
+        // the log carries project data; otherwise the strip stays empty
+        // (the whole project agenda is opt-in).
+        let mut totals: std::collections::BTreeMap<Option<String>, i64> =
+            std::collections::BTreeMap::new();
+        for row in &data.intervals {
+            if row.kind == "active" {
+                *totals.entry(row.project.clone()).or_insert(0) +=
+                    row.end_ms - row.start_ms;
+            }
+        }
+        if totals.keys().any(std::option::Option::is_some) {
+            let strip = gtk::Box::builder()
+                .orientation(gtk::Orientation::Horizontal)
+                .spacing(4)
+                .valign(gtk::Align::Center)
+                .halign(gtk::Align::Center)
+                .margin_start(12)
+                .build();
+            for (project, ms) in &totals {
+                let label = match project {
+                    Some(name) => format!("{name} {}", fmt_duration(*ms)),
+                    None => format!(
+                        "{} {}",
+                        t("viewer-project-unassigned"),
+                        fmt_duration(*ms)
+                    ),
+                };
+                strip.append(
+                    &gtk::Label::builder()
+                        .label(label)
+                        .valign(gtk::Align::Center)
+                        .css_classes(["tag-chip"])
+                        .build(),
+                );
+            }
+            self.stats_box.append(&strip);
         }
     }
 
@@ -1122,6 +1184,16 @@ impl ViewState {
                     .build(),
             );
         }
+        if let Some(project) = &interval.project {
+            desc_line.append(
+                &gtk::Label::builder()
+                    .label(project)
+                    .tooltip_text(t("viewer-project-chip-tip"))
+                    .valign(gtk::Align::Center)
+                    .css_classes(["tag-chip", "bold"])
+                    .build(),
+            );
+        }
         if let Some(note) = &interval.note {
             desc_line.append(
                 &gtk::Label::builder()
@@ -1134,7 +1206,10 @@ impl ViewState {
                     .build(),
             );
         }
-        if !interval.tags.is_empty() || interval.note.is_some() {
+        if !interval.tags.is_empty()
+            || interval.note.is_some()
+            || interval.project.is_some()
+        {
             grid.attach(&desc_line, 1, 1, 1, 1);
         }
 
@@ -1433,6 +1508,16 @@ impl ViewState {
                     .build(),
             );
         }
+        if let Some(project) = &primary.project {
+            desc_line.append(
+                &gtk::Label::builder()
+                    .label(project)
+                    .tooltip_text(t("viewer-project-chip-tip"))
+                    .valign(gtk::Align::Center)
+                    .css_classes(["tag-chip", "bold"])
+                    .build(),
+            );
+        }
         if let Some(note) = &primary.note {
             desc_line.append(
                 &gtk::Label::builder()
@@ -1678,6 +1763,20 @@ impl ViewState {
                     state.open_note_editor(ids.clone());
                 });
             }
+            let project = gtk::Button::builder()
+                .label(t("viewer-batch-project"))
+                .css_classes(["flat"])
+                .build();
+            {
+                let state = self.clone();
+                let popover = popover.clone();
+                let ids = ids.clone();
+                project.connect_clicked(move |_| {
+                    popover.popdown();
+                    state.open_project_editor(ids.clone());
+                });
+            }
+            container.append(&project);
             container.append(&note);
 
             let tags = gtk::Button::builder()
@@ -1905,6 +2004,121 @@ impl ViewState {
 
     /// Open the note editor for the given intervals. The text is applied
     /// to every id (batch note editing); an empty text clears the notes.
+    /// Batch project assignment (F3): pick a project container or
+    /// clear the assignment. Undo restores the previous values.
+    fn open_project_editor(self: &Rc<Self>, ids: Vec<i64>) {
+        if ids.is_empty() {
+            return;
+        }
+        let projects = db::distinct_projects();
+        // Current common value (prefill): only when ALL rows agree.
+        let current = {
+            let rows = self.last_intervals.borrow();
+            let values: Vec<Option<&String>> = ids
+                .iter()
+                .map(|id| {
+                    rows.iter()
+                        .find(|r| &r.id == id)
+                        .and_then(|r| r.project.as_ref())
+                })
+                .collect();
+            if !values.is_empty() && values.iter().all(|p| *p == values[0]) {
+                values[0].cloned()
+            } else {
+                None
+            }
+        };
+
+        let editor = adw::Window::builder()
+            .title(t("viewer-project-editor-title"))
+            .modal(true)
+            .transient_for(&self.window)
+            .default_width(420)
+            .default_height(320)
+            .build();
+
+        let list = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(6)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+
+        // Radio group: No project | existing projects; a typed name wins.
+        let group = gtk::CheckButton::with_label(&t("viewer-project-clear"));
+        list.append(&group);
+        let mut radios: Vec<(String, gtk::CheckButton)> = Vec::new();
+        for name in &projects {
+            let radio = gtk::CheckButton::with_label(name);
+            radio.set_group(Some(&group));
+            radio.set_active(current.as_deref() == Some(name.as_str()));
+            list.append(&radio);
+            radios.push((name.clone(), radio));
+        }
+        group.set_active(current.is_none() && !projects.is_empty());
+
+        let entry = adw::EntryRow::builder()
+            .title(t("viewer-project-new"))
+            .build();
+        entry.set_margin_top(8);
+        list.append(&entry);
+
+        let save = gtk::Button::builder()
+            .label(t("viewer-project-save"))
+            .css_classes(["pill"])
+            .margin_top(10)
+            .build();
+        list.append(&save);
+
+        let header = gtk::HeaderBar::new();
+        header.set_title_widget(Some(&gtk::Label::new(Some(&t(
+            "viewer-project-editor-title",
+        )))));
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&header);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(list.upcast_ref::<gtk::Widget>())
+            .vexpand(true)
+            .build();
+        toolbar.set_content(Some(&scroll));
+        editor.set_content(Some(&toolbar));
+
+        {
+            let state = self.clone();
+            let editor2 = editor.clone();
+            save.connect_clicked(move |_| {
+                let typed = entry.text().trim().to_string();
+                let project = if !typed.is_empty() {
+                    Some(typed)
+                } else {
+                    radios
+                        .iter()
+                        .find(|(_, radio)| radio.is_active())
+                        .map(|(name, _)| name.clone())
+                };
+                let value = project.clone();
+                // Snapshot for undo: previous values of every touched row.
+                let previous: Vec<(i64, Option<String>)> = state
+                    .last_intervals
+                    .borrow()
+                    .iter()
+                    .filter(|r| ids.contains(&r.id))
+                    .map(|r| (r.id, r.project.clone()))
+                    .collect();
+                editor2.close();
+                if db::set_project_many(&ids, value.as_deref()).is_ok() {
+                    state.push_undo(UndoAction::Project(previous));
+                    state.mutate_finished();
+                }
+            });
+        }
+
+        editor.present();
+    }
+
     fn open_note_editor(self: &Rc<Self>, ids: Vec<i64>) {
         if ids.is_empty() {
             return;
@@ -2941,6 +3155,7 @@ impl ActivityViewerWindow {
             groups: RefCell::new(std::collections::HashMap::new()),
             times: RefCell::new(std::collections::HashMap::new()),
             tag_filter: RefCell::new(Vec::new()),
+            project_filter: RefCell::new(db::ProjectFilter::Any),
             last_intervals: RefCell::new(Vec::new()),
             export_csv_item: export_csv_item.clone(),
             export_json_item: export_json_item.clone(),
@@ -2961,6 +3176,17 @@ impl ActivityViewerWindow {
             let state = state.clone();
             let filter_box = filter_box.clone();
             let filter_button2 = filter_button.clone();
+            // Button highlight reflects both axes (tags + project).
+            let update_filter_button = |state: &Rc<ViewState>, filter_button: &gtk::MenuButton| {
+                let active =
+                    !state.tag_filter.borrow().is_empty()
+                        || *state.project_filter.borrow() != db::ProjectFilter::Any;
+                filter_button.set_css_classes(if active {
+                    &["flat", "suggested-action"]
+                } else {
+                    &["flat"]
+                });
+            };
             let rebuild = move |filter_box: &gtk::Box, state: &Rc<ViewState>| {
                 while let Some(child) = filter_box.first_child() {
                     filter_box.remove(&child);
@@ -2973,7 +3199,6 @@ impl ActivityViewerWindow {
                             .css_classes(["dim-label"])
                             .build(),
                     );
-                    return;
                 }
                 for name in names {
                     let check = gtk::CheckButton::builder()
@@ -2993,12 +3218,8 @@ impl ActivityViewerWindow {
                             } else {
                                 filter.retain(|tag| tag != &name);
                             }
-                            filter_button.set_css_classes(if filter.is_empty() {
-                                &["flat"]
-                            } else {
-                                &["flat", "suggested-action"]
-                            });
                             drop(filter);
+                            update_filter_button(&state, &filter_button);
                             state.refresh();
                         });
                     }
@@ -3014,11 +3235,90 @@ impl ActivityViewerWindow {
                     let filter_button = filter_button2.clone();
                     all.connect_clicked(move |_| {
                         state.tag_filter.borrow_mut().clear();
-                        filter_button.set_css_classes(&["flat"]);
+                        update_filter_button(&state, &filter_button);
                         state.refresh();
                     });
                 }
                 filter_box.append(&all);
+
+                // Project section: only when project data exists (the
+                // whole project agenda is opt-in via containers).
+                let projects = db::distinct_projects();
+                if !projects.is_empty() {
+                    filter_box.append(
+                        &gtk::Separator::builder()
+                            .orientation(gtk::Orientation::Horizontal)
+                            .margin_top(6)
+                            .margin_bottom(2)
+                            .build(),
+                    );
+                    filter_box.append(
+                        &gtk::Label::builder()
+                            .label(t("viewer-project-filter"))
+                            .halign(gtk::Align::Start)
+                            .css_classes(["bold"])
+                            .build(),
+                    );
+                    // Radio group: exactly one of (any | unassigned | name).
+                    let current = state.project_filter.borrow().clone();
+                    let group = gtk::CheckButton::with_label(&t("viewer-filter-all"));
+                    group.set_active(current == db::ProjectFilter::Any);
+                    let first = Some(group.clone());
+                    filter_box.append(&group);
+                    {
+                        let state = state.clone();
+                        let filter_button = filter_button2.clone();
+                        group.connect_toggled(move |btn| {
+                            if btn.is_active() {
+                                *state.project_filter.borrow_mut() =
+                                    db::ProjectFilter::Any;
+                                update_filter_button(&state, &filter_button);
+                                state.refresh();
+                            }
+                        });
+                    }
+                    let unassigned =
+                        gtk::CheckButton::with_label(&t("viewer-project-unassigned"));
+                    let anchor = first.clone().expect("radio group anchor");
+                    unassigned.set_group(Some(&anchor));
+                    unassigned.set_active(current == db::ProjectFilter::Unassigned);
+                    filter_box.append(&unassigned);
+                    {
+                        let state = state.clone();
+                        let filter_button = filter_button2.clone();
+                        unassigned.connect_toggled(move |btn| {
+                            if btn.is_active() {
+                                *state.project_filter.borrow_mut() =
+                                    db::ProjectFilter::Unassigned;
+                                update_filter_button(&state, &filter_button);
+                                state.refresh();
+                            }
+                        });
+                    }
+                    for name in &projects {
+                        let check =
+                            gtk::CheckButton::with_label(name);
+                        let anchor = first.clone().expect("radio group anchor");
+                        check.set_group(Some(&anchor));
+                        check.set_active(
+                            current == db::ProjectFilter::Named(name.clone()),
+                        );
+                        filter_box.append(&check);
+                        {
+                            let state = state.clone();
+                            let name = name.clone();
+                            let filter_button = filter_button2.clone();
+                            check.connect_toggled(move |btn| {
+                                if btn.is_active() {
+                                    *state.project_filter.borrow_mut() =
+                                        db::ProjectFilter::Named(name.clone());
+                                    update_filter_button(&state, &filter_button);
+                                    state.refresh();
+                                }
+                            });
+                        }
+                    }
+                }
             };
             rebuild(&filter_box, &state);
             {

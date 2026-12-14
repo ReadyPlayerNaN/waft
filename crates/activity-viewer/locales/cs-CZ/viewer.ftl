@@ -106,3 +106,13 @@ viewer-group-days = { $count ->
 viewer-live-on = Živé aktualizace běží — klikni pro pozastavení
 viewer-live-off = Živé aktualizace pozastaveny — klikni pro obnovení
 viewer-live-unavailable = Daemon nedostupný — živé aktualizace vypnuté
+
+# F3 project agenda (opt-in; UI appears only when project data exists)
+viewer-project-filter = Projekt
+viewer-project-unassigned = nepřiřazeno
+viewer-batch-project = Projekt…
+viewer-project-editor-title = Přiřadit projekt
+viewer-project-clear = Bez projektu
+viewer-project-new = Nový projekt (přepíše volbu)
+viewer-project-save = Použít
+viewer-project-chip-tip = Projektový kontejner

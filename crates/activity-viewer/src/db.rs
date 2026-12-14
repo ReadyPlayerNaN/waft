@@ -31,6 +31,9 @@ pub struct IntervalRow {
     /// Viewer-authored reusable tags, sorted by name; empty when none or
     /// when the database predates the tag tables.
     pub tags: Vec<String>,
+    /// Project container the window ran in (`waft-proj-<name>.slice`);
+    /// `None` when unassigned or when the database predates the column.
+    pub project: Option<String>,
     /// Viewer-authored group membership (`Seskupit`); rows sharing a
     /// group id form one reversible block. `None` when ungrouped or when
     /// the database predates the column.
@@ -84,8 +87,20 @@ fn range_bounds_ms(from: Option<NaiveDate>, to: Option<NaiveDate>) -> (Option<i6
 pub fn load_range(from: Option<NaiveDate>, to: Option<NaiveDate>) -> RangeData {
     db_path()
         .filter(|path| path.exists())
-        .map(|path| load_range_at(&path, from, to, &[]))
+        .map(|path| load_range_at(&path, from, to, &[], &ProjectFilter::default()))
         .unwrap_or_default()
+}
+
+/// Restriction on the `project` column (F3 viewer agenda).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ProjectFilter {
+    /// No restriction.
+    #[default]
+    Any,
+    /// Only unassigned rows (`project IS NULL`).
+    Unassigned,
+    /// Only rows of the named project container.
+    Named(String),
 }
 
 /// [`load_range`] restricted to intervals carrying ANY of `tags` (the
@@ -95,10 +110,11 @@ pub fn load_range_filtered(
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
     tags: &[String],
+    project: &ProjectFilter,
 ) -> RangeData {
     db_path()
         .filter(|path| path.exists())
-        .map(|path| load_range_at(&path, from, to, tags))
+        .map(|path| load_range_at(&path, from, to, tags, project))
         .unwrap_or_default()
 }
 
@@ -108,6 +124,7 @@ pub fn load_range_at(
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
     tags: &[String],
+    project: &ProjectFilter,
 ) -> RangeData {
     let conn = match rusqlite::Connection::open_with_flags(
         path,
@@ -142,9 +159,31 @@ pub fn load_range_at(
     };
     let has_note = columns.iter().any(|name| name == "note");
     let has_group = columns.iter().any(|name| name == "group_id");
+    let has_project = columns.iter().any(|name| name == "project");
 
     // Tag filter: intervals carrying ANY of the picked tags. Placeholders
-    // start at ?3 (?1/?2 are the range bounds).
+    // start at ?3 (?1/?2 are the range bounds); the project filter takes
+    // the placeholder after the tags.
+    let project_idx = tags.len() + 3;
+    let project_clause = match project {
+        ProjectFilter::Any => String::new(),
+        ProjectFilter::Unassigned => {
+            if has_project {
+                " AND project IS NULL".to_string()
+            } else {
+                // No column: every row is unassigned, nothing to filter.
+                String::new()
+            }
+        }
+        ProjectFilter::Named(_) => {
+            if has_project {
+                format!(" AND project = ?{project_idx}")
+            } else {
+                log::warn!("[activity-viewer] project filter ignored: no project column");
+                String::new()
+            }
+        }
+    };
     let filter_sql = if tags.is_empty() {
         String::new()
     } else {
@@ -174,43 +213,54 @@ pub fn load_range_at(
 
     // Empty strings (a recording bug of old daemons) read as missing:
     // rows render and aggregate like NULL rows.
+    let group_expr = if has_group { "group_id" } else { "NULL" };
+    let project_expr = if has_project {
+        "NULLIF(project, '')"
+    } else {
+        "NULL"
+    };
     let query = match (has_note, has_group) {
         (true, true) => format!(
-            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, note, group_id \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, note, {group_expr}, {project_expr} \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
-             {filter_sql} \
+             {filter_sql}{project_clause} \
              ORDER BY start_ms"
         ),
         (true, false) => format!(
-            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, note, NULL \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, note, NULL, {project_expr} \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
-             {filter_sql} \
+             {filter_sql}{project_clause} \
              ORDER BY start_ms"
         ),
         (false, true) => format!(
-            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, NULL, group_id \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, NULL, {group_expr}, {project_expr} \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
-             {filter_sql} \
+             {filter_sql}{project_clause} \
              ORDER BY start_ms"
         ),
         (false, false) => format!(
-            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, NULL, NULL \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, NULL, NULL, {project_expr} \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
-             {filter_sql} \
+             {filter_sql}{project_clause} \
              ORDER BY start_ms"
         ),
     };
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(lower), Box::new(upper)];
     for tag in tags {
         params.push(Box::new(tag.clone()));
+    }
+    if let ProjectFilter::Named(name) = project
+        && has_project
+    {
+        params.push(Box::new(name.clone()));
     }
     let result = conn
         .prepare(&query)
@@ -226,6 +276,7 @@ pub fn load_range_at(
                     end_ms: row.get(6)?,
                     note: row.get(7)?,
                     group_id: row.get(8)?,
+                    project: row.get(9)?,
                     // Merged from the tag tables below.
                     tags: Vec::new(),
                 })
@@ -495,6 +546,78 @@ pub fn set_note_many_at(
 }
 
 /// `set_note_many_at` on the default database.
+/// Assign a project container to the picked intervals (F3 batch action).
+/// `None` clears the assignment. Rows keep every other field.
+pub fn set_project_many_at(
+    path: &std::path::Path,
+    ids: &[i64],
+    project: Option<&str>,
+) -> Result<usize, String> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    ensure_text_column(&conn, "project", "TEXT")?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut updated = 0;
+    {
+        let mut stmt = tx
+            .prepare("UPDATE intervals SET project = ?2 WHERE id = ?1")
+            .map_err(|e| e.to_string())?;
+        for id in ids {
+            updated += stmt
+                .execute(rusqlite::params![id, project])
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
+pub fn set_project_many(ids: &[i64], project: Option<&str>) -> Result<usize, String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    set_project_many_at(&path, ids, project)
+}
+
+/// Distinct project names present in the log (viewer filter/editor lists).
+/// Empty strings read as absent (recording bug tolerance).
+pub fn distinct_projects_at(path: &std::path::Path) -> Vec<String> {
+    let Ok(conn) = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return Vec::new();
+    };
+    let has: bool = conn
+        .prepare("PRAGMA table_info(intervals)")
+        .and_then(|mut stmt| {
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<_, _>>()?;
+            Ok(names.iter().any(|n| n == "project"))
+        })
+        .unwrap_or(false);
+    if !has {
+        return Vec::new();
+    }
+    conn.prepare("SELECT DISTINCT NULLIF(project, '') FROM intervals                   WHERE project IS NOT NULL ORDER BY project")
+        .and_then(|mut stmt| {
+            let names: Vec<String> = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<_, _>>()?;
+            Ok(names)
+        })
+        .unwrap_or_default()
+}
+
+pub fn distinct_projects() -> Vec<String> {
+    db_path()
+        .map(|path| distinct_projects_at(&path))
+        .unwrap_or_default()
+}
+
 pub fn set_note_many(ids: &[i64], note: Option<&str>) -> Result<usize, String> {
     let Some(path) = db_path() else {
         return Err("no state directory".to_string());
@@ -839,6 +962,7 @@ pub struct FullInterval {
     pub note: Option<String>,
     pub category: Option<String>,
     pub group_id: Option<i64>,
+    pub project: Option<String>,
     pub tags: Vec<String>,
 }
 
@@ -873,12 +997,13 @@ pub fn fetch_full_at(path: &std::path::Path, ids: &[i64]) -> Vec<FullInterval> {
     let note_expr = if has("note") { "note" } else { "NULL" };
     let category_expr = if has("category") { "category" } else { "NULL" };
     let group_expr = if has("group_id") { "group_id" } else { "NULL" };
+    let project_expr = if has("project") { "NULLIF(project, '')" } else { "NULL" };
 
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
     let rows: Vec<FullInterval> = conn
         .prepare(&format!(
             "SELECT id, kind, app_id, title, window_id, workspace_id, start_ms, end_ms, \
-             {note_expr}, {category_expr}, {group_expr} \
+             {note_expr}, {category_expr}, {group_expr}, {project_expr} \
              FROM intervals WHERE id IN ({placeholders})"
         ))
         .and_then(|mut stmt| {
@@ -895,6 +1020,7 @@ pub fn fetch_full_at(path: &std::path::Path, ids: &[i64]) -> Vec<FullInterval> {
                     note: row.get(8)?,
                     category: row.get(9)?,
                     group_id: row.get(10)?,
+                    project: row.get(11)?,
                     tags: Vec::new(),
                 })
             })?
@@ -951,6 +1077,7 @@ pub fn restore_full_at(
     let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
     ensure_text_column(&conn, "note", "TEXT")?;
     ensure_text_column(&conn, "category", "TEXT NOT NULL DEFAULT 'other'")?;
+    ensure_text_column(&conn, "project", "TEXT")?;
     ensure_group_column(&conn)?;
     ensure_tag_tables(&conn)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -959,8 +1086,8 @@ pub fn restore_full_at(
         let mut insert = tx
             .prepare(
                 "INSERT OR IGNORE INTO intervals \
-                 (id, kind, app_id, title, window_id, workspace_id, start_ms, end_ms, note, category, group_id) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, 'other'), ?11)",
+                 (id, kind, app_id, title, window_id, workspace_id, start_ms, end_ms, note, category, group_id, project) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, COALESCE(?10, 'other'), ?11, ?12)",
             )
             .map_err(|e| e.to_string())?;
         let mut ensure_tag = tx
@@ -986,6 +1113,7 @@ pub fn restore_full_at(
                     row.note,
                     row.category,
                     row.group_id,
+                    row.project,
                 ])
                 .map_err(|e| e.to_string())?;
             if added == 0 {
@@ -1164,6 +1292,7 @@ pub struct ExportedInterval {
     pub title: Option<String>,
     pub note: Option<String>,
     pub tags: Vec<String>,
+    pub project: Option<String>,
 }
 
 impl ExportedInterval {
@@ -1177,6 +1306,7 @@ impl ExportedInterval {
             title: row.title.clone(),
             note: row.note.clone(),
             tags: row.tags.clone(),
+            project: row.project.clone(),
         }
     }
 }
@@ -1184,7 +1314,7 @@ impl ExportedInterval {
 /// CSV export of the shown rows (RFC 4180 quoting; tags pipe-joined).
 /// Epoch milliseconds stay raw so downstream tools get exact bounds.
 pub fn export_csv(intervals: &[IntervalRow]) -> String {
-    let mut out = String::from("start_ms,end_ms,kind,category,app_id,title,note,tags\n");
+    let mut out = String::from("start_ms,end_ms,kind,category,app_id,title,note,tags,project\n");
     let quote = |field: &str| {
         if field.contains('"') || field.contains(',') || field.contains('\n') {
             format!("\"{}\"", field.replace('"', "\"\""))
@@ -1203,6 +1333,7 @@ pub fn export_csv(intervals: &[IntervalRow]) -> String {
             exported.title.unwrap_or_default(),
             exported.note.unwrap_or_default(),
             exported.tags.join("|"),
+            exported.project.unwrap_or_default(),
         ];
         out.push_str(&fields.iter().map(|f| quote(f)).collect::<Vec<_>>().join(","));
         out.push('\n');
@@ -1250,11 +1381,16 @@ mod tests {
             INSERT INTO interval_tags (interval_id, tag_id) VALUES (1, 1);",
         )
         .expect("seed");
+        conn.execute("ALTER TABLE intervals ADD COLUMN project TEXT", [])
+            .expect("project column");
+        conn.execute("UPDATE intervals SET project = 'joober' WHERE id = 1", [])
+            .expect("project seed");
 
         let snap = super::fetch_full_at(&path, &[1, 2, 999]);
         assert_eq!(snap.len(), 2, "unknown id 999 skipped");
         assert_eq!(snap[0].tags, vec!["audit"]);
         assert_eq!(snap[0].workspace_id, Some(1));
+        assert_eq!(snap[0].project.as_deref(), Some("joober"));
 
         // Delete both rows and restore them exactly.
         super::delete_many_at(&path, &[1, 2]).expect("delete");
@@ -1269,6 +1405,11 @@ mod tests {
         assert_eq!(row.app_id.as_deref(), Some("ff"));
         assert_eq!((row.start_ms, row.end_ms), (1000, 2000));
         assert_eq!(row.tags, vec!["audit"], "links reconnected");
+        assert_eq!(
+            row.project.as_deref(),
+            Some("joober"),
+            "project survives delete+restore"
+        );
         let orphan_links: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM interval_tags WHERE interval_id NOT IN (SELECT id FROM intervals)",
@@ -1336,6 +1477,7 @@ mod tests {
                 note: Some("line1\nline2".into()),
                 tags: vec!["audit".into(), "focus".into()],
                 group_id: None,
+                project: Some("joober".into()),
             },
             IntervalRow {
                 id: 2,
@@ -1348,6 +1490,7 @@ mod tests {
                 note: None,
                 tags: Vec::new(),
                 group_id: None,
+                project: None,
             },
         ];
         let csv = super::export_csv(&rows);
@@ -1397,7 +1540,7 @@ mod tests {
 
         // 1970-01-01 covers the first two rows only.
         let day = NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid date");
-        let data = super::load_range_at(&path, Some(day), Some(day), &[]);
+        let data = super::load_range_at(&path, Some(day), Some(day), &[], &ProjectFilter::default());
         assert!(data.db_available);
         assert_eq!(data.intervals.len(), 2, "bounds filter applies");
         for row in &data.intervals {
@@ -1407,7 +1550,7 @@ mod tests {
         assert_eq!(data.idle_ms, 1000, "totals stay per kind");
 
         // Unbounded range loads all rows; the real app id survives.
-        let all = super::load_range_at(&path, None, None, &[]);
+        let all = super::load_range_at(&path, None, None, &[], &ProjectFilter::default());
         assert_eq!(all.intervals.len(), 3);
         assert_eq!(all.intervals[2].app_id.as_deref(), Some("ff"));
         assert_eq!(all.active_other_ms, 1500, "both active rows are 'other'");
@@ -1420,13 +1563,13 @@ mod tests {
              INSERT INTO interval_tags (interval_id, tag_id) VALUES (3, 1);",
         )
         .expect("seed tags");
-        let tagged = super::load_range_at(&path, None, None, &["audit".into()]);
+        let tagged = super::load_range_at(&path, None, None, &["audit".into()], &ProjectFilter::default());
         assert_eq!(tagged.intervals.len(), 1, "only the tagged row passes");
         assert_eq!(tagged.intervals[0].id, 3);
         assert_eq!(tagged.active_other_ms, 500, "totals respect the filter");
 
         // An empty filter is the unfiltered range again.
-        let none = super::load_range_at(&path, None, None, &[]);
+        let none = super::load_range_at(&path, None, None, &[], &ProjectFilter::default());
         assert_eq!(none.intervals.len(), 3);
         let _ = std::fs::remove_file(&path);
     }
@@ -1473,8 +1616,133 @@ mod tests {
             note: None,
             tags: Vec::new(),
             group_id: None,
+            project: None,
         };
         assert_eq!(row.duration_ms(), 0);
+    }
+
+    /// Seeded project DB: two project rows + one unassigned.
+    fn seed_project_db() -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "activity-viewer-project-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open test db");
+        conn.execute_batch(
+            "CREATE TABLE intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                category TEXT,
+                app_id TEXT,
+                title TEXT,
+                window_id TEXT,
+                workspace_id INTEGER,
+                project TEXT,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL
+            );
+            INSERT INTO intervals (kind, category, app_id, project, start_ms, end_ms)
+                VALUES ('active', 'work', 'ff', 'joober', 1000, 2000);
+            INSERT INTO intervals (kind, category, app_id, project, start_ms, end_ms)
+                VALUES ('active', 'other', 'term', 'kiwi', 3000, 4000);
+            INSERT INTO intervals (kind, category, app_id, project, start_ms, end_ms)
+                VALUES ('active', 'other', 'term', NULL, 5000, 6000);
+            INSERT INTO intervals (kind, app_id, start_ms, end_ms)
+                VALUES ('idle', NULL, 7000, 8000);",
+        )
+        .expect("seed");
+        path
+    }
+
+    #[test]
+    fn project_round_trip_load_filter_assign() {
+        let path = seed_project_db();
+
+        // Load: project column read through.
+        let all = super::load_range_at(&path, None, None, &[], &ProjectFilter::default());
+        assert_eq!(all.intervals.len(), 4);
+        assert_eq!(all.intervals[0].project.as_deref(), Some("joober"));
+        assert_eq!(all.intervals[2].project, None);
+
+        // Legacy DB without the column reads as unassigned and the
+        // named filter degrades to no-op instead of erroring.
+        let legacy = std::env::temp_dir().join(format!(
+            "activity-viewer-legacy-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&legacy);
+        let conn = rusqlite::Connection::open(&legacy).expect("open legacy");
+        conn.execute_batch(
+            "CREATE TABLE intervals (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, \
+                app_id TEXT, title TEXT, window_id TEXT, workspace_id INTEGER, \
+                start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL); \
+             INSERT INTO intervals (kind, app_id, start_ms, end_ms) VALUES ('active', 'ff', 1, 2);",
+        )
+        .expect("seed legacy");
+        let legacy_all = super::load_range_at(&legacy, None, None, &[], &ProjectFilter::default());
+        assert_eq!(legacy_all.intervals.len(), 1);
+        assert_eq!(legacy_all.intervals[0].project, None);
+        let legacy_named =
+            super::load_range_at(&legacy, None, None, &[], &ProjectFilter::Named("x".into()));
+        assert_eq!(legacy_named.intervals.len(), 1, "named filter degrades to no-op");
+
+        // Named + unassigned filters on the real schema.
+        let named = super::load_range_at(&path, None, None, &[], &ProjectFilter::Named("kiwi".into()));
+        assert_eq!(named.intervals.len(), 1);
+        assert_eq!(named.intervals[0].project.as_deref(), Some("kiwi"));
+        // Unassigned: the NULL row plus the idle row (idle carries no
+        // project by construction, so it reads as unassigned too).
+        let unassigned =
+            super::load_range_at(&path, None, None, &[], &ProjectFilter::Unassigned);
+        assert_eq!(unassigned.intervals.len(), 2);
+        assert!(unassigned.intervals.iter().all(|r| r.project.is_none()));
+
+        // Batch assign + clear round trip (undo payload shape). Only row
+        // 1 is touched so the seeded kiwi row survives for the distinct
+        // check below.
+        let changed = super::set_project_many_at(&path, &[1, 3], Some("joober")).expect("assign");
+        assert_eq!(changed, 2);
+        let named = super::load_range_at(&path, None, None, &[], &ProjectFilter::Named("joober".into()));
+        assert_eq!(named.intervals.len(), 2);
+        let cleared = super::set_project_many_at(&path, &[1, 3], None).expect("clear");
+        assert_eq!(cleared, 2);
+        let unassigned =
+            super::load_range_at(&path, None, None, &[], &ProjectFilter::Unassigned);
+        // rows 1 and 3 back to NULL plus row 4 (idle); row 2 stays kiwi.
+        assert_eq!(unassigned.intervals.len(), 3);
+
+        // Distinct list is sorted, deduplicated, skips empties.
+        let distinct = super::distinct_projects_at(&path);
+        assert!(distinct.contains(&"kiwi".to_string()));
+        let mut sorted = distinct.clone();
+        sorted.sort();
+        assert_eq!(distinct, sorted);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&legacy);
+    }
+
+    #[test]
+    fn export_carries_project() {
+        let rows = vec![IntervalRow {
+            id: 1,
+            kind: "active".into(),
+            category: "work".into(),
+            app_id: Some("ff".into()),
+            title: None,
+            start_ms: 1000,
+            end_ms: 2000,
+            note: None,
+            tags: Vec::new(),
+            group_id: None,
+            project: Some("joober".into()),
+        }];
+        let csv = export_csv(&rows);
+        assert!(csv.starts_with("start_ms,end_ms,kind,category,app_id,title,note,tags,project"));
+        assert!(csv.ends_with("joober\n"), "project column at row end: {csv:?}");
+        let json = export_json(&rows);
+        assert!(json.contains("\"project\": \"joober\""));
     }
 
     #[test]

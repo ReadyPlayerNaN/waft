@@ -105,3 +105,13 @@ viewer-group-days = { $count ->
 viewer-live-on = Live updates running — click to pause
 viewer-live-off = Live updates paused — click to resume
 viewer-live-unavailable = Daemon unavailable — live updates off
+
+# F3 project agenda (opt-in; UI appears only when project data exists)
+viewer-project-filter = Project
+viewer-project-unassigned = unassigned
+viewer-batch-project = Project…
+viewer-project-editor-title = Assign project
+viewer-project-clear = No project
+viewer-project-new = New project (overrides the choice)
+viewer-project-save = Apply
+viewer-project-chip-tip = Project container
