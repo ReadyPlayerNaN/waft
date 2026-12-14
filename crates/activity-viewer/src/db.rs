@@ -637,6 +637,67 @@ pub fn set_tags_many_at(
     Ok(updated)
 }
 
+/// Rename a tag everywhere. Links keep pointing at the tag row, so every
+/// entry carrying the tag follows for free. Fails on an empty target
+/// name or when another tag already uses it (UNIQUE).
+pub fn rename_tag(old: &str, new: &str) -> Result<(), String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    rename_tag_at(&path, old, new)
+}
+
+/// [`rename_tag`] on an explicit database path.
+pub fn rename_tag_at(path: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
+    let new = new.trim();
+    if new.is_empty() {
+        return Err("tag name is empty".to_string());
+    }
+    if old == new {
+        return Ok(());
+    }
+    let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    ensure_tag_tables(&conn)?;
+    match conn.execute(
+        "UPDATE tags SET name = ?2 WHERE name = ?1",
+        rusqlite::params![old, new],
+    ) {
+        Ok(0) => Err(format!("tag '{old}' not found")),
+        Ok(_) => Ok(()),
+        // UNIQUE constraint on tags.name: the target name already exists.
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Delete a tag and all of its links. The intervals themselves are
+/// untouched.
+pub fn delete_tag(name: &str) -> Result<(), String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    delete_tag_at(&path, name)
+}
+
+/// [`delete_tag`] on an explicit database path.
+pub fn delete_tag_at(path: &std::path::Path, name: &str) -> Result<(), String> {
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    ensure_tag_tables(&conn)?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM interval_tags WHERE tag_id IN (SELECT id FROM tags WHERE name = ?1)",
+        [name],
+    )
+    .map_err(|e| e.to_string())?;
+    let removed = tx
+        .execute("DELETE FROM tags WHERE name = ?1", [name])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    if removed == 0 {
+        return Err(format!("tag '{name}' not found"));
+    }
+    Ok(())
+}
+
 /// Split one interval at `at_ms` into two: the row keeps `[start, at)`
 /// and a new row carries `[at, end)` with the same kind, app, title,
 /// window, workspace and category (the note stays on the first half).
@@ -1145,6 +1206,29 @@ mod tests {
         )
         .expect("dedupe");
         assert_eq!(super::tags_for_interval_at(&path, 2), vec!["focus"]);
+
+        // Rename follows the links: both entries keep carrying the tag
+        // under its new name. ("deep work" still exists as a definition
+        // from the earlier steps, so the fresh name must not collide.)
+        super::rename_tag_at(&path, "focus", "quiet").expect("rename");
+        assert_eq!(super::tags_for_interval_at(&path, 2), vec!["quiet"]);
+        assert_eq!(super::tags_for_interval_at(&path, 1), vec!["quiet"]);
+        assert!(
+            super::rename_tag_at(&path, "audit", "quiet").is_err(),
+            "renaming onto an existing name is refused"
+        );
+        assert!(super::rename_tag_at(&path, "audit", "  ").is_err(), "empty name refused");
+        assert!(super::rename_tag_at(&path, "nope", "x").is_err(), "unknown tag refused");
+
+        // Delete removes the definition and every link, nothing else.
+        super::delete_tag_at(&path, "quiet").expect("delete tag");
+        assert!(super::tags_for_interval_at(&path, 1).is_empty(), "links gone");
+        assert!(super::tags_for_interval_at(&path, 2).is_empty(), "links gone");
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tags", [], |row| row.get(0))
+            .expect("tags left");
+        assert_eq!(left, 2, "'audit' and 'deep work' remain");
+        assert!(super::delete_tag_at(&path, "quiet").is_err(), "unknown tag refused");
         let _ = std::fs::remove_file(&path);
     }
 

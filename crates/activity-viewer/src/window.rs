@@ -1735,23 +1735,18 @@ impl ViewState {
             .row_spacing(6)
             .hexpand(true)
             .build();
+        // Chip factory shared by the existing tags and the entry-added
+        // ones; every chip carries the right-click management menu.
+        let make_chip: std::rc::Rc<dyn Fn(&str) -> gtk::ToggleButton> = {
+            let set = set.clone();
+            let flow = flow.clone();
+            let state = self.clone();
+            std::rc::Rc::new(move |name: &str| {
+                make_tag_chip(name, &set, &flow, &state)
+            })
+        };
         for name in db::list_tags() {
-            let button = gtk::ToggleButton::builder()
-                .label(&name)
-                .active(set.borrow().contains(&name))
-                .build();
-            {
-                let set = set.clone();
-                let name = name.clone();
-                button.connect_toggled(move |btn| {
-                    if btn.is_active() {
-                        set.borrow_mut().insert(name.clone());
-                    } else {
-                        set.borrow_mut().remove(&name);
-                    }
-                });
-            }
-            flow.append(&button);
+            flow.append(&make_chip(&name));
         }
 
         // New tag: trimmed, deduplicated against the pending set; the tag
@@ -1763,6 +1758,7 @@ impl ViewState {
         let add: std::rc::Rc<dyn Fn(&adw::EntryRow)> = {
             let set = set.clone();
             let flow = flow.clone();
+            let make_chip = make_chip.clone();
             std::rc::Rc::new(move |entry: &adw::EntryRow| {
                 let name = entry.text().trim().to_string();
                 if name.is_empty() {
@@ -1772,22 +1768,7 @@ impl ViewState {
                 if !set.borrow_mut().insert(name.clone()) {
                     return;
                 }
-                let button = gtk::ToggleButton::builder()
-                    .label(&name)
-                    .active(true)
-                    .build();
-                {
-                    let set = set.clone();
-                    let name = name.clone();
-                    button.connect_toggled(move |btn| {
-                        if btn.is_active() {
-                            set.borrow_mut().insert(name.clone());
-                        } else {
-                            set.borrow_mut().remove(&name);
-                        }
-                    });
-                }
-                flow.append(&button);
+                flow.append(&make_chip(&name));
             })
         };
         {
@@ -1938,6 +1919,247 @@ impl ViewState {
         editor_toolbar.set_content(Some(&content));
         editor.set_content(Some(&editor_toolbar));
         editor.present();
+    }
+}
+
+/// One toggle chip of the tag editor: toggling only edits the pending
+/// set; right-click opens the management menu (rename/delete).
+fn make_tag_chip(
+    name: &str,
+    set: &std::rc::Rc<RefCell<std::collections::BTreeSet<String>>>,
+    flow: &gtk::FlowBox,
+    state: &Rc<ViewState>,
+) -> gtk::ToggleButton {
+    let button = gtk::ToggleButton::builder()
+        .label(name)
+        .active(set.borrow().contains(name))
+        .build();
+    {
+        let set = set.clone();
+        let name = name.to_string();
+        button.connect_toggled(move |btn| {
+            if btn.is_active() {
+                set.borrow_mut().insert(name.clone());
+            } else {
+                set.borrow_mut().remove(&name);
+            }
+        });
+    }
+    let menu = gtk::GestureClick::new();
+    menu.set_button(gdk::BUTTON_SECONDARY);
+    {
+        let set = set.clone();
+        let flow = flow.clone();
+        let state = state.clone();
+        let chip = button.clone();
+        let name = name.to_string();
+        menu.connect_pressed(move |gesture, _, _, _| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            open_tag_chip_menu(&chip, &name, &set, &flow, &state);
+        });
+    }
+    button.add_controller(menu);
+    button
+}
+
+/// Right-click menu of a tag chip: rename (every link follows the tag
+/// row) or delete the tag everywhere.
+fn open_tag_chip_menu(
+    chip: &gtk::ToggleButton,
+    name: &str,
+    set: &std::rc::Rc<RefCell<std::collections::BTreeSet<String>>>,
+    flow: &gtk::FlowBox,
+    state: &Rc<ViewState>,
+) {
+    let popover = gtk::Popover::new();
+    let container = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(4)
+        .margin_top(8)
+        .margin_bottom(8)
+        .margin_start(8)
+        .margin_end(8)
+        .build();
+
+    let rename = gtk::Button::builder()
+        .label(t("viewer-tag-rename"))
+        .css_classes(["flat"])
+        .build();
+    {
+        let popover = popover.clone();
+        let set = set.clone();
+        let flow = flow.clone();
+        let state = state.clone();
+        let name = name.to_string();
+        rename.connect_clicked(move |_| {
+            popover.popdown();
+            open_tag_rename_dialog(&name, &set, &flow, &state);
+        });
+    }
+    container.append(&rename);
+
+    let delete = gtk::Button::builder()
+        .label(t("viewer-tag-delete"))
+        .css_classes(["flat", "destructive-action"])
+        .build();
+    {
+        let popover = popover.clone();
+        let set = set.clone();
+        let flow = flow.clone();
+        let state = state.clone();
+        let name = name.to_string();
+        delete.connect_clicked(move |_| {
+            popover.popdown();
+            let dialog = adw::AlertDialog::new(
+                Some(&t("viewer-tag-delete-title")),
+                Some(&t_args("viewer-tag-delete-body", &[("name", &name)])),
+            );
+            dialog.add_response("cancel", &t("viewer-delete-cancel"));
+            dialog.add_response("delete", &t("viewer-tag-delete"));
+            dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+            dialog.set_default_response(Some("cancel"));
+            dialog.set_close_response("cancel");
+            let set2 = set.clone();
+            let flow2 = flow.clone();
+            let state2 = state.clone();
+            let name2 = name.clone();
+            dialog.connect_response(None, move |_, response| {
+                if response != "delete" {
+                    return;
+                }
+                if db::delete_tag(&name2).is_err() {
+                    return;
+                }
+                set2.borrow_mut().remove(&name2);
+                remove_flow_chip(&flow2, &name2);
+                state2.refresh();
+            });
+            dialog.present(Some(&state.window));
+        });
+    }
+    container.append(&delete);
+
+    popover.set_child(Some(&container));
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(0, 0, 1, 1)));
+    popover.set_parent(chip);
+    {
+        let popover2 = popover.clone();
+        popover.connect_closed(move |_| {
+            popover2.unparent();
+        });
+    }
+    popover.popup();
+}
+
+/// Rename dialog for one tag: a prefilled entry; Apply writes the new
+/// name (links follow), updates the pending set and relabels the chips.
+fn open_tag_rename_dialog(
+    name: &str,
+    set: &std::rc::Rc<RefCell<std::collections::BTreeSet<String>>>,
+    flow: &gtk::FlowBox,
+    state: &Rc<ViewState>,
+) {
+    let editor = adw::Window::builder()
+        .title(t("viewer-tag-rename-title"))
+        .modal(true)
+        .transient_for(&state.window)
+        .default_width(380)
+        .default_height(140)
+        .build();
+    let entry = adw::EntryRow::builder()
+        .title(t("viewer-tag-name"))
+        .text(name)
+        .show_apply_button(true)
+        .build();
+
+    let apply = gtk::Button::builder().label(t("viewer-apply")).build();
+    let header = gtk::HeaderBar::new();
+    header.set_title_widget(Some(&gtk::Label::new(Some(&t("viewer-tag-rename-title")))));
+    header.pack_start(&apply);
+
+    let do_rename: std::rc::Rc<dyn Fn()> = {
+        let editor = editor.clone();
+        let entry = entry.clone();
+        let set = set.clone();
+        let flow = flow.clone();
+        let state = state.clone();
+        let name = name.to_string();
+        std::rc::Rc::new(move || {
+            let new = entry.text().trim().to_string();
+            entry.remove_css_class("error");
+            if new.is_empty() {
+                entry.add_css_class("error");
+                return;
+            }
+            if db::rename_tag(&name, &new).is_err() {
+                // Empty name or the target name already exists.
+                entry.add_css_class("error");
+                return;
+            }
+            set.borrow_mut().remove(&name);
+            set.borrow_mut().insert(new.clone());
+            relabel_flow_chips(&flow, &name, &new);
+            state.refresh();
+            editor.close();
+        })
+    };
+    {
+        let do_rename = do_rename.clone();
+        let entry = entry.clone();
+        entry.connect_apply(move |_| do_rename());
+    }
+    {
+        let do_rename = do_rename.clone();
+        let entry = entry.clone();
+        entry.connect_activate(move |_| do_rename());
+    }
+    {
+        let do_rename = do_rename.clone();
+        apply.connect_clicked(move |_| do_rename());
+    }
+
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    content.append(&entry);
+    let editor_toolbar = adw::ToolbarView::new();
+    editor_toolbar.add_top_bar(&header);
+    editor_toolbar.set_content(Some(&content));
+    editor.set_content(Some(&editor_toolbar));
+    editor.present();
+}
+
+/// Relabel every chip of the editor flow carrying `old` (after a
+/// successful rename).
+fn relabel_flow_chips(flow: &gtk::FlowBox, old: &str, new: &str) {
+    let mut index = 0;
+    while let Some(child) = flow.child_at_index(index) {
+        index += 1;
+        if let Some(button) = child.child().and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+            && button.label().as_deref() == Some(old)
+        {
+            button.set_label(new);
+        }
+    }
+}
+
+/// Remove the chip carrying `name` from the editor flow (after a
+/// successful delete).
+fn remove_flow_chip(flow: &gtk::FlowBox, name: &str) {
+    let mut index = 0;
+    while let Some(child) = flow.child_at_index(index) {
+        index += 1;
+        if let Some(button) = child.child().and_then(|w| w.downcast::<gtk::ToggleButton>().ok())
+            && button.label().as_deref() == Some(name)
+        {
+            flow.remove(&child);
+            return;
+        }
     }
 }
 
