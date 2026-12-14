@@ -21,6 +21,51 @@ fn main() -> anyhow::Result<()> {
     .run(|notifier| async move { build(notifier).await })
 }
 
+/// Metadata of every known niri window. `WindowFocusChanged` carries
+/// only the id, so the focused window's app/title/workspace has to come
+/// from this cache; without it focus switches between already-open
+/// windows would record intervals with empty app_id and title (niri does
+/// NOT resend WindowOpenedOrChanged on a plain focus switch).
+#[derive(Default)]
+struct WindowCache(std::collections::HashMap<u64, store::WindowRef>);
+
+impl WindowCache {
+    fn sync(&mut self, windows: &[event_stream::WindowInfo]) {
+        self.0.clear();
+        for w in windows {
+            self.upsert(w);
+        }
+    }
+
+    fn upsert(&mut self, w: &event_stream::WindowInfo) {
+        self.0.insert(
+            w.id,
+            store::WindowRef {
+                id: w.id.to_string(),
+                app_id: w.app_id.clone(),
+                title: w.title.clone(),
+                workspace_id: w.workspace_id,
+            },
+        );
+    }
+
+    fn closed(&mut self, id: u64) {
+        self.0.remove(&id);
+    }
+
+    fn renamed(&mut self, id: u64, title: &str) {
+        if let Some(w) = self.0.get_mut(&id) {
+            w.title = title.to_string();
+        }
+    }
+
+    /// Metadata for a focused window id; `None` for unknown ids (the
+    /// caller skips the event instead of recording empty metadata).
+    fn focus(&self, id: u64) -> Option<store::WindowRef> {
+        self.0.get(&id).cloned()
+    }
+}
+
 async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
     let cfg = config::load();
     let state = Arc::new(StdMutex::new({
@@ -87,62 +132,53 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
         let persist = persist.clone();
         let notifier = notifier.clone();
         tokio::spawn(async move {
+            let mut window_cache = WindowCache::default();
             while let Ok(event) = niri_rx.recv_async().await {
                 match event {
                     event_stream::NiriEvent::WindowsChanged { windows } => {
-                        let focused = windows.iter().find(|w| w.focused);
-                        if let Some(w) = focused {
+                        window_cache.sync(&windows);
+                        if let Some(w) = windows.iter().find(|w| w.focused)
+                            && let Some(window) = window_cache.focus(w.id)
+                        {
                             waft_plugin_activity::process_event(
                                 &state,
                                 &persist,
                                 &notifier,
-                                Event::FocusChanged {
-                                    window: store::WindowRef {
-                                        id: w.id.to_string(),
-                                        app_id: w.app_id.clone(),
-                                        title: w.title.clone(),
-                                        workspace_id: w.workspace_id,
-                                    },
-                                },
+                                Event::FocusChanged { window },
                             );
                         }
                     }
                     event_stream::NiriEvent::WindowOpenedOrChanged { window } => {
-                        if window.focused {
+                        window_cache.upsert(&window);
+                        if window.focused
+                            && let Some(window) = window_cache.focus(window.id)
+                        {
                             waft_plugin_activity::process_event(
                                 &state,
                                 &persist,
                                 &notifier,
-                                Event::FocusChanged {
-                                    window: store::WindowRef {
-                                        id: window.id.to_string(),
-                                        app_id: window.app_id.clone(),
-                                        title: window.title.clone(),
-                                        workspace_id: window.workspace_id,
-                                    },
-                                },
+                                Event::FocusChanged { window },
                             );
                         }
                     }
                     event_stream::NiriEvent::WindowFocusChanged { id } => {
-                        // The event carries only the id; the focused window's
-                        // metadata gets corrected by the title/opened events
-                        // niri sends alongside focus changes.
-                        waft_plugin_activity::process_event(
-                            &state,
-                            &persist,
-                            &notifier,
-                            Event::FocusChanged {
-                                window: store::WindowRef {
-                                    id: id.to_string(),
-                                    app_id: String::new(),
-                                    title: String::new(),
-                                    workspace_id: None,
-                                },
-                            },
-                        );
+                        // The event carries only the id; resolve the
+                        // metadata from the cache. Unknown ids are
+                        // skipped: niri does not resend
+                        // WindowOpenedOrChanged on a plain focus switch,
+                        // so fabricating empty metadata here would
+                        // record an interval without app/title.
+                        if let Some(window) = window_cache.focus(id) {
+                            waft_plugin_activity::process_event(
+                                &state,
+                                &persist,
+                                &notifier,
+                                Event::FocusChanged { window },
+                            );
+                        }
                     }
                     event_stream::NiriEvent::WindowTitleChanged { id, title } => {
+                        window_cache.renamed(id, &title);
                         waft_plugin_activity::process_event(
                             &state,
                             &persist,
@@ -154,13 +190,13 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
                         );
                     }
                     event_stream::NiriEvent::WindowClosed { id } => {
+                        window_cache.closed(id);
                         waft_plugin_activity::process_event(
                             &state,
                             &persist,
                             &notifier,
                             Event::FocusClosed,
                         );
-                        let _ = id;
                     }
                 }
             }
@@ -227,4 +263,54 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
     );
 
     Ok(plugin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(id: u64, app: &str, title: &str, focused: bool) -> event_stream::WindowInfo {
+        event_stream::WindowInfo {
+            id,
+            title: title.to_string(),
+            app_id: app.to_string(),
+            workspace_id: Some(1),
+            focused,
+        }
+    }
+
+    #[test]
+    fn focus_resolves_metadata_from_cache() {
+        let mut cache = WindowCache::default();
+        cache.sync(&[window(1, "Alacritty", "vim", true), window(2, "firefox", "FF", false)]);
+
+        // Plain focus switch: only the id arrives, the cache supplies the
+        // metadata that used to be recorded as empty strings.
+        let resolved = cache.focus(2).expect("known id");
+        assert_eq!(resolved.app_id, "firefox");
+        assert_eq!(resolved.title, "FF");
+        assert_eq!(resolved.workspace_id, Some(1));
+
+        assert!(cache.focus(99).is_none(), "unknown ids are skipped");
+    }
+
+    #[test]
+    fn upsert_rename_close_maintain_the_cache() {
+        let mut cache = WindowCache::default();
+        cache.upsert(&window(5, "app", "old", false));
+        cache.renamed(5, "new");
+        assert_eq!(cache.focus(5).expect("alive").title, "new");
+
+        cache.closed(5);
+        assert!(cache.focus(5).is_none(), "closed windows leave the cache");
+    }
+
+    #[test]
+    fn sync_replaces_the_snapshot() {
+        let mut cache = WindowCache::default();
+        cache.upsert(&window(9, "stale", "stale", false));
+        cache.sync(&[window(1, "a", "t", false)]);
+        assert!(cache.focus(9).is_none(), "windows gone from the snapshot drop out");
+        assert_eq!(cache.focus(1).expect("fresh").app_id, "a");
+    }
 }
