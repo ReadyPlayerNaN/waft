@@ -824,6 +824,40 @@ pub fn split_interval_at(
     Ok(new_id)
 }
 
+/// Move one interval to `[start_ms, end_ms)` (manual time correction).
+/// The daemon is not running an interval by that id, so nothing else
+/// needs invalidating; overlapping neighbouring rows stay the caller's
+/// decision.
+pub fn set_interval_times(id: i64, start_ms: i64, end_ms: i64) -> Result<(), String> {
+    let Some(path) = db_path() else {
+        return Err("no state directory".to_string());
+    };
+    set_interval_times_at(&path, id, start_ms, end_ms)
+}
+
+/// [`set_interval_times`] on an explicit database path.
+pub fn set_interval_times_at(
+    path: &std::path::Path,
+    id: i64,
+    start_ms: i64,
+    end_ms: i64,
+) -> Result<(), String> {
+    if end_ms <= start_ms {
+        return Err("end must be after start".to_string());
+    }
+    let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let updated = conn
+        .execute(
+            "UPDATE intervals SET start_ms = ?2, end_ms = ?3 WHERE id = ?1",
+            rusqlite::params![id, start_ms, end_ms],
+        )
+        .map_err(|e| e.to_string())?;
+    if updated == 0 {
+        return Err(format!("interval {id} not found"));
+    }
+    Ok(())
+}
+
 /// Put several intervals into one viewer-authored group. Rows keep
 /// their own data (nothing is merged); the shared id only marks them as
 /// one reversible block the viewer renders and dissolves. Returns the
@@ -1005,6 +1039,48 @@ pub fn export_json(intervals: &[IntervalRow]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_interval_times_moves_the_span() {
+        let path = std::env::temp_dir().join(format!(
+            "activity-viewer-times-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open test db");
+        conn.execute_batch(
+            "CREATE TABLE intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                app_id TEXT,
+                title TEXT,
+                window_id TEXT,
+                workspace_id TEXT,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL
+            );
+            INSERT INTO intervals (kind, start_ms, end_ms) VALUES ('active', 1000, 2000);",
+        )
+        .expect("seed");
+
+        super::set_interval_times_at(&path, 1, 5000, 9000).expect("move");
+        let span: (i64, i64) = conn
+            .query_row("SELECT start_ms, end_ms FROM intervals WHERE id = 1", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("span");
+        assert_eq!(span, (5000, 9000));
+
+        assert!(
+            super::set_interval_times_at(&path, 1, 9000, 9000).is_err(),
+            "zero-length span refused"
+        );
+        assert!(
+            super::set_interval_times_at(&path, 99, 1, 2).is_err(),
+            "unknown id refused"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn export_csv_quotes_and_json_shapes() {

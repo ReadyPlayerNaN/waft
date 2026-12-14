@@ -93,3 +93,7 @@ viewer-export = Export
 viewer-export-csv = Export CSV
 viewer-export-json = Export JSON
 viewer-export-save = Save
+viewer-edit-times = Edit times…
+viewer-edit-times-title = Edit times
+viewer-edit-start = Start
+viewer-edit-end = End

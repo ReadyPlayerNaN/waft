@@ -93,3 +93,7 @@ viewer-export = Exportovat
 viewer-export-csv = Exportovat CSV
 viewer-export-json = Exportovat JSON
 viewer-export-save = Uložit
+viewer-edit-times = Upravit čas…
+viewer-edit-times-title = Upravit čas
+viewer-edit-start = Začátek
+viewer-edit-end = Konec

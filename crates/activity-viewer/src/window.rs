@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use chrono::{Datelike, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{Datelike, NaiveDate, TimeZone, Utc};
 use gtk::glib;
 use gtk::gdk;
 
@@ -49,6 +49,17 @@ fn local_date(ms: i64) -> NaiveDate {
         .earliest()
         .map(|dt| dt.date_naive())
         .unwrap_or_else(|| chrono::Local::now().date_naive())
+}
+
+/// Local epoch-ms of `day` at wall-clock `time`. DST-nonexistent times
+/// fall back to the UTC interpretation (same rule as `range_bounds_ms`).
+fn local_day_ms(day: NaiveDate, time: chrono::NaiveTime) -> i64 {
+    let dt = day.and_time(time);
+    chrono::Local
+        .from_local_datetime(&dt)
+        .single()
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or_else(|| dt.and_utc().timestamp_millis())
 }
 
 fn fmt_date(day: NaiveDate) -> String {
@@ -1603,6 +1614,20 @@ impl ViewState {
         }
         container.append(&split);
 
+        let edit_times = gtk::Button::builder()
+            .label(t("viewer-edit-times"))
+            .css_classes(["flat"])
+            .build();
+        {
+            let state = self.clone();
+            let popover = popover.clone();
+            edit_times.connect_clicked(move |_| {
+                popover.popdown();
+                state.open_edit_times_dialog(id);
+            });
+        }
+        container.append(&edit_times);
+
         let delete = gtk::Button::builder()
             .label(t("viewer-row-delete"))
             .css_classes(["flat", "destructive-action"])
@@ -1848,17 +1873,12 @@ impl ViewState {
             .default_height(160)
             .build();
 
-        // Midpoint prefill; the entry accepts HH:MM and HH:MM:SS.
+        // Midpoint prefill in the local wall clock; the entry accepts
+        // HH:MM and HH:MM:SS.
         let mid = (start_ms + end_ms) / 2;
-        let secs = (mid / 1000).rem_euclid(86_400);
-        let prefill = format!(
-            "{:02}:{:02}",
-            secs / 3600,
-            (secs % 3600) / 60
-        );
         let entry = adw::EntryRow::builder()
             .title(t("viewer-split-at"))
-            .text(&prefill)
+            .text(fmt_clock(mid))
             .show_apply_button(true)
             .build();
 
@@ -1877,11 +1897,9 @@ impl ViewState {
                 let parsed = (|| -> Option<i64> {
                     for format in ["%H:%M:%S", "%H:%M"] {
                         if let Ok(t) = chrono::NaiveTime::parse_from_str(&text, format) {
-                            // The cut keeps the interval's start day; the
-                            // entry itself already validates the bounds.
-                            let secs = t.num_seconds_from_midnight() as i64;
-                            let day_start = start_ms - (start_ms.rem_euclid(86_400_000));
-                            return Some(day_start + secs * 1000);
+                            // The cut keeps the interval's start DAY in
+                            // local wall-clock terms.
+                            return Some(local_day_ms(local_date(start_ms), t));
                         }
                     }
                     None
@@ -1922,6 +1940,109 @@ impl ViewState {
             .margin_end(12)
             .build();
         content.append(&entry);
+
+        let editor_toolbar = adw::ToolbarView::new();
+        editor_toolbar.add_top_bar(&header);
+        editor_toolbar.set_content(Some(&content));
+        editor.set_content(Some(&editor_toolbar));
+        editor.present();
+    }
+
+    /// Manual time correction of one interval: two entries (start, end)
+    /// in the local wall clock; the date of the current start is kept,
+    /// only the time-of-day is edited. Invalid input marks the entries.
+    fn open_edit_times_dialog(self: &Rc<Self>, id: i64) {
+        let Some((start_ms, end_ms)) = self.times.borrow().get(&id).copied() else {
+            return;
+        };
+        let editor = adw::Window::builder()
+            .title(t("viewer-edit-times-title"))
+            .modal(true)
+            .transient_for(&self.window)
+            .default_width(380)
+            .default_height(200)
+            .build();
+
+        let start_entry = adw::EntryRow::builder()
+            .title(t("viewer-edit-start"))
+            .text(fmt_clock(start_ms))
+            .show_apply_button(true)
+            .build();
+        let end_entry = adw::EntryRow::builder()
+            .title(t("viewer-edit-end"))
+            .text(fmt_clock(end_ms))
+            .show_apply_button(true)
+            .build();
+
+        let apply = gtk::Button::builder().label(t("viewer-apply")).build();
+        let header = gtk::HeaderBar::new();
+        header.set_title_widget(Some(&gtk::Label::new(Some(&t("viewer-edit-times-title")))));
+        header.pack_start(&apply);
+
+        let do_apply: std::rc::Rc<dyn Fn()> = {
+            let state = self.clone();
+            let start_entry = start_entry.clone();
+            let end_entry = end_entry.clone();
+            let editor2 = editor.clone();
+            std::rc::Rc::new(move || {
+                let parse =
+                    |text: &str, entry: &adw::EntryRow| -> Option<chrono::NaiveTime> {
+                        entry.remove_css_class("error");
+                        for format in ["%H:%M:%S", "%H:%M"] {
+                            if let Ok(t) = chrono::NaiveTime::parse_from_str(text.trim(), format)
+                            {
+                                return Some(t);
+                            }
+                        }
+                        entry.add_css_class("error");
+                        None
+                    };
+                let (Some(start), Some(end)) = (
+                    parse(start_entry.text().as_str(), &start_entry),
+                    parse(end_entry.text().as_str(), &end_entry),
+                ) else {
+                    return;
+                };
+                // Keep the current start day; move only the time of day.
+                let day = local_date(start_ms);
+                let new_start = local_day_ms(day, start);
+                let new_end = local_day_ms(day, end);
+                if new_end <= new_start {
+                    end_entry.add_css_class("error");
+                    return;
+                }
+                if db::set_interval_times(id, new_start, new_end).is_ok() {
+                    editor2.close();
+                    state.mutate_finished();
+                }
+            })
+        };
+        {
+            let handler = do_apply.clone();
+            start_entry.connect_apply(move |_| handler());
+            let handler = do_apply.clone();
+            let entry = start_entry.clone();
+            entry.connect_activate(move |_| handler());
+        }
+        {
+            let handler = do_apply.clone();
+            end_entry.connect_apply(move |_| handler());
+            let handler = do_apply.clone();
+            let entry = end_entry.clone();
+            entry.connect_activate(move |_| handler());
+        }
+        apply.connect_clicked(move |_| do_apply());
+
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        content.append(&start_entry);
+        content.append(&end_entry);
 
         let editor_toolbar = adw::ToolbarView::new();
         editor_toolbar.add_top_bar(&header);
