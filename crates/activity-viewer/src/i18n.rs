@@ -24,3 +24,18 @@ pub fn t(id: &str) -> String {
 pub fn t_args(id: &str, args: &[(&str, &str)]) -> String {
     i18n().t_args(id, args)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t_args_substitutes_placeholders() {
+        // Fluent wraps substituted values in isolation marks; assert the
+        // argument value, not the exact glyphs.
+        let more = t_args("viewer-load-more", &[("count", "64")]);
+        assert!(more.contains("64"), "count substituted: {more}");
+        let body = t_args("viewer-tag-delete-body", &[("name", "x")]);
+        assert!(body.contains('x'), "name substituted: {body}");
+    }
+}

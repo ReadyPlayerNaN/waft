@@ -2531,11 +2531,9 @@ impl ActivityViewerWindow {
             .margin_start(8)
             .margin_end(8)
             .build();
-        filter_button.set_popover(Some(&{
-            let popover = gtk::Popover::new();
-            popover.set_child(Some(&filter_box));
-            popover
-        }));
+        let filter_popover = gtk::Popover::new();
+        filter_popover.set_child(Some(&filter_box));
+        filter_button.set_popover(Some(&filter_popover));
 
         let header = gtk::HeaderBar::new();
         // View switch sits at the absolute left, menu at the absolute
@@ -2854,9 +2852,13 @@ impl ActivityViewerWindow {
             };
             rebuild(&filter_box, &state);
             {
+                // Rebuild on every OPEN: the popover maps each time it
+                // pops up, so renames and new tags appear without a
+                // restart. (The button itself stays mapped the whole
+                // window lifetime - its map signal fires only once.)
                 let filter_box = filter_box.clone();
                 let state = state.clone();
-                filter_button.connect_map(move |_| rebuild(&filter_box, &state));
+                filter_popover.connect_map(move |_| rebuild(&filter_box, &state));
             }
         }
 
