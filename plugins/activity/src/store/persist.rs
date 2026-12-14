@@ -114,6 +114,15 @@ fn migrate(conn: &Connection) -> Result<()> {
         conn.execute("ALTER TABLE intervals ADD COLUMN note TEXT", [])?;
         log::info!("[activity/persist] added note column to intervals");
     }
+    let has_group: bool = conn
+        .prepare("PRAGMA table_info(intervals)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == "group_id");
+    if !has_group {
+        conn.execute("ALTER TABLE intervals ADD COLUMN group_id INTEGER", [])?;
+        log::info!("[activity/persist] added group_id column to intervals");
+    }
     // Tag tables are viewer-authored too (the activity viewer attaches
     // reusable labels to intervals); the plugin never reads them. Created
     // here so viewer writes work on untouched databases, mirroring the

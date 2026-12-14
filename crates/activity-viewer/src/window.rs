@@ -350,7 +350,8 @@ struct ViewState {
     batch_other_item: gtk::Button,
     batch_note_item: gtk::Button,
     batch_tag_item: gtk::Button,
-    batch_merge_item: gtk::Button,
+    batch_group_item: gtk::Button,
+    batch_ungroup_item: gtk::Button,
     batch_split_item: gtk::Button,
     batch_delete_button: gtk::Button,
     scrolled: gtk::ScrolledWindow,
@@ -370,8 +371,10 @@ struct ViewState {
     notes: RefCell<std::collections::HashMap<i64, Option<String>>>,
     /// Categories of the current records page (batch menu no-op hiding).
     categories: RefCell<std::collections::HashMap<i64, String>>,
-    /// Kinds of the current records page (merge requires equal kinds).
+    /// Kinds of the current records page (split/merge menu context).
     kinds: RefCell<std::collections::HashMap<i64, String>>,
+    /// Group membership of the current page (ungroup sensitivity).
+    groups: RefCell<std::collections::HashMap<i64, Option<i64>>>,
     /// (start_ms, end_ms) of the current page (split dialog prefill
     /// and bounds validation).
     times: RefCell<std::collections::HashMap<i64, (i64, i64)>>,
@@ -403,31 +406,33 @@ impl ViewState {
         self.batch_menu_button.set_sensitive(has_rows);
         self.batch_note_item.set_sensitive(has_rows);
         self.batch_tag_item.set_sensitive(has_rows);
-        // Merge needs two or more rows of one kind; split applies to a
-        // single picked row.
-        let merge_ready = if count >= 2 {
-            let kinds = self.kinds.borrow();
-            let mut all_same = true;
-            let mut first: Option<&String> = None;
+        // Group needs two or more rows; ungroup appears when every
+        // picked row belongs to the same existing group; split applies
+        // to a single picked row.
+        self.batch_group_item.set_sensitive(count >= 2);
+        let ungroup_ready = if count >= 1 {
+            let groups = self.groups.borrow();
+            let mut all_in_one = true;
+            let mut first: Option<i64> = None;
             for id in self.selected.borrow().iter() {
-                let Some(kind) = kinds.get(id) else {
-                    all_same = false;
+                let Some(group) = groups.get(id).copied().flatten() else {
+                    all_in_one = false;
                     break;
                 };
                 match first {
-                    None => first = Some(kind),
-                    Some(want) if want != kind => {
-                        all_same = false;
+                    None => first = Some(group),
+                    Some(want) if want != group => {
+                        all_in_one = false;
                         break;
                     }
                     _ => {}
                 }
             }
-            all_same
+            all_in_one
         } else {
             false
         };
-        self.batch_merge_item.set_sensitive(merge_ready);
+        self.batch_ungroup_item.set_sensitive(ungroup_ready);
         self.batch_split_item.set_sensitive(count == 1);
         // A category action that would change nothing on every picked row
         // is hidden instead of being a no-op.
@@ -577,6 +582,7 @@ impl ViewState {
         self.notes.borrow_mut().clear();
         self.categories.borrow_mut().clear();
         self.kinds.borrow_mut().clear();
+        self.groups.borrow_mut().clear();
         self.times.borrow_mut().clear();
         while let Some(child) = self.records_box.first_child() {
             self.records_box.remove(&child);
@@ -696,6 +702,7 @@ impl ViewState {
             .borrow_mut()
             .insert(id, interval.category.clone());
         self.kinds.borrow_mut().insert(id, interval.kind.clone());
+        self.groups.borrow_mut().insert(id, interval.group_id);
         self.times
             .borrow_mut()
             .insert(id, (interval.start_ms, interval.end_ms));
@@ -911,6 +918,9 @@ impl ViewState {
             .selectable(false)
             .child(&content)
             .build();
+        if interval.group_id.is_some() {
+            row.add_css_class("grouped");
+        }
 
         // Context-menu cursor (pointer is reserved for hyperlinks).
         row.set_cursor_from_name(Some("context-menu"));
@@ -1093,31 +1103,48 @@ impl ViewState {
             }
             container.append(&tags);
 
-            // Merge only appears when every picked row shares one kind:
-            // the earliest row survives, so a mixed selection would
-            // silently destroy app metadata of the others.
-            let kinds = self.kinds.borrow();
-            let same_kind = ids.iter().all(|id| {
-                kinds.get(id).map(String::as_str) == kinds.get(&ids[0]).map(String::as_str)
-            });
-            drop(kinds);
-            if same_kind {
-                let merge = gtk::Button::builder()
-                    .label(t("viewer-merge"))
+            // Group marks the picked rows as one reversible block
+            // (nothing is merged); ungroup dissolves that block again.
+            let group = gtk::Button::builder()
+                .label(t("viewer-group"))
+                .css_classes(["flat"])
+                .build();
+            {
+                let state = self.clone();
+                let popover = popover.clone();
+                let ids = ids.clone();
+                group.connect_clicked(move |_| {
+                    popover.popdown();
+                    if db::group_intervals(&ids).is_ok() {
+                        state.mutate_finished();
+                    }
+                });
+            }
+            container.append(&group);
+
+            let groups = self.groups.borrow();
+            let first = groups.get(&ids[0]).copied().flatten();
+            let all_in_one = first
+                .map(|want| ids.iter().all(|id| groups.get(id).copied().flatten() == Some(want)))
+                .unwrap_or(false);
+            drop(groups);
+            if all_in_one {
+                let ungroup = gtk::Button::builder()
+                    .label(t("viewer-ungroup"))
                     .css_classes(["flat"])
                     .build();
                 {
                     let state = self.clone();
                     let popover = popover.clone();
                     let ids = ids.clone();
-                    merge.connect_clicked(move |_| {
+                    ungroup.connect_clicked(move |_| {
                         popover.popdown();
-                        if db::merge_intervals(&ids).is_ok() {
+                        if db::ungroup_intervals(&ids).is_ok() {
                             state.mutate_finished();
                         }
                     });
                 }
-                container.append(&merge);
+                container.append(&ungroup);
             }
 
             let delete = gtk::Button::builder()
@@ -1611,7 +1638,8 @@ impl ActivityViewerWindow {
              .day-cell { min-width: 36px; min-height: 36px; padding: 0; border-radius: 8px; }\n\
              .day-other { opacity: 0.35; }\n\
              .day-mid { background: alpha(@accent_bg_color, 0.35); border-radius: 0; }\n\
-             .tag-chip { background: alpha(currentColor, 0.12); border-radius: 999px; padding: 1px 6px; font-size: 80%; }",
+             .tag-chip { background: alpha(currentColor, 0.12); border-radius: 999px; padding: 1px 6px; font-size: 80%; }\n\
+             .grouped { border-left: 3px solid alpha(currentColor, 0.45); }",
         );
         gtk::style_context_add_provider_for_display(
             &gtk::gdk::Display::default().expect("no display"),
@@ -1766,8 +1794,11 @@ impl ActivityViewerWindow {
         let batch_tag_item = gtk::Button::builder()
             .label(t("viewer-tags-edit"))
             .build();
-        let batch_merge_item = gtk::Button::builder()
-            .label(t("viewer-merge"))
+        let batch_group_item = gtk::Button::builder()
+            .label(t("viewer-group"))
+            .build();
+        let batch_ungroup_item = gtk::Button::builder()
+            .label(t("viewer-ungroup"))
             .build();
         let batch_split_item = gtk::Button::builder()
             .label(t("viewer-split"))
@@ -1792,7 +1823,8 @@ impl ActivityViewerWindow {
             container.append(&batch_other_item);
             container.append(&batch_note_item);
             container.append(&batch_tag_item);
-            container.append(&batch_merge_item);
+            container.append(&batch_group_item);
+            container.append(&batch_ungroup_item);
             container.append(&batch_split_item);
             batch_menu_popover.set_child(Some(&container));
         }
@@ -1858,7 +1890,8 @@ impl ActivityViewerWindow {
             batch_other_item,
             batch_note_item,
             batch_tag_item: batch_tag_item.clone(),
-            batch_merge_item: batch_merge_item.clone(),
+            batch_group_item: batch_group_item.clone(),
+            batch_ungroup_item: batch_ungroup_item.clone(),
             batch_split_item: batch_split_item.clone(),
             batch_delete_button,
             scrolled,
@@ -1872,6 +1905,7 @@ impl ActivityViewerWindow {
             notes: RefCell::new(std::collections::HashMap::new()),
             categories: RefCell::new(std::collections::HashMap::new()),
             kinds: RefCell::new(std::collections::HashMap::new()),
+            groups: RefCell::new(std::collections::HashMap::new()),
             times: RefCell::new(std::collections::HashMap::new()),
         });
 
@@ -2280,13 +2314,24 @@ impl ActivityViewerWindow {
                 s.open_tag_editor(ids);
             });
             let s = state.clone();
-            let merge = s.batch_merge_item.clone();
-            merge.connect_clicked(move |_| {
+            let group = s.batch_group_item.clone();
+            group.connect_clicked(move |_| {
                 let ids = s.selected_ids();
                 if ids.len() < 2 {
                     return;
                 }
-                if db::merge_intervals(&ids).is_ok() {
+                if db::group_intervals(&ids).is_ok() {
+                    s.mutate_finished();
+                }
+            });
+            let s = state.clone();
+            let ungroup = s.batch_ungroup_item.clone();
+            ungroup.connect_clicked(move |_| {
+                let ids = s.selected_ids();
+                if ids.is_empty() {
+                    return;
+                }
+                if db::ungroup_intervals(&ids).is_ok() {
                     s.mutate_finished();
                 }
             });
