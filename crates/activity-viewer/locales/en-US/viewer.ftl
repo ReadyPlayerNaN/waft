@@ -89,3 +89,7 @@ viewer-tag-delete-body = The tag "{ $name }" disappears from all entries.
 viewer-filter = Filter by tag
 viewer-filter-all = All
 viewer-filter-empty = No tags
+viewer-export = Export
+viewer-export-csv = Export CSV
+viewer-export-json = Export JSON
+viewer-export-save = Save

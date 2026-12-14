@@ -89,3 +89,7 @@ viewer-tag-delete-body = Štítek „{ $name }" zmizí ze všech záznamů.
 viewer-filter = Filtrovat podle štítku
 viewer-filter-all = Vše
 viewer-filter-empty = Žádné štítky
+viewer-export = Exportovat
+viewer-export-csv = Exportovat CSV
+viewer-export-json = Exportovat JSON
+viewer-export-save = Uložit

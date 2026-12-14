@@ -384,10 +384,11 @@ struct ViewState {
     times: RefCell<std::collections::HashMap<i64, (i64, i64)>>,
     /// Active tag filter (ANY-of semantics); empty = unfiltered.
     tag_filter: RefCell<Vec<String>>,
-    /// Filter popover button (relabelled/suggested while filtering).
-    filter_button: gtk::MenuButton,
-    /// Filter popover content; rebuilt every open (tags change over time).
-    filter_box: gtk::Box,
+    /// The rows currently shown (export source; respects the tag filter).
+    last_intervals: RefCell<Vec<db::IntervalRow>>,
+    /// Export items in the hamburger menu.
+    export_csv_item: gtk::Button,
+    export_json_item: gtk::Button,
 }
 
 impl ViewState {
@@ -526,6 +527,7 @@ impl ViewState {
 
         let tags = self.tag_filter.borrow().clone();
         let data = db::load_range_filtered(self.from.get(), self.to.get(), &tags);
+        *self.last_intervals.borrow_mut() = data.intervals.clone();
         self.date_label
             .set_text(&range_label(self.from.get(), self.to.get()));
 
@@ -2170,6 +2172,35 @@ fn remove_flow_chip(flow: &gtk::FlowBox, name: &str) {
     }
 }
 
+/// Save the shown rows through the GTK4 file dialog. `json` selects the
+/// format; everything else (CSV) is the fallback.
+fn export_via_dialog(state: &Rc<ViewState>, json: bool) {
+    let rows = state.last_intervals.borrow().clone();
+    if rows.is_empty() {
+        return;
+    }
+    let dialog = gtk::FileDialog::builder()
+        .title(t("viewer-export"))
+        .initial_name(if json { "activity.json" } else { "activity.csv" })
+        .build();
+    dialog.save(Some(&state.window), gtk::gio::Cancellable::NONE, move |result| {
+        let Ok(file) = result else {
+            return; // dismissed
+        };
+        let Some(path) = file.path() else {
+            return;
+        };
+        let content = if json {
+            db::export_json(&rows)
+        } else {
+            db::export_csv(&rows)
+        };
+        if let Err(e) = std::fs::write(&path, content) {
+            log::warn!("[activity-viewer] export to {path:?} failed: {e}");
+        }
+    });
+}
+
 pub struct ActivityViewerWindow {
     pub window: adw::ApplicationWindow,
 }
@@ -2297,6 +2328,14 @@ impl ActivityViewerWindow {
             .build();
 
         // Hamburger menu content: destructive maintenance actions live here.
+        let export_csv_item = gtk::Button::builder()
+            .label(t("viewer-export-csv"))
+            .css_classes(["flat"])
+            .build();
+        let export_json_item = gtk::Button::builder()
+            .label(t("viewer-export-json"))
+            .css_classes(["flat"])
+            .build();
         let menu_delete_button = gtk::Button::builder()
             .label(t("viewer-menu-delete"))
             .css_classes(["destructive-action"])
@@ -2311,6 +2350,8 @@ impl ActivityViewerWindow {
                 .margin_start(12)
                 .margin_end(12)
                 .build();
+            container.append(&export_csv_item);
+            container.append(&export_json_item);
             container.append(&menu_delete_button);
             menu_popover.set_child(Some(&container));
         }
@@ -2505,8 +2546,9 @@ impl ActivityViewerWindow {
             groups: RefCell::new(std::collections::HashMap::new()),
             times: RefCell::new(std::collections::HashMap::new()),
             tag_filter: RefCell::new(Vec::new()),
-            filter_button: filter_button.clone(),
-            filter_box: filter_box.clone(),
+            last_intervals: RefCell::new(Vec::new()),
+            export_csv_item: export_csv_item.clone(),
+            export_json_item: export_json_item.clone(),
         });
 
         // Filter popover: rebuilt on every open so newly created tags
@@ -2927,6 +2969,21 @@ impl ActivityViewerWindow {
                 });
                 dialog.present(Some(&window2));
             });
+        }
+
+        // Export: native save dialog, current range rows (tag filter
+        // respected), overwrite on accept.
+        {
+            let s = state.clone();
+            let json = false;
+            let item = s.export_csv_item.clone();
+            item.connect_clicked(move |_| export_via_dialog(&s, json));
+        }
+        {
+            let s = state.clone();
+            let json = true;
+            let item = s.export_json_item.clone();
+            item.connect_clicked(move |_| export_via_dialog(&s, json));
         }
 
         {

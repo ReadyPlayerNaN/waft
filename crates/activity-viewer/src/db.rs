@@ -215,7 +215,7 @@ pub fn load_range_at(
     let result = conn
         .prepare(&query)
         .and_then(|mut stmt| {
-            stmt.query_map(rusqlite::params_from_iter(params.iter().map(|p| p.as_ref())), |row| {
+            stmt.query_map(rusqlite::params_from_iter(params.iter().map(std::convert::AsRef::as_ref)), |row| {
                 Ok(IntervalRow {
                     id: row.get(0)?,
                     kind: row.get(1)?,
@@ -938,9 +938,121 @@ pub fn weekday_key_suffix(day: NaiveDate) -> &'static str {
     }
 }
 
+/// One exported interval (CSV/JSON export of the shown range).
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct ExportedInterval {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub kind: String,
+    pub category: String,
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub note: Option<String>,
+    pub tags: Vec<String>,
+}
+
+impl ExportedInterval {
+    fn from_row(row: &IntervalRow) -> Self {
+        Self {
+            start_ms: row.start_ms,
+            end_ms: row.end_ms,
+            kind: row.kind.clone(),
+            category: row.category.clone(),
+            app_id: row.app_id.clone(),
+            title: row.title.clone(),
+            note: row.note.clone(),
+            tags: row.tags.clone(),
+        }
+    }
+}
+
+/// CSV export of the shown rows (RFC 4180 quoting; tags pipe-joined).
+/// Epoch milliseconds stay raw so downstream tools get exact bounds.
+pub fn export_csv(intervals: &[IntervalRow]) -> String {
+    let mut out = String::from("start_ms,end_ms,kind,category,app_id,title,note,tags\n");
+    let quote = |field: &str| {
+        if field.contains('"') || field.contains(',') || field.contains('\n') {
+            format!("\"{}\"", field.replace('"', "\"\""))
+        } else {
+            field.to_string()
+        }
+    };
+    for row in intervals {
+        let exported = ExportedInterval::from_row(row);
+        let fields = [
+            exported.start_ms.to_string(),
+            exported.end_ms.to_string(),
+            exported.kind,
+            exported.category,
+            exported.app_id.unwrap_or_default(),
+            exported.title.unwrap_or_default(),
+            exported.note.unwrap_or_default(),
+            exported.tags.join("|"),
+        ];
+        out.push_str(&fields.iter().map(|f| quote(f)).collect::<Vec<_>>().join(","));
+        out.push('\n');
+    }
+    out
+}
+
+/// JSON export of the shown rows (pretty-printed array).
+pub fn export_json(intervals: &[IntervalRow]) -> String {
+    let exported: Vec<ExportedInterval> =
+        intervals.iter().map(ExportedInterval::from_row).collect();
+    serde_json::to_string_pretty(&exported).unwrap_or_else(|_| "[]".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_csv_quotes_and_json_shapes() {
+        let rows = vec![
+            IntervalRow {
+                id: 1,
+                kind: "active".into(),
+                category: "work".into(),
+                app_id: Some("ff".into()),
+                title: Some("News, \"late\" edition".into()),
+                start_ms: 1000,
+                end_ms: 2000,
+                note: Some("line1\nline2".into()),
+                tags: vec!["audit".into(), "focus".into()],
+                group_id: None,
+            },
+            IntervalRow {
+                id: 2,
+                kind: "idle".into(),
+                category: "other".into(),
+                app_id: None,
+                title: None,
+                start_ms: 2000,
+                end_ms: 3000,
+                note: None,
+                tags: Vec::new(),
+                group_id: None,
+            },
+        ];
+        let csv = super::export_csv(&rows);
+        // The embedded newline inside the quoted note makes .lines()
+        // see one extra physical line (RFC 4180 keeps it inside quotes).
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines.len(), 4, "header + row1 + note line 2 + row2");
+        assert!(lines[0].starts_with("start_ms,end_ms,kind,category"));
+        // The comma/quote title and the newline note are quoted with
+        // doubled inner quotes; tags pipe-join.
+        assert!(lines[1].contains("\"News, \"\"late\"\" edition\""));
+        assert!(lines[1].contains("\"line1"));
+        assert!(lines[2].contains("line2\",audit|focus"), "tags close the quoted record");
+        assert!(lines[3].starts_with("2000,3000,idle,other,,,"));
+
+        let json = super::export_json(&rows);
+        let parsed: Vec<super::ExportedInterval> = serde_json::from_str(&json).expect("valid json");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].tags, vec!["audit", "focus"]);
+        assert!(parsed[1].app_id.is_none());
+    }
 
     #[test]
     fn load_range_at_empty_ids_are_none_and_bounds_filter() {
