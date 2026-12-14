@@ -80,18 +80,22 @@ fn range_bounds_ms(from: Option<NaiveDate>, to: Option<NaiveDate>) -> (Option<i6
     (lower, upper)
 }
 
-/// Load one date range from the database.
+/// Load one date range from the default database (unfiltered).
 pub fn load_range(from: Option<NaiveDate>, to: Option<NaiveDate>) -> RangeData {
-    let Some(path) = db_path() else {
-        log::warn!("[activity-viewer] no state dir, showing empty view");
-        return RangeData::default();
-    };
-    if !path.exists() {
-        return RangeData::default();
-    }
+    db_path()
+        .filter(|path| path.exists())
+        .map(|path| load_range_at(&path, from, to))
+        .unwrap_or_default()
+}
 
+/// [`load_range`] on an explicit database path (tests, export).
+pub fn load_range_at(
+    path: &std::path::Path,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+) -> RangeData {
     let conn = match rusqlite::Connection::open_with_flags(
-        &path,
+        path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     ) {
         Ok(conn) => conn,
@@ -124,30 +128,32 @@ pub fn load_range(from: Option<NaiveDate>, to: Option<NaiveDate>) -> RangeData {
     let has_note = columns.iter().any(|name| name == "note");
     let has_group = columns.iter().any(|name| name == "group_id");
 
+    // Empty strings (a recording bug of old daemons) read as missing:
+    // rows render and aggregate like NULL rows.
     let query = match (has_note, has_group) {
         (true, true) => format!(
-            "SELECT id, kind, {category_expr}, app_id, title, start_ms, end_ms, note, group_id \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, note, group_id \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
              ORDER BY start_ms"
         ),
         (true, false) => format!(
-            "SELECT id, kind, {category_expr}, app_id, title, start_ms, end_ms, note, NULL \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, note, NULL \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
              ORDER BY start_ms"
         ),
         (false, true) => format!(
-            "SELECT id, kind, {category_expr}, app_id, title, start_ms, end_ms, NULL, group_id \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, NULL, group_id \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
              ORDER BY start_ms"
         ),
         (false, false) => format!(
-            "SELECT id, kind, {category_expr}, app_id, title, start_ms, end_ms, NULL, NULL \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, NULL, NULL \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
@@ -822,6 +828,50 @@ pub fn weekday_key_suffix(day: NaiveDate) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_range_at_empty_ids_are_none_and_bounds_filter() {
+        let path = std::env::temp_dir().join(format!(
+            "activity-viewer-load-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open test db");
+        conn.execute_batch(
+            "CREATE TABLE intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                app_id TEXT,
+                title TEXT,
+                window_id TEXT,
+                workspace_id TEXT,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL
+            );
+            INSERT INTO intervals (kind, app_id, title, start_ms, end_ms) VALUES ('active', '', '', 1000, 2000);
+            INSERT INTO intervals (kind, app_id, title, start_ms, end_ms) VALUES ('idle', NULL, NULL, 3000, 4000);
+            INSERT INTO intervals (kind, app_id, title, start_ms, end_ms) VALUES ('active', 'ff', 'News', 95_000_000, 95_000_500);",
+        )
+        .expect("seed");
+
+        // 1970-01-01 covers the first two rows only.
+        let day = NaiveDate::from_ymd_opt(1970, 1, 1).expect("valid date");
+        let data = super::load_range_at(&path, Some(day), Some(day));
+        assert!(data.db_available);
+        assert_eq!(data.intervals.len(), 2, "bounds filter applies");
+        for row in &data.intervals {
+            assert!(row.app_id.is_none(), "empty app_id reads as None");
+            assert!(row.title.is_none(), "empty title reads as None");
+        }
+        assert_eq!(data.idle_ms, 1000, "totals stay per kind");
+
+        // Unbounded range loads all rows; the real app id survives.
+        let all = super::load_range_at(&path, None, None);
+        assert_eq!(all.intervals.len(), 3);
+        assert_eq!(all.intervals[2].app_id.as_deref(), Some("ff"));
+        assert_eq!(all.active_other_ms, 1500, "both active rows are 'other'");
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn weekday_suffixes() {
