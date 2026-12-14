@@ -75,17 +75,23 @@ impl ActivityPlugin {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let (status_fields, today_active_seconds, today_work_seconds) = {
             let guard = self.state.lock_or_recover();
-            let (current_app_id, current_title) = match &guard.phase {
-                Phase::Active(a) => (Some(a.app_id.clone()), Some(a.title.clone())),
+            let (current_app_id, current_title, current_project) = match &guard.phase {
+                Phase::Active(a) => (
+                    Some(a.app_id.clone()),
+                    Some(a.title.clone()),
+                    a.project.clone(),
+                ),
                 _ => (
                     guard.last_focus.as_ref().map(|w| w.app_id.clone()),
                     guard.last_focus.as_ref().map(|w| w.title.clone()),
+                    guard.last_focus.as_ref().and_then(|w| w.project.clone()),
                 ),
             };
             let fields = (
                 guard.enabled,
                 current_app_id,
                 current_title,
+                current_project,
                 matches!(guard.phase, Phase::Idle),
                 matches!(guard.phase, Phase::Locked),
                 guard.idle_threshold_s,
@@ -96,12 +102,13 @@ impl ActivityPlugin {
             drop(guard);
             (fields, self.persist.today_active_seconds(now_ms), self.persist.today_work_seconds(now_ms))
         };
-        let (enabled, current_app_id, current_title, idle, locked, idle_threshold_s, log_titles, retention_days, work_apps) =
+        let (enabled, current_app_id, current_title, current_project, idle, locked, idle_threshold_s, log_titles, retention_days, work_apps) =
             status_fields;
         let status = ActivityStatus {
             enabled,
             current_app_id,
             current_title,
+            current_project,
             idle,
             locked,
             today_active_seconds,
@@ -122,6 +129,16 @@ impl ActivityPlugin {
     /// closed interval.
     pub fn handle_event(&self, event: Event) {
         process_event(&self.state, &self.persist, &self.notifier, event);
+    }
+
+    /// Resolve the focused window's project container, if it runs inside
+    /// a `waft project` container.
+    pub fn focused_project(&self) -> Option<String> {
+        let guard = self.state.lock_or_recover();
+        match &guard.phase {
+            Phase::Active(a) => a.project.clone(),
+            _ => guard.last_focus.as_ref().and_then(|w| w.project.clone()),
+        }
     }
 
     /// Toggle tracking. Disabling closes the open interval; enabling seeds
@@ -146,6 +163,7 @@ impl ActivityPlugin {
                     title: None,
                     window_id: None,
                     workspace_id: None,
+                    project: None,
                 };
                 match std::mem::take(&mut guard.phase) {
                     Phase::Active(a) => Some(Interval {
@@ -154,6 +172,7 @@ impl ActivityPlugin {
                         title: Some(a.title.clone()),
                         window_id: a.window_id.clone(),
                         workspace_id: a.workspace_id,
+                        project: a.project.clone(),
                         start_ms: a.start_ms,
                         end_ms: now_ms,
                     }),
@@ -335,5 +354,59 @@ impl waft_plugin::Plugin for ActivityPlugin {
         // Can stop gracefully when not recording; the settings page will
         // respawn the plugin on demand via its entity subscription.
         !self.state.lock_or_recover().enabled
+    }
+}
+
+/// Project container attribution: find the `waft-proj-<name>.slice`
+/// component in a cgroup path (v2 unified hierarchy). `None` = the
+/// process does not run inside a project container.
+pub fn resolve_project_from_cgroup(cgroup: &str) -> Option<String> {
+    cgroup.split('/').find_map(|component| {
+        let name = component
+            .strip_prefix("waft-proj-")
+            .and_then(|rest| rest.strip_suffix(".slice"))?;
+        (!name.is_empty()).then(|| name.to_string())
+    })
+}
+
+/// Resolve the project from a process id via its `/proc/<pid>/cgroup`.
+pub fn project_for_pid(pid: i64) -> Option<String> {
+    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    resolve_project_from_cgroup(&cgroup)
+}
+
+#[cfg(test)]
+mod project_attribution_tests {
+    use super::resolve_project_from_cgroup;
+
+    #[test]
+    fn parses_project_slice_from_cgroup_path() {
+        let cgroup = "0::/user.slice/user-1000.slice/user@1000.service/waft.slice/waft-proj-joober.slice/run-p1-i2.scope";
+        assert_eq!(resolve_project_from_cgroup(cgroup).as_deref(), Some("joober"));
+    }
+
+    #[test]
+    fn no_project_without_slice() {
+        assert_eq!(resolve_project_from_cgroup("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-firefox.scope"), None);
+        assert_eq!(resolve_project_from_cgroup(""), None);
+    }
+
+    #[test]
+    fn ignores_unrelated_and_unnamed_slices() {
+        assert_eq!(
+            resolve_project_from_cgroup("0::/waft-proj.slice/x"),
+            None,
+            "unnamed project slice carries no project"
+        );
+        assert_eq!(
+            resolve_project_from_cgroup("0::/user-waft-proj-evil.slice/x"),
+            None,
+            "component must start exactly with the prefix"
+        );
+        assert_eq!(
+            resolve_project_from_cgroup("0::/waft-proj-kiwi.service/x"),
+            None,
+            "must end with .slice"
+        );
     }
 }

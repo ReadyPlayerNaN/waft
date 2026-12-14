@@ -34,6 +34,9 @@ pub struct Interval {
     pub title: Option<String>,
     pub window_id: Option<String>,
     pub workspace_id: Option<u64>,
+    /// Project container attribution (from the window's cgroup); `None`
+    /// for non-project windows and for idle/locked segments.
+    pub project: Option<String>,
     pub start_ms: i64,
     pub end_ms: i64,
 }
@@ -45,6 +48,8 @@ pub struct WindowRef {
     pub app_id: String,
     pub title: String,
     pub workspace_id: Option<u64>,
+    /// Project container the window's process runs in (from its cgroup).
+    pub project: Option<String>,
 }
 
 /// The in-progress interval, if any.
@@ -65,6 +70,7 @@ pub struct ActiveSession {
     pub title: String,
     pub window_id: Option<String>,
     pub workspace_id: Option<u64>,
+    pub project: Option<String>,
     pub start_ms: i64,
 }
 
@@ -160,6 +166,7 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
                             title: None,
                             window_id: None,
                             workspace_id: None,
+                    project: None,
                             start_ms: now_ms.saturating_sub(state.idle_threshold_s as i64 * 1000),
                             end_ms: now_ms,
                         }),
@@ -170,6 +177,7 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
                         title: window.title.clone(),
                         window_id: Some(window.id.clone()),
                         workspace_id: window.workspace_id,
+                        project: window.project.clone(),
                         start_ms: now_ms,
                     });
                     closed
@@ -207,6 +215,7 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
                         title,
                         window_id: active.window_id.clone(),
                         workspace_id: active.workspace_id,
+                        project: active.project.clone(),
                         start_ms: now_ms,
                     });
                     Some(closed)
@@ -255,6 +264,7 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
                         title: w.title,
                         window_id: Some(w.id),
                         workspace_id: w.workspace_id,
+                        project: w.project,
                         start_ms: now_ms,
                     }),
                     None => Phase::None,
@@ -274,6 +284,7 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
                     title: None,
                     window_id: None,
                     workspace_id: None,
+                    project: None,
                     start_ms: now_ms.saturating_sub(state.idle_threshold_s as i64 * 1000),
                     end_ms: now_ms,
                 }),
@@ -291,6 +302,7 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
                         title: w.title,
                         window_id: Some(w.id),
                         workspace_id: w.workspace_id,
+                        project: w.project,
                         start_ms: now_ms,
                     }),
                     None => Phase::None,
@@ -308,6 +320,7 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
                     title: None,
                     window_id: None,
                     workspace_id: None,
+                    project: None,
                     start_ms: now_ms.saturating_sub(state.idle_threshold_s as i64 * 1000),
                     end_ms: now_ms,
                 }),
@@ -317,6 +330,7 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
                     title: None,
                     window_id: None,
                     workspace_id: None,
+                    project: None,
                     start_ms: now_ms.saturating_sub(state.idle_threshold_s as i64 * 1000),
                     end_ms: now_ms,
                 }),
@@ -329,6 +343,7 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
 
 fn finish(active: ActiveSession, kind: IntervalKind, now_ms: i64) -> Interval {
     Interval {
+        project: active.project,
         kind,
         app_id: Some(active.app_id),
         title: Some(active.title),
@@ -353,6 +368,7 @@ mod tests {
             app_id: app.into(),
             title: title.into(),
             workspace_id: Some(1),
+            project: None,
         }
     }
 

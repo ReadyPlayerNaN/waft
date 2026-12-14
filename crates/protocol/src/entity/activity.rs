@@ -20,6 +20,10 @@ pub struct ActivityStatus {
     /// Title of the focused window, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_title: Option<String>,
+    /// Project container of the focused window, if any (`waft project`
+    /// container attribution; `None` for non-project windows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_project: Option<String>,
     /// Whether the session is currently idle (no input for the threshold).
     #[serde(default)]
     pub idle: bool,
@@ -54,6 +58,7 @@ mod tests {
             enabled: true,
             current_app_id: Some("firefox".into()),
             current_title: Some("Example - Mozilla Firefox".into()),
+            current_project: None,
             idle: false,
             locked: false,
             today_active_seconds: 3600,

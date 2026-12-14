@@ -11,6 +11,7 @@ path = "bin/waft-activity-daemon.rs"
 waft-plugin = { path = "../../crates/plugin" }
 waft-i18n = { path = "../../crates/i18n" }
 waft-protocol = { path = "../../crates/protocol" }
+waft-config = { path = "../../crates/config" }
 async-trait = "0.1"
 anyhow = "1"
 log = "0.4"

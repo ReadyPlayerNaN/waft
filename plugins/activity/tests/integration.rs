@@ -231,6 +231,7 @@ fn focus_events_record_intervals() {
         app_id: "firefox".to_string(),
         title: title.to_string(),
         workspace_id: Some(1),
+        project: None,
     };
 
     plugin.handle_event(store::Event::FocusChanged {
@@ -285,4 +286,99 @@ fn focus_events_record_intervals() {
         "recorded intervals must count toward today's total"
     );
     assert!(!cfg.exists(), "recording events must not rewrite settings");
+}
+
+#[test]
+fn project_from_window_ref_is_recorded() {
+    let (db, cfg, _sock) = test_paths("project");
+    let state = std::sync::Arc::new(std::sync::Mutex::new(State::new(true, true, 300, 30)));
+    let persist = Persist::open_at(&db, state.clone());
+    let (notifier, _notifier_rx) = EntityNotifier::new_pair();
+    let mut plugin = ActivityPlugin::new(state, persist.clone(), None, None, notifier);
+    plugin.config_path = cfg.to_path_buf();
+
+    plugin.handle_event(store::Event::FocusChanged {
+        window: store::WindowRef {
+            id: "7".to_string(),
+            app_id: "code".to_string(),
+            title: "README — project".to_string(),
+            workspace_id: Some(1),
+            project: Some("joober".to_string()),
+        },
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    plugin.handle_event(store::Event::FocusClosed);
+
+    let conn = rusqlite::Connection::open_with_flags(
+        &db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open db");
+    let project: Option<String> = conn
+        .query_row(
+            "SELECT project FROM intervals ORDER BY start_ms DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("select project");
+    assert_eq!(
+        project.as_deref(),
+        Some("joober"),
+        "interval must carry the project container attribution"
+    );
+    // The current mirror (open interval) carried it too while open —
+    // after FocusClosed the mirror must be empty.
+    let current: i64 = conn
+        .query_row("SELECT COUNT(*) FROM current", [], |row| row.get(0))
+        .expect("current count");
+    assert_eq!(current, 0);
+}
+
+/// Full attribution chain: a process actually running inside a
+/// `waft-proj-<name>.slice` resolves to the project via its cgroup.
+/// Skips gracefully when no systemd user session is available.
+#[test]
+fn project_resolves_from_real_slice_cgroup() {
+    let started = std::process::Command::new("systemd-run")
+        .args([
+            "--user",
+            "--quiet",
+            "--slice=waft-proj-test.slice",
+            "--unit=waft-project-attribution-probe",
+            "/bin/sleep",
+            "30",
+        ])
+        .output();
+    let Ok(output) = started else {
+        eprintln!("systemd-run unavailable — skipping");
+        return;
+    };
+    if !output.status.success() {
+        eprintln!("systemd-run failed — skipping");
+        return;
+    }
+    let pid = || -> u64 {
+        let out = std::process::Command::new("systemctl")
+            .args(["--user", "show", "-P", "MainPID", "waft-project-attribution-probe.service"])
+            .output()
+            .expect("systemctl show");
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse()
+            .expect("MainPID")
+    };
+    let pid = pid();
+    assert!(pid > 0, "probe service must have a main pid");
+
+    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).expect("read probe cgroup");
+    let resolved = waft_plugin_activity::resolve_project_from_cgroup(&cgroup);
+    assert_eq!(
+        resolved.as_deref(),
+        Some("test"),
+        "cgroup of a slice process must resolve to the project"
+    );
+
+    let _ = std::process::Command::new("systemctl")
+        .args(["--user", "stop", "waft-project-attribution-probe.service"])
+        .status();
 }

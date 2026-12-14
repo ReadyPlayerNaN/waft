@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use log::{info, warn};
 use waft_plugin::{EntityNotifier, StateLocker};
 use waft_plugin_activity::store::{self, Event, Phase, State};
-use waft_plugin_activity::{config, event_stream, idle, i18n, logind, ActivityPlugin};
+use waft_plugin_activity::{config, event_stream, idle, i18n, logind, project_for_pid, ActivityPlugin};
 
 fn main() -> anyhow::Result<()> {
     waft_plugin::PluginRunner::new(
@@ -26,35 +26,53 @@ fn main() -> anyhow::Result<()> {
 /// from this cache; without it focus switches between already-open
 /// windows would record intervals with empty app_id and title (niri does
 /// NOT resend WindowOpenedOrChanged on a plain focus switch).
-#[derive(Default)]
-struct WindowCache(std::collections::HashMap<u64, store::WindowRef>);
+struct WindowCache {
+    /// Project attribution is opt-in: it activates only when at least one
+    /// `[[projects]]` entry exists in the main config. Without it the
+    /// plugin never reads `/proc` and every row stays unassigned.
+    projects_enabled: bool,
+    windows: std::collections::HashMap<u64, store::WindowRef>,
+}
 
 impl WindowCache {
+    fn new(projects_enabled: bool) -> Self {
+        Self {
+            projects_enabled,
+            windows: Default::default(),
+        }
+    }
+
     fn sync(&mut self, windows: &[event_stream::WindowInfo]) {
-        self.0.clear();
+        self.windows.clear();
         for w in windows {
             self.upsert(w);
         }
     }
 
     fn upsert(&mut self, w: &event_stream::WindowInfo) {
-        self.0.insert(
+        let project = if self.projects_enabled {
+            w.pid.and_then(project_for_pid)
+        } else {
+            None
+        };
+        self.windows.insert(
             w.id,
             store::WindowRef {
                 id: w.id.to_string(),
                 app_id: w.app_id.clone(),
                 title: w.title.clone(),
                 workspace_id: w.workspace_id,
+                project,
             },
         );
     }
 
     fn closed(&mut self, id: u64) {
-        self.0.remove(&id);
+        self.windows.remove(&id);
     }
 
     fn renamed(&mut self, id: u64, title: &str) {
-        if let Some(w) = self.0.get_mut(&id) {
+        if let Some(w) = self.windows.get_mut(&id) {
             w.title = title.to_string();
         }
     }
@@ -62,7 +80,7 @@ impl WindowCache {
     /// Metadata for a focused window id; `None` for unknown ids (the
     /// caller skips the event instead of recording empty metadata).
     fn focus(&self, id: u64) -> Option<store::WindowRef> {
-        self.0.get(&id).cloned()
+        self.windows.get(&id).cloned()
     }
 }
 
@@ -91,6 +109,7 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
         .flatten();
     if let Some(window) = focus {
         state.lock_or_recover().last_focus = Some(store::WindowRef {
+            project: window.pid.and_then(project_for_pid),
             id: window.id.to_string(),
             app_id: window.app_id,
             title: window.title,
@@ -132,7 +151,9 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
         let persist = persist.clone();
         let notifier = notifier.clone();
         tokio::spawn(async move {
-            let mut window_cache = WindowCache::default();
+            let projects_enabled =
+                !waft_config::Config::load().projects.is_empty();
+            let mut window_cache = WindowCache::new(projects_enabled);
             while let Ok(event) = niri_rx.recv_async().await {
                 match event {
                     event_stream::NiriEvent::WindowsChanged { windows } => {
@@ -275,13 +296,38 @@ mod tests {
             title: title.to_string(),
             app_id: app.to_string(),
             workspace_id: Some(1),
+            pid: None,
             focused,
         }
     }
 
     #[test]
+    fn cache_resolves_project_from_window_pid() {
+        let mut cache = WindowCache::new(true);
+        // This test process is not inside a project slice, so the
+        // attribution must stay empty; the pid plumbing itself is
+        // exercised (no panic, no fabricated project).
+        let mut w = window(5, "code", "Readme", true);
+        w.pid = Some(std::process::id() as i64);
+        cache.upsert(&w);
+        let focus = cache.focus(5).expect("cached");
+        assert_eq!(focus.project, None);
+    }
+
+    #[test]
+    fn project_attribution_is_opt_in() {
+        // Feature off (no [[projects]] configured): pid is present, but
+        // no /proc read happens and the window stays unassigned.
+        let mut cache = WindowCache::new(false);
+        let mut w = window(6, "code", "Readme", true);
+        w.pid = Some(std::process::id() as i64);
+        cache.upsert(&w);
+        assert_eq!(cache.focus(6).expect("cached").project, None);
+    }
+
+    #[test]
     fn focus_resolves_metadata_from_cache() {
-        let mut cache = WindowCache::default();
+        let mut cache = WindowCache::new(false);
         cache.sync(&[window(1, "Alacritty", "vim", true), window(2, "firefox", "FF", false)]);
 
         // Plain focus switch: only the id arrives, the cache supplies the
@@ -296,7 +342,7 @@ mod tests {
 
     #[test]
     fn upsert_rename_close_maintain_the_cache() {
-        let mut cache = WindowCache::default();
+        let mut cache = WindowCache::new(false);
         cache.upsert(&window(5, "app", "old", false));
         cache.renamed(5, "new");
         assert_eq!(cache.focus(5).expect("alive").title, "new");
@@ -307,10 +353,11 @@ mod tests {
 
     #[test]
     fn sync_replaces_the_snapshot() {
-        let mut cache = WindowCache::default();
+        let mut cache = WindowCache::new(false);
         cache.upsert(&window(9, "stale", "stale", false));
         cache.sync(&[window(1, "a", "t", false)]);
         assert!(cache.focus(9).is_none(), "windows gone from the snapshot drop out");
         assert_eq!(cache.focus(1).expect("fresh").app_id, "a");
     }
 }
+

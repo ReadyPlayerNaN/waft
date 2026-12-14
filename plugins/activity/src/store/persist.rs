@@ -36,6 +36,7 @@ pub struct CurrentRow {
     pub title: Option<String>,
     pub window_id: Option<String>,
     pub workspace_id: Option<u64>,
+    pub project: Option<String>,
     pub start_ms: i64,
     pub category: String,
 }
@@ -67,7 +68,8 @@ fn open(path: &std::path::Path) -> Result<Connection> {
              workspace_id INTEGER,
              start_ms INTEGER NOT NULL,
              end_ms INTEGER NOT NULL,
-             category TEXT NOT NULL DEFAULT 'other'
+             category TEXT NOT NULL DEFAULT 'other',
+             project TEXT
          );
          CREATE INDEX IF NOT EXISTS idx_intervals_start ON intervals(start_ms);
          CREATE INDEX IF NOT EXISTS idx_intervals_end ON intervals(end_ms);
@@ -79,7 +81,8 @@ fn open(path: &std::path::Path) -> Result<Connection> {
              window_id TEXT,
              workspace_id INTEGER,
              start_ms INTEGER NOT NULL,
-             category TEXT NOT NULL DEFAULT 'other'
+             category TEXT NOT NULL DEFAULT 'other',
+             project TEXT
          );",
     )?;
     migrate(&conn)?;
@@ -100,6 +103,19 @@ fn migrate(conn: &Connection) -> Result<()> {
                 [],
             )?;
             log::info!("[activity/persist] added category column to {table}");
+        }
+    }
+    // Project container attribution (waft project containers); `NULL`
+    // means the window was not launched inside a project.
+    for table in ["intervals", "current"] {
+        let has_project: bool = conn
+            .prepare(&format!("PRAGMA table_info({table})"))?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == "project");
+        if !has_project {
+            conn.execute(&format!("ALTER TABLE {table} ADD COLUMN project TEXT"), [])?;
+            log::info!("[activity/persist] added project column to {table}");
         }
     }
     // Notes are viewer-authored free text; the plugin never reads them but
@@ -215,6 +231,7 @@ impl Persist {
                     title: guard.log_titles.then(|| a.title.clone()),
                     window_id: a.window_id.clone(),
                     workspace_id: a.workspace_id,
+                    project: a.project.clone(),
                     start_ms: a.start_ms,
                 }),
                 Phase::Idle => Some(CurrentRow {
@@ -224,6 +241,7 @@ impl Persist {
                     title: None,
                     window_id: None,
                     workspace_id: None,
+                    project: None,
                     start_ms: now_less_threshold(&guard),
                 }),
                 Phase::Locked => Some(CurrentRow {
@@ -233,6 +251,7 @@ impl Persist {
                     title: None,
                     window_id: None,
                     workspace_id: None,
+                    project: None,
                     start_ms: now_less_threshold(&guard),
                 }),
                 Phase::None => None,
@@ -272,8 +291,8 @@ impl Persist {
             return;
         };
         let result = conn.execute(
-            "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category, project)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
                 kind_str(interval.kind),
                 interval.app_id,
@@ -283,6 +302,7 @@ impl Persist {
                 interval.start_ms,
                 interval.end_ms,
                 category,
+                interval.project,
             ],
         );
         if let Err(e) = result {
@@ -400,11 +420,11 @@ fn write_current(conn: &Connection, current: Option<&CurrentRow>) -> Result<()> 
     match current {
         Some(row) => {
             conn.execute(
-                "INSERT INTO current (id, kind, app_id, title, window_id, workspace_id, start_ms, category)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO current (id, kind, app_id, title, window_id, workspace_id, start_ms, category, project)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET
                      kind = ?1, app_id = ?2, title = ?3, window_id = ?4,
-                     workspace_id = ?5, start_ms = ?6, category = ?7",
+                     workspace_id = ?5, start_ms = ?6, category = ?7, project = ?8",
                 rusqlite::params![
                     kind_str(row.kind),
                     row.app_id,
@@ -412,7 +432,8 @@ fn write_current(conn: &Connection, current: Option<&CurrentRow>) -> Result<()> 
                     row.window_id,
                     row.workspace_id.map(|w| w as i64),
                     row.start_ms,
-                    row.category
+                    row.category,
+                    row.project
                 ],
             )?;
         }
@@ -425,7 +446,7 @@ fn write_current(conn: &Connection, current: Option<&CurrentRow>) -> Result<()> 
 
 fn recover_current(conn: &Connection, now_ms: i64) -> Result<()> {
     let row = conn.query_row(
-        "SELECT kind, app_id, title, window_id, workspace_id, start_ms, category FROM current WHERE id = 1",
+        "SELECT kind, app_id, title, window_id, workspace_id, start_ms, category, project FROM current WHERE id = 1",
         [],
         |row| {
             Ok(CurrentRow {
@@ -436,6 +457,7 @@ fn recover_current(conn: &Connection, now_ms: i64) -> Result<()> {
                 workspace_id: row.get::<_, Option<i64>>(4)?.map(|v| v as u64),
                 start_ms: row.get(5)?,
                 category: row.get(6)?,
+                project: row.get(7)?,
             })
         },
     );
@@ -444,8 +466,8 @@ fn recover_current(conn: &Connection, now_ms: i64) -> Result<()> {
     };
     let end = row.start_ms.max(now_ms);
     conn.execute(
-        "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category)
-         SELECT kind, app_id, title, window_id, workspace_id, start_ms, ?1, category FROM current WHERE id = 1",
+        "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category, project)
+         SELECT kind, app_id, title, window_id, workspace_id, start_ms, ?1, category, project FROM current WHERE id = 1",
         [end],
     )?;
     conn.execute("DELETE FROM current WHERE id = 1", [])?;
@@ -479,6 +501,7 @@ pub fn current_from_active(
         title: log_titles.then(|| a.title.clone()),
         window_id: a.window_id.clone(),
         workspace_id: a.workspace_id,
+        project: a.project.clone(),
         start_ms: a.start_ms,
     }
 }
@@ -537,6 +560,7 @@ mod tests {
                 title: None,
                 window_id: None,
                 workspace_id: None,
+                project: None,
                 start_ms: now - start,
                 end_ms: now - end,
             });
@@ -631,6 +655,7 @@ mod tests {
             title: None,
             window_id: Some("1".into()),
             workspace_id: Some(2),
+            project: Some("joober".into()),
             start_ms: 1000,
         };
         write_current(&conn, Some(&row)).expect("upsert");

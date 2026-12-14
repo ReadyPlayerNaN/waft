@@ -41,6 +41,10 @@ pub struct WindowInfo {
     pub app_id: String,
     #[serde(default)]
     pub workspace_id: Option<u64>,
+    /// Owning process (from niri's window object); the project container
+    /// attribution reads its `/proc/<pid>/cgroup`.
+    #[serde(default)]
+    pub pid: Option<i64>,
     #[serde(default, rename = "is_focused")]
     pub focused: bool,
 }
