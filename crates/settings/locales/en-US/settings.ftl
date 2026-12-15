@@ -766,3 +766,6 @@ activity-work-apps-remove = Remove from work
 activity-today-work = Work today
 
 projects-save-failed = Saving failed: { $error }
+
+projects-delete-confirm-title = Remove project?
+projects-delete-confirm-body = The “{ $name }” entry (browser, environment, workspace) will be removed from the configuration. Recorded history keeps its rows.

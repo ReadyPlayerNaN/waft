@@ -207,13 +207,49 @@ impl ProjectsPage {
                     dialog.present(&root_ref);
                 }
                 ProjectRowOutput::Delete => {
-                    let mut s = state_for_output.borrow_mut();
-                    if idx < s.entries.len() {
-                        s.entries.remove(idx);
-                    }
-                    let entries = s.entries.clone();
-                    drop(s);
-                    Self::save_and_reconcile(&state_for_output, &entries, &config_path, &root_ref);
+                    // Confirmation first: the entry (browser/env/workspace
+                    // setup) is config-only and hard to reconstruct; DB
+                    // history keeps its rows either way.
+                    let name = {
+                        let s = state_for_output.borrow();
+                        s.entries.get(idx).map(|e| e.name.clone())
+                    };
+                    let Some(name) = name else {
+                        return;
+                    };
+                    let dialog = adw::AlertDialog::builder()
+                        .heading(t("projects-delete-confirm-title"))
+                        .body(t_args("projects-delete-confirm-body", &[("name", &name)]))
+                        .close_response("cancel")
+                        .default_response("cancel")
+                        .build();
+                    dialog.add_response("cancel", &t("notif-cancel"));
+                    dialog.add_response("delete", &t("projects-delete"));
+                    dialog.set_response_appearance(
+                        "delete",
+                        adw::ResponseAppearance::Destructive,
+                    );
+                    let state_for_confirm = state_for_output.clone();
+                    let config_path = config_path.clone();
+                    let root_for_confirm = root_ref.clone();
+                    dialog.connect_response(None, move |_, response| {
+                        if response != "delete" {
+                            return;
+                        }
+                        let mut s = state_for_confirm.borrow_mut();
+                        if idx < s.entries.len() {
+                            s.entries.remove(idx);
+                        }
+                        let entries = s.entries.clone();
+                        drop(s);
+                        Self::save_and_reconcile(
+                            &state_for_confirm,
+                            &entries,
+                            &config_path,
+                            &root_for_confirm,
+                        );
+                    });
+                    dialog.present(Some(&root_ref));
                 }
             });
 

@@ -761,3 +761,6 @@ activity-work-apps-remove = Odebrat z práce
 activity-today-work = Práce dnes
 
 projects-save-failed = Uložení selhalo: { $error }
+
+projects-delete-confirm-title = Odebrat projekt?
+projects-delete-confirm-body = Položka „{ $name }“ (prohlížeč, prostředí, pracovní plocha) bude odstraněna z konfigurace. Zaznamenaná historie si své řádky ponechá.

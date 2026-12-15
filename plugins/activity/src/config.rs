@@ -97,8 +97,26 @@ pub fn save_at(path: &std::path::Path, config: &ActivityConfig) {
     }
     match toml::to_string_pretty(config) {
         Ok(text) => {
-            if let Err(e) = std::fs::write(path, text) {
-                log::warn!("[activity/config] write failed: {e}");
+            // Atomic replace: a plain truncate-write leaves a corrupt
+            // TOML behind if the process dies mid-write, and the config
+            // watch would then read defaults and push them over the
+            // live state (threshold/retention reset). Same pattern as
+            // waft_config::save_projects.
+            let tmp = path.with_extension("toml.tmp");
+            if let Err(e) = std::fs::write(&tmp, &text) {
+                log::warn!("[activity/config] tmp write failed: {e}");
+                return;
+            }
+            if let Ok(meta) = std::fs::metadata(path) {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &tmp,
+                    std::fs::Permissions::from_mode(meta.permissions().mode()),
+                );
+            }
+            if let Err(e) = std::fs::rename(&tmp, path) {
+                log::warn!("[activity/config] replace failed: {e}");
+                let _ = std::fs::remove_file(&tmp);
             }
         }
         Err(e) => log::warn!("[activity/config] serialize failed: {e}"),
@@ -108,6 +126,34 @@ pub fn save_at(path: &std::path::Path, config: &ActivityConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_at_replaces_atomically_without_tmp_leftover() {
+        let dir = std::env::temp_dir().join(format!(
+            "waft-activity-cfg-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("activity.toml");
+        std::fs::write(&path, "enabled = true\n").expect("seed");
+        let cfg = ActivityConfig {
+            enabled: false,
+            idle_threshold_s: 300,
+            log_titles: true,
+            retention_days: 14,
+            work_apps: vec!["code".into()],
+        };
+        save_at(&path, &cfg);
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("idle_threshold_s = 300"));
+        assert!(text.contains("enabled = false"));
+        assert!(!path.with_extension("toml.tmp").exists(), "tmp consumed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn defaults_are_opt_in() {
