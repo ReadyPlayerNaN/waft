@@ -178,7 +178,11 @@ mod tests {
         path.to_str().expect("fixture path").into()
     }
     async fn reaped(lifecycle: &GoaLifecycle) {
-        tokio::time::timeout(Duration::from_secs(2), async {
+        // The deadline must survive a full-workspace parallel test storm
+        // (a 2 s deadline elapsed once in ~15 runs); the 10 ms poll tick
+        // stays cheap. Deadlines here are wedged-supervision insurance,
+        // not timing assumptions.
+        tokio::time::timeout(Duration::from_secs(10), async {
             while !lifecycle.state.lock_or_recover().launch_targets.is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -270,7 +274,7 @@ mod tests {
                 .launch_program(SettingsTarget::Generic, &program)
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             while lifecycle.state.lock_or_recover().launch_targets.is_empty() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -295,7 +299,7 @@ mod tests {
     }
     #[tokio::test]
     async fn hundred_children_are_reaped_and_duplicate_slots_return_to_baseline() {
-        tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::time::timeout(Duration::from_secs(180), async {
             let (notifier, _receiver) = waft_plugin::EntityNotifier::new_pair();
             let lifecycle = GoaLifecycle::new(notifier);
             for _ in 0..100 {
