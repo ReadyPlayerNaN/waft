@@ -433,6 +433,10 @@ pub fn run() -> anyhow::Result<()> {
             let usage_for_refresh = usage_cache.clone();
             let query_for_refresh = current_query.clone();
             let win_for_refresh = win.clone();
+            // One config save emits several inotify events; even with the
+            // plugin-side burst drain, skip identical lists so redundant
+            // pushes never re-run the query.
+            let last_names: Rc<RefCell<Option<Vec<String>>>> = Rc::new(RefCell::new(None));
             entity_store.subscribe_type(
                 entity::activity::PROJECT_CONFIG_ENTITY_TYPE,
                 move || {
@@ -445,9 +449,17 @@ pub fn run() -> anyhow::Result<()> {
                             list.projects.iter().map(|p| p.name.clone()).collect()
                         })
                         .unwrap_or_default();
-                    if !names.is_empty() {
-                        index_ref.borrow_mut().set_project_names(&names);
+                    if names.is_empty() {
+                        return;
                     }
+                    {
+                        let mut last = last_names.borrow_mut();
+                        if last.as_ref() == Some(&names) {
+                            return;
+                        }
+                        *last = Some(names.clone());
+                    }
+                    index_ref.borrow_mut().set_project_names(&names);
                     // Re-run the current query so new entries appear
                     // without user input.
                     let win = win_for_refresh.clone();

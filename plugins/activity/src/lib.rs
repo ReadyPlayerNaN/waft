@@ -41,6 +41,10 @@ pub struct ActivityPlugin {
     /// Where `handle_action` persists settings. Tests point this at an
     /// isolated file; the default is `~/.config/waft/activity.toml`.
     pub config_path: std::path::PathBuf,
+    /// Cached `[[projects]]` snapshot keyed by config mtime: entity
+    /// polls happen on every ticker tick and focus event, and re-parsing
+    /// the TOML each time is wasted work when nothing changed.
+    projects_cache: StdMutex<Option<(std::time::SystemTime, Vec<ProjectEntry>)>>,
 }
 
 impl ActivityPlugin {
@@ -59,6 +63,7 @@ impl ActivityPlugin {
             notifier,
             config_path: config::config_path()
                 .unwrap_or_else(|| std::path::PathBuf::from("/nonexistent/activity.toml")),
+            projects_cache: StdMutex::new(None),
         }
     }
 
@@ -126,20 +131,39 @@ impl ActivityPlugin {
         )
     }
 
-    /// Snapshot of `[[projects]]` from the config. Read on every entity
-    /// poll; the config watch thread signals `notify()` so changes reach
-    /// subscribers without a plugin restart.
+    /// Snapshot of `[[projects]]` from the config. The config watch
+    /// thread signals `notify()` on change so edits reach subscribers
+    /// without a plugin restart. Reads are cached by mtime: entity polls
+    /// happen on every ticker tick and focus event.
     pub fn project_config_entity(&self) -> Entity {
-        let projects: Vec<ProjectEntry> = waft_config::Config::load()
-            .projects
-            .iter()
-            .map(|p| ProjectEntry {
-                name: p.name.clone(),
-                workspace: p.workspace.clone(),
-                browser: p.browser.clone(),
-                env: p.env.clone(),
-            })
-            .collect();
+        let mut cache = self
+            .projects_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let main_config = waft_config::Config::config_path();
+        let mtime = main_config
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+        let projects = match (&mtime, cache.as_ref()) {
+            (Some(m), Some((cached_m, cached))) if cached_m == m => cached.clone(),
+            _ => {
+                let fresh: Vec<ProjectEntry> = waft_config::Config::load()
+                    .projects
+                    .iter()
+                    .map(|p| ProjectEntry {
+                        name: p.name.clone(),
+                        workspace: p.workspace.clone(),
+                        browser: p.browser.clone(),
+                        env: p.env.clone(),
+                    })
+                    .collect();
+                if let Some(m) = mtime {
+                    *cache = Some((m, fresh.clone()));
+                }
+                fresh
+            }
+        };
         let list = ProjectList { projects };
         Entity::new(
             Urn::new("activity", PROJECT_CONFIG_ENTITY_TYPE, "current"),

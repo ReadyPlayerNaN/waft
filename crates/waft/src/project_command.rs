@@ -360,9 +360,9 @@ fn open_impl(name: &str, args: &[String]) -> Result<(), String> {
             name.to_string(),
             "--".to_string(),
         ];
-        // Re-exec this same entrypoint inside the scope; `exec` applies
-        // the redirect env and spawns the browser template with the
-        // requested arguments.
+        // Re-enter through `project exec` inside the scope: exec applies
+        // the redirect env and spawns the ALREADY-expanded command
+        // directly — no template re-expansion, no argument duplication.
         systemd_args.extend(browser.iter().cloned());
         systemd_args.extend(args.iter().cloned());
         let mut cmd = StdCommand::new("systemd-run");

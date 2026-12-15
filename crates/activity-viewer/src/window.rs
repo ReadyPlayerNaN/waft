@@ -404,6 +404,7 @@ struct ViewState {
     batch_menu_button: gtk::MenuButton,
     batch_work_item: gtk::Button,
     batch_other_item: gtk::Button,
+    batch_project_item: gtk::Button,
     batch_note_item: gtk::Button,
     batch_tag_item: gtk::Button,
     batch_group_item: gtk::Button,
@@ -494,6 +495,7 @@ impl ViewState {
         let has_rows = count > 0;
         self.batch_delete_button.set_sensitive(has_rows);
         self.batch_menu_button.set_sensitive(has_rows);
+        self.batch_project_item.set_sensitive(has_rows);
         self.batch_note_item.set_sensitive(has_rows);
         self.batch_tag_item.set_sensitive(has_rows);
         // Group needs two or more rows and none of them may already
@@ -1910,6 +1912,23 @@ impl ViewState {
             }
         }
 
+        // Batch "Projekt…" editor: assign/rename the project container on
+        // the whole selection (parity with the single-row menu).
+        let project = gtk::Button::builder()
+            .label(t("viewer-batch-project"))
+            .css_classes(["flat"])
+            .build();
+        {
+            let state = self.clone();
+            let popover = popover.clone();
+            let ids = self.selected_ids();
+            project.connect_clicked(move |_| {
+                popover.popdown();
+                state.open_project_editor(ids.clone());
+            });
+        }
+        container.append(&project);
+
         if single {
         let note = gtk::Button::builder()
             .label(if has_note {
@@ -3245,6 +3264,9 @@ impl ActivityViewerWindow {
         let batch_other_item = gtk::Button::builder()
             .label(t("viewer-batch-other"))
             .build();
+        let batch_project_item = gtk::Button::builder()
+            .label(t("viewer-batch-project"))
+            .build();
         let batch_note_item = gtk::Button::builder()
             .label(t("viewer-note-title"))
             .build();
@@ -3278,6 +3300,7 @@ impl ActivityViewerWindow {
                 .build();
             container.append(&batch_work_item);
             container.append(&batch_other_item);
+            container.append(&batch_project_item);
             container.append(&batch_note_item);
             container.append(&batch_tag_item);
             container.append(&batch_group_item);
@@ -3345,6 +3368,7 @@ impl ActivityViewerWindow {
             batch_menu_button,
             batch_work_item,
             batch_other_item,
+            batch_project_item,
             batch_note_item,
             batch_tag_item: batch_tag_item.clone(),
             batch_group_item: batch_group_item.clone(),
@@ -3975,6 +3999,15 @@ impl ActivityViewerWindow {
                 if db::set_category_many(&ids, "other").is_ok() {
                     s.mutate_finished();
                 }
+            });
+            let s = state.clone();
+            let project = s.batch_project_item.clone();
+            project.connect_clicked(move |_| {
+                let ids = s.selected_ids();
+                if ids.is_empty() {
+                    return;
+                }
+                s.open_project_editor(ids);
             });
             let s = state.clone();
             let note = s.batch_note_item.clone();
