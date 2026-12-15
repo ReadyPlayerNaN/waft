@@ -302,6 +302,28 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
 /// produces IN_MOVED_TO/IN_CREATE on the directory, not IN_MODIFY on the
 /// file). Runs on its own OS thread; a watch failure disables live updates
 /// but never the daemon.
+/// Block until the inotify fd has data to read (poll(2), no timeout).
+/// The `inotify` crate hands out non-blocking descriptors, so callers
+/// must wait here; reading without data would busy-loop on `EAGAIN`.
+fn poll_inotify_wait(ino: &inotify::Inotify) {
+    use std::os::fd::AsRawFd;
+    let mut fds = [libc::pollfd {
+        fd: ino.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    // Poll without timeout; EINTR (signal) is fine, we just re-poll via
+    // the caller's loop. Errors other than EINTR leave immediately — the
+    // subsequent read reports the real failure.
+    loop {
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 1, -1) };
+        if rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return;
+    }
+}
+
 fn spawn_config_watch(
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     notifier: EntityNotifier,
@@ -365,6 +387,11 @@ fn spawn_config_watch(
                 apply("changed");
                 let mut buffer = [0u8; 4096];
                 loop {
+                    // `Inotify::new()` backs the fd with NON-blocking I/O:
+                    // `read_events` returns `WouldBlock` instead of waiting.
+                    // Sleep to the next event boundary with poll(2) — a
+                    // bare read loop would spin on EAGAIN and burn a core.
+                    poll_inotify_wait(&ino);
                     match ino.read_events(&mut buffer) {
                         Ok(events) => {
                             let mut ignored = false;
