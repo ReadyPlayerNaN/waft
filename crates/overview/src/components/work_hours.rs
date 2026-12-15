@@ -65,12 +65,5 @@ impl WorkHoursComponent {
 
 /// `1 h 25 min` / `25 min` / `0 min`.
 fn format_work_seconds(seconds: u64) -> String {
-    let total_minutes = seconds / 60;
-    let hours = total_minutes / 60;
-    let minutes = total_minutes % 60;
-    if hours > 0 {
-        format!("{hours} h {minutes} min")
-    } else {
-        format!("{minutes} min")
-    }
+    waft_ui_gtk::fmt::duration_hm((seconds / 60) as i64)
 }

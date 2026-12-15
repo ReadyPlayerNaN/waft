@@ -104,6 +104,18 @@ fn use_selected_mode(selected_date: Option<NaiveDate>, today_date: NaiveDate) ->
     selected_date.is_some_and(|d| d != today_date)
 }
 
+/// Local wall-clock `YYYY-MM-DD HH:MM` for log lines; empty when the
+/// timestamp is out of range.
+fn fmt_log_ts(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 fn filter_window(
     selected_date: Option<NaiveDate>,
     local_now: chrono::DateTime<chrono::Local>,
@@ -440,18 +452,8 @@ impl AgendaComponent {
 
         log::info!(
             "[agenda] filter window: [{}, {}), {} total entities",
-            chrono::DateTime::from_timestamp(filter_start, 0)
-                .map(|dt| dt
-                    .with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M")
-                    .to_string())
-                .unwrap_or_default(),
-            chrono::DateTime::from_timestamp(filter_end, 0)
-                .map(|dt| dt
-                    .with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d %H:%M")
-                    .to_string())
-                .unwrap_or_default(),
+            fmt_log_ts(filter_start),
+            fmt_log_ts(filter_end),
             entities.len()
         );
         let mut entities: Vec<_> = entities
@@ -459,13 +461,7 @@ impl AgendaComponent {
             .filter(|(_, event)| {
                 let passes = event.start_time < filter_end && event.end_time > filter_start;
                 if !passes {
-                    let start = chrono::DateTime::from_timestamp(event.start_time, 0)
-                        .map(|dt| {
-                            dt.with_timezone(&chrono::Local)
-                                .format("%Y-%m-%d %H:%M")
-                                .to_string()
-                        })
-                        .unwrap_or_default();
+                    let start = fmt_log_ts(event.start_time);
                     log::info!(
                         "[agenda] filtered out {:?} starting {}",
                         event.summary,

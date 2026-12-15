@@ -11,6 +11,21 @@ use std::path::PathBuf;
 use chrono::{Datelike, NaiveDate, TimeZone};
 
 /// Database location (`~/.local/state/waft/activity.db`).
+/// Open a database read-only for viewer queries. `None` = cannot open
+/// (missing/locked/corrupt); callers fall back to their own empty shape.
+fn open_read_only(path: &std::path::Path) -> Option<rusqlite::Connection> {
+    match rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) {
+        Ok(conn) => Some(conn),
+        Err(e) => {
+            log::warn!("[activity-viewer] cannot open {path:?}: {e}");
+            None
+        }
+    }
+}
+
 /// Guard shared by the default-database wrappers: resolve `db_path()`
 /// or fail the call with the standard "no state directory" error.
 /// (The `Vec`-returning readers keep explicit guards — different
@@ -139,15 +154,8 @@ pub fn load_range_at(
     tags: &[String],
     project: &ProjectFilter,
 ) -> RangeData {
-    let conn = match rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) {
-        Ok(conn) => conn,
-        Err(e) => {
-            log::warn!("[activity-viewer] cannot open {path:?}: {e}");
-            return RangeData::default();
-        }
+    let Some(conn) = open_read_only(path) else {
+        return RangeData::default();
     };
 
     let (lower, upper) = range_bounds_ms(from, to);
@@ -579,10 +587,7 @@ pub fn set_project_many(ids: &[i64], project: Option<&str>) -> Result<usize, Str
 /// Distinct project names present in the log (viewer filter/editor lists).
 /// Empty strings read as absent (recording bug tolerance).
 pub fn distinct_projects_at(path: &std::path::Path) -> Vec<String> {
-    let Ok(conn) = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) else {
+    let Some(conn) = open_read_only(path) else {
         return Vec::new();
     };
     let has: bool = conn
@@ -666,13 +671,7 @@ fn ensure_tag_tables(conn: &rusqlite::Connection) -> Result<(), String> {
 /// All tag names, most used first, then alphabetically. An empty list
 /// also results when the database predates the tag tables.
 pub fn list_tags() -> Vec<String> {
-    let Some(path) = db_path() else {
-        return Vec::new();
-    };
-    let Ok(conn) = rusqlite::Connection::open_with_flags(
-        &path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) else {
+    let Some(conn) = db_path().as_deref().and_then(open_read_only) else {
         return Vec::new();
     };
     let Ok(mut stmt) = conn.prepare(
@@ -700,10 +699,7 @@ pub fn tags_for_interval(id: i64) -> Vec<String> {
 
 /// [`tags_for_interval`] on an explicit database path.
 pub fn tags_for_interval_at(path: &std::path::Path, id: i64) -> Vec<String> {
-    let Ok(conn) = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) else {
+    let Some(conn) = open_read_only(path) else {
         return Vec::new();
     };
     let Ok(mut stmt) = conn.prepare(
@@ -960,10 +956,7 @@ pub fn fetch_full_at(path: &std::path::Path, ids: &[i64]) -> Vec<FullInterval> {
     if ids.is_empty() {
         return Vec::new();
     }
-    let Ok(conn) = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    ) else {
+    let Some(conn) = open_read_only(path) else {
         return Vec::new();
     };
     let columns: Vec<String> = conn
