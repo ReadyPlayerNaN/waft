@@ -417,31 +417,38 @@ mod tests {
         assert_eq!(err.to_string(), "daemon disconnected");
     }
 
-    #[test]
-    fn daemon_socket_path_from_env() {
-        // This test just validates the path construction logic.
-        // In real use, XDG_RUNTIME_DIR is always set on Linux.
-        let path = daemon_socket_path();
-        if std::env::var("XDG_RUNTIME_DIR").is_ok() {
-            let path = path.expect("expected value");
-            assert!(path.to_string_lossy().contains("waft/daemon.sock"));
-        } else {
-            assert!(matches!(path, Err(WaftClientError::SocketNotFound)));
-        }
-    }
-
+    // One test owning the process env. These used to be two separate
+    // tests racing in parallel threads on the SHARED env: the reader
+    // checked `XDG_RUNTIME_DIR` and then read it again inside
+    // `daemon_socket_path`, so a concurrent remove/re-add between the
+    // two reads sent it down the wrong assert branch (flaked ~1 in 15
+    // full-workspace runs). Never split env-mutating and env-reading
+    // checks into parallel tests.
     #[test]
     #[allow(unsafe_code)]
-    fn socket_not_found_when_no_runtime_dir() {
-        // Verify that a missing runtime dir yields SocketNotFound
+    fn socket_path_env_handling() {
         let saved = std::env::var("XDG_RUNTIME_DIR").ok();
-        // Safety: test-only, single-threaded context
+
+        // Runtime dir present -> socket lives under waft/
+        let dir = std::path::Path::new("/run/user/4242");
+        // Safety: test-only, env owned by this test
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir) };
+        let path = daemon_socket_path().expect("path with runtime dir set");
+        assert!(path.to_string_lossy().contains("waft/daemon.sock"));
+
+        // Runtime dir missing -> SocketNotFound
+        // Safety: test-only, env owned by this test
         unsafe { std::env::remove_var("XDG_RUNTIME_DIR") };
         let result = daemon_socket_path();
-        if let Some(dir) = saved {
-            // Safety: restoring the original value
-            unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir) };
-        }
         assert!(matches!(result, Err(WaftClientError::SocketNotFound)));
+
+        // Restore exactly what was there before (also when absent).
+        if let Some(dir) = saved {
+            // Safety: test-only, env owned by this test
+            unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir) };
+        } else {
+            // Safety: test-only, env owned by this test
+            unsafe { std::env::remove_var("XDG_RUNTIME_DIR") };
+        }
     }
 }
