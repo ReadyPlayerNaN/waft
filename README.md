@@ -112,6 +112,10 @@ env = { MOZ_APP_REMOTINGNAME = "waterfox-demo" }    # extra environment for ever
 - **CLI**: `waft project run <name> -- <cmd>` (run in slice), `waft project
   open <name> [args…]` (browser via shim), `waft project ls`, `waft project
   close <name>`, `waft project exec <name> -- <cmd>`.
+- **Isolated dirs**: project processes get redirected `XDG_CONFIG_HOME`,
+  `XDG_DATA_HOME` **and** `XDG_CACHE_HOME` (under the project dir) plus a
+  `bin/` first on PATH with the `xdg-open` shim. Browser/link stderr is
+  capped-rotated in `log/open.log` (`open.log` -> `open.log.1` at 5 MiB).
 - **Attribution**: with at least one project configured, the activity
   plugin resolves the focused window's project from its cgroup and
   records it with intervals (opt-in; no projects configured = no reads).
