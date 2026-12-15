@@ -449,6 +449,9 @@ struct ViewState {
     report_button: gtk::Button,
     export_json_item: gtk::Button,
     /// Undo history (most recent last) and its header button.
+    /// Capped: `UndoAction::Delete` carries full row snapshots, so an
+    /// uncapped stack would grow without bound over a long session.
+    /// 100 entries is far beyond any realistic undo reach.
     undo_stack: RefCell<Vec<UndoAction>>,
     undo_button: gtk::Button,
     /// How many rows the current rebuild shows; a "load more" button at
@@ -581,7 +584,15 @@ impl ViewState {
 
     /// Record one reversible edit and enable the undo button.
     fn push_undo(&self, action: UndoAction) {
-        self.undo_stack.borrow_mut().push(action);
+        const UNDO_STACK_CAP: usize = 100;
+        let mut stack = self.undo_stack.borrow_mut();
+        if stack.len() >= UNDO_STACK_CAP {
+            // Drop the oldest entries; Vec::drain keeps the tail order.
+            let excess = stack.len() + 1 - UNDO_STACK_CAP;
+            stack.drain(..excess);
+        }
+        stack.push(action);
+        drop(stack);
         self.undo_button.set_sensitive(true);
     }
 
