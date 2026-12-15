@@ -1872,8 +1872,17 @@ mod tests {
                 .timestamp_millis()
         };
         // 23:00 -> 01:30 next day: 1h on today, 1.5h on tomorrow.
+        // Tomorrow computed via date arithmetic (+24h arithmetic would
+        // drift across a DST-change night and flake the test).
         let start = local_ts(23, 0);
-        let end = local_ts(1, 30) + 24 * 3_600_000;
+        let tomorrow = today.succ_opt().expect("tomorrow");
+        let end = tomorrow
+            .and_hms_opt(1, 30, 0)
+            .expect("valid time")
+            .and_local_timezone(chrono::Local)
+            .single()
+            .expect("local ts")
+            .timestamp_millis();
         let row = IntervalRow {
             id: 0,
             kind: "active".into(),

@@ -449,9 +449,8 @@ pub fn run() -> anyhow::Result<()> {
                             list.projects.iter().map(|p| p.name.clone()).collect()
                         })
                         .unwrap_or_default();
-                    if names.is_empty() {
-                        return;
-                    }
+                    // An empty snapshot is authoritative too: deleting the
+                    // last project must clear the search entries.
                     {
                         let mut last = last_names.borrow_mut();
                         if last.as_ref() == Some(&names) {
