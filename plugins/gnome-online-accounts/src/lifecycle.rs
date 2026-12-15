@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use waft_plugin::{EntityNotifier, PluginActionError, StateLocker};
+use waft_plugin::{unix_now, EntityNotifier, PluginActionError, StateLocker};
 use waft_protocol::{
     entity::accounts::{Availability, OnlineAccountProvider},
     error::{ProtocolError, ProtocolErrorScope},
@@ -449,12 +449,7 @@ pub(crate) fn failure(code: &str, message: &str) -> anyhow::Error {
     ))
     .into()
 }
-pub(crate) fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
+
 fn provider_set(accounts: &dbus::AccountSnapshot) -> BTreeSet<String> {
     accounts
         .iter()

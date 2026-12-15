@@ -97,26 +97,11 @@ pub fn save_at(path: &std::path::Path, config: &ActivityConfig) {
     }
     match toml::to_string_pretty(config) {
         Ok(text) => {
-            // Atomic replace: a plain truncate-write leaves a corrupt
-            // TOML behind if the process dies mid-write, and the config
-            // watch would then read defaults and push them over the
-            // live state (threshold/retention reset). Same pattern as
-            // waft_config::save_projects.
-            let tmp = path.with_extension("toml.tmp");
-            if let Err(e) = std::fs::write(&tmp, &text) {
-                log::warn!("[activity/config] tmp write failed: {e}");
-                return;
-            }
-            if let Ok(meta) = std::fs::metadata(path) {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(
-                    &tmp,
-                    std::fs::Permissions::from_mode(meta.permissions().mode()),
-                );
-            }
-            if let Err(e) = std::fs::rename(&tmp, path) {
-                log::warn!("[activity/config] replace failed: {e}");
-                let _ = std::fs::remove_file(&tmp);
+            // Atomic replace via the shared helper: a corrupt file here
+            // would make config::load return defaults and the config
+            // watch would push them over the live state.
+            if let Err(e) = waft_config::atomic_write(path, &text) {
+                log::warn!("[activity/config] save failed: {e}");
             }
         }
         Err(e) => log::warn!("[activity/config] serialize failed: {e}"),

@@ -1,5 +1,6 @@
 //! Bounded, observable dispatch to system account settings; no credentials handled.
-use crate::lifecycle::{GoaLifecycle, failure, unix_now};
+use crate::lifecycle::{GoaLifecycle, failure};
+use waft_plugin::unix_now;
 use std::{process::Stdio, time::Duration};
 use tokio::process::Command;
 use waft_plugin::StateLocker;

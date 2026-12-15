@@ -112,6 +112,28 @@ impl WindowCache {
     }
 }
 
+/// Resolve the focused window from the cache and feed the state
+/// machine. Unknown ids are skipped: niri does not resend
+/// WindowOpenedOrChanged on a plain focus switch, so fabricating empty
+/// metadata here would record an interval without app/title. Shared by
+/// the three niri focus paths.
+fn focus_and_record(
+    window_cache: &mut WindowCache,
+    state: &std::sync::Arc<StdMutex<store::State>>,
+    persist: &store::persist::Persist,
+    notifier: &EntityNotifier,
+    id: u64,
+) {
+    if let Some(window) = window_cache.focus(id) {
+        waft_plugin_activity::process_event(
+            state,
+            persist,
+            notifier,
+            Event::FocusChanged { window },
+        );
+    }
+}
+
 async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
     let cfg = config::load();
     let state = Arc::new(StdMutex::new({
@@ -213,45 +235,26 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
                 match event {
                     event_stream::NiriEvent::WindowsChanged { windows } => {
                         window_cache.sync(&windows);
-                        if let Some(w) = windows.iter().find(|w| w.focused)
-                            && let Some(window) = window_cache.focus(w.id)
-                        {
-                            waft_plugin_activity::process_event(
-                                &state,
-                                &persist,
-                                &notifier,
-                                Event::FocusChanged { window },
-                            );
+                        if let Some(w) = windows.iter().find(|w| w.focused) {
+                            focus_and_record(&mut window_cache, &state, &persist, &notifier, w.id);
                         }
                     }
                     event_stream::NiriEvent::WindowOpenedOrChanged { window } => {
                         window_cache.upsert(&window);
-                        if window.focused
-                            && let Some(window) = window_cache.focus(window.id)
-                        {
-                            waft_plugin_activity::process_event(
+                        if window.focused {
+                            focus_and_record(
+                                &mut window_cache,
                                 &state,
                                 &persist,
                                 &notifier,
-                                Event::FocusChanged { window },
+                                window.id,
                             );
                         }
                     }
                     event_stream::NiriEvent::WindowFocusChanged { id } => {
                         // The event carries only the id; resolve the
-                        // metadata from the cache. Unknown ids are
-                        // skipped: niri does not resend
-                        // WindowOpenedOrChanged on a plain focus switch,
-                        // so fabricating empty metadata here would
-                        // record an interval without app/title.
-                        if let Some(window) = window_cache.focus(id) {
-                            waft_plugin_activity::process_event(
-                                &state,
-                                &persist,
-                                &notifier,
-                                Event::FocusChanged { window },
-                            );
-                        }
+                        // metadata from the cache.
+                        focus_and_record(&mut window_cache, &state, &persist, &notifier, id);
                     }
                     event_stream::NiriEvent::WindowTitleChanged { id, title } => {
                         window_cache.renamed(id, &title);
@@ -348,6 +351,26 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
 /// produces IN_MOVED_TO/IN_CREATE on the directory, not IN_MODIFY on the
 /// file). Runs on its own OS thread; a watch failure disables live updates
 /// but never the daemon.
+/// Classify one inotify event batch: did it touch a watched config
+/// file (`relevant`) and did a watch descriptor die (`ignored`,
+/// requiring a rebuild)? Shared by the blocking wait and the
+/// non-blocking burst drain.
+fn scan_events(events: inotify::Events<'_>, file_names: &[std::ffi::OsString]) -> (bool, bool) {
+    let mut relevant = false;
+    let mut ignored = false;
+    for event in events {
+        if event.mask.contains(inotify::EventMask::IGNORED) {
+            // Watch descriptor died (file moved/deleted): rebuild.
+            ignored = true;
+        }
+        let name = event.name.as_ref();
+        if name.is_none_or(|n| file_names.iter().any(|f| f == n)) {
+            relevant = true;
+        }
+    }
+    (relevant, ignored)
+}
+
 fn spawn_config_watch(
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     notifier: EntityNotifier,
@@ -498,15 +521,9 @@ fn spawn_config_watch(
                     let mut ignored = false;
                     match ino.read_events_blocking(&mut buffer) {
                         Ok(events) => {
-                            for event in events {
-                                if event.mask.contains(inotify::EventMask::IGNORED) {
-                                    ignored = true;
-                                }
-                                let name = event.name.as_ref();
-                                if name.is_none_or(|n| file_names.iter().any(|f| f == n)) {
-                                    relevant = true;
-                                }
-                            }
+                            let (r, i) = scan_events(events, &file_names);
+                            relevant |= r;
+                            ignored |= i;
                         }
                         Err(e) => {
                             warn!("[activity] config watch read failed: {e} (rebuilding)");
@@ -518,17 +535,9 @@ fn spawn_config_watch(
                             Ok(events) => {
                                 // `Events` is a lazy iterator over the queued
                                 // events; running dry yields WouldBlock next.
-                                for event in events {
-                                    if event.mask.contains(inotify::EventMask::IGNORED) {
-                                        // Watch descriptor died (file moved/deleted):
-                                        // rebuild the watches.
-                                        ignored = true;
-                                    }
-                                    let name = event.name.as_ref();
-                                    if name.is_none_or(|n| file_names.iter().any(|f| f == n)) {
-                                        relevant = true;
-                                    }
-                                }
+                                let (r, i) = scan_events(events, &file_names);
+                                relevant |= r;
+                                ignored |= i;
                             }
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                             Err(e) => {

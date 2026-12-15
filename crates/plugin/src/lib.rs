@@ -51,6 +51,16 @@ pub mod runtime;
 pub mod state_locker;
 pub mod transport;
 
+/// Current UNIX time in whole seconds (0 if the clock is before the
+/// epoch, which never happens in practice but keeps the math total).
+/// Shared by plugins that stamp entity/status timestamps.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
 pub use action_error::PluginActionError;
 pub use notifier::EntityNotifier;
 pub use plugin::{Entity, Plugin};

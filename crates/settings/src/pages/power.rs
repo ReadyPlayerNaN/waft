@@ -13,7 +13,7 @@ use waft_protocol::Urn;
 use waft_protocol::entity::power::{self, Battery, BatteryState, PowerProfile};
 use waft_ui_gtk::icons::IconWidget;
 
-use crate::i18n::t;
+use crate::i18n::{t, t_args};
 use crate::search_index::SearchIndex;
 
 pub struct PowerPage {
@@ -390,10 +390,6 @@ fn battery_time_label(battery: &Battery) -> Option<(String, String)> {
     };
 
     Some((title, subtitle))
-}
-
-fn t_args(key: &str, args: &[(&str, &str)]) -> String {
-    crate::i18n::t_args(key, args)
 }
 
 #[cfg(test)]

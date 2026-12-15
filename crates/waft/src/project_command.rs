@@ -146,6 +146,14 @@ fn child_env(project: &ProjectConfig, base: &Path) -> Vec<(String, String)> {
     env
 }
 
+/// Print a CLI failure with the `waft project <verb>: <error>` shape and
+/// exit 1. All subcommand wrappers funnel through this so the messages
+/// stay uniform.
+fn fail(verb: &str, error: &str) -> ! {
+    eprintln!("waft project {verb}: {error}");
+    std::process::exit(1);
+}
+
 /// `waft project run <name> -- <cmd>`: spawn the command in the project's
 /// systemd scope and wait for it, forwarding the exit status.
 pub fn run(name: &str, cmd: &[String]) {
@@ -154,8 +162,7 @@ pub fn run(name: &str, cmd: &[String]) {
         std::process::exit(2);
     }
     if let Err(e) = run_impl(name, cmd) {
-        eprintln!("waft project run: {e}");
-        std::process::exit(1);
+        fail("run", &e);
     }
 }
 
@@ -177,30 +184,35 @@ fn workspace_focus_args(project: &waft_config::ProjectConfig) -> Option<Vec<Stri
         .filter(|args| !args.is_empty())
 }
 
-fn run_impl(name: &str, cmd: &[String]) -> Result<(), String> {
-    let project = find_project(name)?;
-    let base = ensure_project_dirs(&project)?;
-    let _ = base;
-    // Placement (opt-in per project): focus the configured niri workspace
-    // right before the spawn so the project's first windows land there.
-    // Best effort: a missing/renamed workspace must not block the launch.
-    if let Some(args) = workspace_focus_args(&project) {
-        match StdCommand::new("niri").args(&args).status() {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                log::warn!(
-                    "[project] focus-workspace {:?} failed: {} (continuing)",
-                    project.workspace,
-                    status
-                );
-            }
-            Err(e) => {
-                log::warn!("[project] cannot run niri for focus-workspace: {e} (continuing)");
-            }
+/// Best-effort niri workspace placement before a project spawn: a
+/// missing/renamed workspace or missing niri binary logs and continues,
+/// never blocks the launch. Shared by `run` and `open`.
+fn focus_project_workspace(project: &waft_config::ProjectConfig) {
+    let Some(args) = workspace_focus_args(project) else {
+        return;
+    };
+    match StdCommand::new("niri").args(&args).status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            log::warn!(
+                "[project] focus-workspace {:?} failed: {} (continuing)",
+                project.workspace,
+                status
+            );
         }
+        Err(e) => log::warn!("[project] cannot run niri for focus-workspace: {e} (continuing)"),
     }
+}
+
+/// Build the `systemd-run --user --slice <slice> --scope <waft> project
+/// exec <name> -- <inner...>` client with `WAFT_CONFIG_PATH` pinned.
+fn scope_command(
+    project: &waft_config::ProjectConfig,
+    name: &str,
+    inner: &[String],
+) -> Result<StdCommand, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot resolve waft path: {e}"))?;
-    let mut systemd_args = vec![
+    let mut args = vec![
         "--user".to_string(),
         "--slice".to_string(),
         project.slice(),
@@ -211,12 +223,24 @@ fn run_impl(name: &str, cmd: &[String]) -> Result<(), String> {
         name.to_string(),
         "--".to_string(),
     ];
-    systemd_args.extend(cmd.iter().cloned());
-    let config_path = Config::config_path()
-        .ok_or_else(|| "cannot resolve config path".to_string())?;
-    let status = StdCommand::new("systemd-run")
-        .args(&systemd_args)
-        .env("WAFT_CONFIG_PATH", &config_path)
+    args.extend(inner.iter().cloned());
+    let mut cmd = StdCommand::new("systemd-run");
+    cmd.args(&args);
+    if let Some(path) = Config::config_path() {
+        cmd.env("WAFT_CONFIG_PATH", &path);
+    }
+    Ok(cmd)
+}
+
+fn run_impl(name: &str, cmd: &[String]) -> Result<(), String> {
+    let project = find_project(name)?;
+    let base = ensure_project_dirs(&project)?;
+    let _ = base;
+    // Placement (opt-in per project): focus the configured niri workspace
+    // right before the spawn so the project's first windows land there.
+    // Best effort: a missing/renamed workspace must not block the launch.
+    focus_project_workspace(&project);
+    let status = scope_command(&project, name, cmd)?
         .status()
         .map_err(|e| format!("cannot run systemd-run: {e}"))?;
     if !status.success() {
@@ -306,8 +330,7 @@ pub fn cgroup_contains_slice(text: &str, name: &str) -> bool {
 /// dirs, so the spawned browser stays attributed and isolated.
 pub fn open(name: &str, args: &[String]) {
     if let Err(e) = open_impl(name, args) {
-        eprintln!("waft project open: {e}");
-        std::process::exit(1);
+        fail("open", &e);
     }
 }
 
@@ -315,19 +338,7 @@ fn open_impl(name: &str, args: &[String]) -> Result<(), String> {
     let project = find_project(name)?;
     // Same opt-in placement as `project run`: the project browser lands
     // on the configured niri workspace. Best effort, never fatal.
-    if let Some(focus_args) = workspace_focus_args(&project) {
-        match StdCommand::new("niri").args(&focus_args).status() {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                log::warn!(
-                    "[project] focus-workspace {:?} failed: {} (continuing)",
-                    project.workspace,
-                    status
-                );
-            }
-            Err(e) => log::warn!("[project] cannot run niri for focus-workspace: {e} (continuing)"),
-        }
-    }
+    focus_project_workspace(&project);
     let base = project
         .base_dir()
         .ok_or_else(|| "cannot resolve XDG data dir".to_string())?;
@@ -354,7 +365,6 @@ fn open_impl(name: &str, args: &[String]) -> Result<(), String> {
     // - Called from any other context (launcher entry, manual call):
     //   wrap the spawn in the project scope so the browser is
     //   attributed even though this process is outside the slice.
-    let config_path = Config::config_path();
     if in_project_slice(name) {
         let log = open_log(&base);
         let mut child_cmd = StdCommand::new(&browser[0]);
@@ -377,27 +387,13 @@ fn open_impl(name: &str, args: &[String]) -> Result<(), String> {
             .map_err(|e| format!("cannot launch browser {}: {e}", browser[0]))?;
         log::debug!("[project/{name}] browser launched pid {}", child.id());
     } else {
-        let exe =
-            std::env::current_exe().map_err(|e| format!("cannot resolve waft path: {e}"))?;
-        let mut systemd_args = vec![
-            "--user".to_string(),
-            "--slice".to_string(),
-            project.slice(),
-            "--scope".to_string(),
-            exe.display().to_string(),
-            "project".to_string(),
-            "exec".to_string(),
-            name.to_string(),
-            "--".to_string(),
-        ];
         // Re-enter through `project exec` inside the scope: exec applies
         // the redirect env and spawns the ALREADY-expanded command
         // directly — no template re-expansion, no argument duplication.
-        systemd_args.extend(browser.iter().cloned());
-        systemd_args.extend(args.iter().cloned());
-        let mut cmd = StdCommand::new("systemd-run");
-        cmd.args(&systemd_args)
-            .stdin(std::process::Stdio::null())
+        let mut inner = browser.clone();
+        inner.extend(args.iter().cloned());
+        let mut cmd = scope_command(&project, name, &inner)?;
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null());
         // systemd-run client failures AND the in-scope browser inherit
         // this stderr: both land in the project log.
@@ -408,9 +404,6 @@ fn open_impl(name: &str, args: &[String]) -> Result<(), String> {
             None => {
                 cmd.stderr(std::process::Stdio::null());
             }
-        }
-        if let Some(path) = config_path {
-            cmd.env("WAFT_CONFIG_PATH", &path);
         }
         let child = cmd
             .spawn()
@@ -460,8 +453,7 @@ pub fn ls(json: bool) {
 /// process inside it.
 pub fn close(name: &str) {
     if let Err(e) = close_impl(name) {
-        eprintln!("waft project close: {e}");
-        std::process::exit(1);
+        fail("close", &e);
     }
 }
 
@@ -576,6 +568,24 @@ mod tests {
             "old generation kept"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scope_command_pins_config_and_targets_exec() {
+        let project = project("demo", &[]);
+        let inner = vec!["firefox".to_string(), "--profile".to_string(), "x".to_string()];
+        let cmd = scope_command(&project, "demo", &inner).expect("command");
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(args[0], "--user");
+        assert!(args.windows(2).any(|w| w[0] == "--slice" && w[1] == "waft-proj-demo.slice"));
+        assert!(args.windows(2).any(|w| w[0] == "--scope"));
+        assert!(args.windows(4).any(|w| w[0] == "project" && w[1] == "exec" && w[2] == "demo" && w[3] == "--"));
+        assert_eq!(&args[args.len() - 3..], ["firefox", "--profile", "x"]);
+        // Original `inner` must not be consumed by the build.
+        assert_eq!(inner.len(), 3);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use waft_plugin::{
+use waft_plugin::{unix_now, 
     Entity, EntityNotifier, Plugin, PluginActionError, StateLocker, Urn, serde_json,
 };
 use waft_protocol::{
@@ -223,12 +223,7 @@ impl Plugin for EdsPlugin {
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(120))
     }
 }
-pub(crate) fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
-}
+
 pub(crate) fn details(code: &str, message: &str) -> ProtocolError {
     let scope = match code {
         "eds.unavailable" => ProtocolErrorScope::Transport,

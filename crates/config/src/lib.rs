@@ -251,6 +251,23 @@ pub fn validate_project_name(name: &str) -> Result<(), String> {
     }
 }
 
+/// Atomic file replace: write to a sibling temp file, restore the
+/// original's permissions, then rename over the target. A plain
+/// truncate-write leaves a corrupt file behind if the process dies
+/// mid-write; every config writer must go through this.
+pub fn atomic_write(path: &std::path::Path, text: &str) -> Result<(), String> {
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("write {tmp:?}: {e}"))?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(
+            &tmp,
+            std::fs::Permissions::from_mode(meta.permissions().mode()),
+        );
+    }
+    std::fs::rename(&tmp, path).map_err(|e| format!("replace {path:?}: {e}"))
+}
+
 pub fn save_projects(path: &std::path::Path, projects: &[ProjectConfig]) -> Result<(), String> {
     use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
 
@@ -290,18 +307,7 @@ pub fn save_projects(path: &std::path::Path, projects: &[ProjectConfig]) -> Resu
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create dir {parent:?}: {e}"))?;
     }
-    // Atomic replace: a plain truncate-write leaves a corrupt TOML (and
-    // thus a silently-empty Config::load) if the process dies mid-write.
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, doc.to_string()).map_err(|e| format!("write {tmp:?}: {e}"))?;
-    // Keep the original's permissions; the temp file gets fresh umask mode.
-    if let Ok(meta) = std::fs::metadata(path) {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(
-            meta.permissions().mode(),
-        ));
-    }
-    std::fs::rename(&tmp, path).map_err(|e| format!("replace {path:?}: {e}"))
+    atomic_write(path, &doc.to_string())
 }
 
 #[cfg(test)]
