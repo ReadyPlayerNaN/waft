@@ -3,6 +3,7 @@
 // This library converts declarative Widget descriptions into actual GTK widgets.
 
 pub mod audio;
+pub mod fmt;
 pub mod backup;
 pub mod bluetooth;
 pub mod css;

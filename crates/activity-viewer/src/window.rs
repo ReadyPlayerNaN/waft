@@ -26,16 +26,20 @@ use waft_client::ClientEvent;
 use waft_protocol::entity::activity::ACTIVITY_STATUS_ENTITY_TYPE;
 use waft_protocol::{AppNotification, Urn};
 
+/// Parse a wall-clock time accepting `HH:MM:SS` then `HH:MM`. Shared by
+/// the split editor and the interval-times editor.
+fn parse_wall_clock(text: &str) -> Option<chrono::NaiveTime> {
+    for format in ["%H:%M:%S", "%H:%M"] {
+        if let Ok(t) = chrono::NaiveTime::parse_from_str(text.trim(), format) {
+            return Some(t);
+        }
+    }
+    None
+}
+
 /// `1 h 25 min` / `25 min` / `0 min` - shared formatting for all durations.
 pub fn fmt_duration(ms: i64) -> String {
-    let total_minutes = ms / 60_000;
-    let hours = total_minutes / 60;
-    let minutes = total_minutes % 60;
-    if hours > 0 {
-        format!("{hours} h {minutes} min")
-    } else {
-        format!("{minutes} min")
-    }
+    waft_ui_gtk::fmt::duration_hm(ms / 60_000)
 }
 
 fn fmt_clock(ms: i64) -> String {
@@ -2418,16 +2422,10 @@ impl ViewState {
             std::rc::Rc::new(move || {
                 let text = entry.text().trim().to_string();
                 entry.remove_css_class("error");
-                let parsed = (|| -> Option<i64> {
-                    for format in ["%H:%M:%S", "%H:%M"] {
-                        if let Ok(t) = chrono::NaiveTime::parse_from_str(&text, format) {
-                            // The cut keeps the interval's start DAY in
-                            // local wall-clock terms.
-                            return Some(local_day_ms(local_date(start_ms), t));
-                        }
-                    }
-                    None
-                })();
+                let parsed = parse_wall_clock(&text)
+                    // The cut keeps the interval's start DAY in
+                    // local wall-clock terms.
+                    .map(|t| local_day_ms(local_date(start_ms), t));
                 let Some(at_ms) = parsed else {
                     entry.add_css_class("error");
                     return;
@@ -2515,18 +2513,14 @@ impl ViewState {
             let end_entry = end_entry.clone();
             let editor2 = editor.clone();
             std::rc::Rc::new(move || {
-                let parse =
-                    |text: &str, entry: &adw::EntryRow| -> Option<chrono::NaiveTime> {
-                        entry.remove_css_class("error");
-                        for format in ["%H:%M:%S", "%H:%M"] {
-                            if let Ok(t) = chrono::NaiveTime::parse_from_str(text.trim(), format)
-                            {
-                                return Some(t);
-                            }
-                        }
+                let parse = |text: &str, entry: &adw::EntryRow| -> Option<chrono::NaiveTime> {
+                    entry.remove_css_class("error");
+                    let parsed = parse_wall_clock(text);
+                    if parsed.is_none() {
                         entry.add_css_class("error");
-                        None
-                    };
+                    }
+                    parsed
+                };
                 let (Some(start), Some(end)) = (
                     parse(start_entry.text().as_str(), &start_entry),
                     parse(end_entry.text().as_str(), &end_entry),

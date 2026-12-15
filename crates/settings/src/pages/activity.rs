@@ -310,13 +310,7 @@ fn schedule_action(
 }
 
 fn format_today(seconds: u64) -> String {
-    let hours = seconds / 3600;
-    let minutes = (seconds % 3600) / 60;
-    if hours > 0 {
-        format!("{hours} h {minutes} min")
-    } else {
-        format!("{minutes} min")
-    }
+    waft_ui_gtk::fmt::duration_hm((seconds / 60) as i64)
 }
 
 fn reconcile(

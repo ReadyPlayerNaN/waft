@@ -103,6 +103,27 @@ enum ScoredEntry {
 /// Empty query: apps sorted by usage count desc, windows by workspace order.
 /// Apps with `available = false` are always excluded.
 /// Windows with `focused = true` are always excluded.
+/// Uniform score accessor: the sort comparators used to duplicate a
+/// four-arm match (plus `unreachable!()` arms) just to read the score.
+fn score_of(entry: &ScoredEntry) -> f64 {
+    match entry {
+        ScoredEntry::App { score, .. }
+        | ScoredEntry::Window { score, .. }
+        | ScoredEntry::Command { score, .. }
+        | ScoredEntry::Project { score, .. } => *score,
+    }
+}
+
+/// Higher of two optional fuzzy scores; `None` only when both miss.
+fn best_score(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(n), Some(k)) => Some(n.max(k)),
+        (Some(n), None) => Some(n),
+        (None, Some(k)) => Some(k),
+        (None, None) => None,
+    }
+}
+
 pub fn rank_results(
     index: &SearchIndex,
     query: &str,
@@ -135,14 +156,7 @@ pub fn rank_results(
                 fuzzy_score_chars(&query_norm.chars, &entry.keywords_norm.chars).map(|s| s * 0.5)
             };
 
-            let base = match (name_score, kw_score) {
-                (Some(n), Some(k)) => Some(n.max(k)),
-                (Some(n), None) => Some(n),
-                (None, Some(k)) => Some(k),
-                (None, None) => None,
-            };
-
-            base.map(|b| {
+            best_score(name_score, kw_score).map(|b| {
                 let boost = if rank_by_usage {
                     usage_boost(&entry.urn, usage)
                 } else {
@@ -168,12 +182,7 @@ pub fn rank_results(
             let title_score = fuzzy_score_chars(&query_norm.chars, &entry.title_norm.chars);
             let app_id_score = fuzzy_score_chars(&query_norm.chars, &entry.app_id_norm.chars);
 
-            match (title_score, app_id_score) {
-                (Some(t), Some(a)) => Some(t.max(a)),
-                (Some(t), None) => Some(t),
-                (None, Some(a)) => Some(a),
-                (None, None) => None,
-            }
+            best_score(title_score, app_id_score)
         };
 
         if let Some(score) = score {
@@ -197,19 +206,9 @@ pub fn rank_results(
 
     // Sort by score descending and truncate to max_results
     scored.sort_by(|a, b| {
-        let sa = match a {
-            ScoredEntry::App { score, .. }
-            | ScoredEntry::Window { score, .. }
-            | ScoredEntry::Command { score, .. }
-            | ScoredEntry::Project { score, .. } => *score,
-        };
-        let sb = match b {
-            ScoredEntry::App { score, .. }
-            | ScoredEntry::Window { score, .. }
-            | ScoredEntry::Command { score, .. }
-            | ScoredEntry::Project { score, .. } => *score,
-        };
-        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+        score_of(b)
+            .partial_cmp(&score_of(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
     scored.truncate(max_results);
 
@@ -344,21 +343,9 @@ pub fn rank_commands(
 
     // Sort by score descending and truncate
     scored.sort_by(|a, b| {
-        let sa = match a {
-            ScoredEntry::App { score, .. }
-            | ScoredEntry::Window { score, .. }
-            | ScoredEntry::Command { score, .. } => *score,
-            // rank_commands never scores projects.
-            ScoredEntry::Project { .. } => unreachable!(),
-        };
-        let sb = match b {
-            ScoredEntry::App { score, .. }
-            | ScoredEntry::Window { score, .. }
-            | ScoredEntry::Command { score, .. } => *score,
-            // rank_commands never scores projects.
-            ScoredEntry::Project { .. } => unreachable!(),
-        };
-        sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+        score_of(b)
+            .partial_cmp(&score_of(a))
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
     scored.truncate(max_results);
 

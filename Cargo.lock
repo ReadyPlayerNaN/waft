@@ -4891,6 +4891,7 @@ dependencies = [
  "waft-config",
  "waft-i18n",
  "waft-protocol",
+ "waft-ui-gtk",
 ]
 
 [[package]]

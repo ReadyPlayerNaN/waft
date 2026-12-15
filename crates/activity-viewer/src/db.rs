@@ -11,6 +11,19 @@ use std::path::PathBuf;
 use chrono::{Datelike, NaiveDate, TimeZone};
 
 /// Database location (`~/.local/state/waft/activity.db`).
+/// Guard shared by the default-database wrappers: resolve `db_path()`
+/// or fail the call with the standard "no state directory" error.
+/// (The `Vec`-returning readers keep explicit guards — different
+/// failure shape.)
+macro_rules! with_db_path {
+    ($path:ident => $body:expr) => {{
+        let Some($path) = db_path() else {
+            return Err("no state directory".to_string());
+        };
+        $body
+    }};
+}
+
 pub fn db_path() -> Option<PathBuf> {
     dirs::state_dir().map(|d| d.join("waft").join("activity.db"))
 }
@@ -357,10 +370,7 @@ pub fn load_range_at(
 /// range. Opens the database read-write; the daemon's own connection keeps
 /// working (WAL serializes writers). Returns the number of removed rows.
 pub fn delete_range(from: Option<NaiveDate>, to: Option<NaiveDate>) -> Result<usize, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    delete_range_at(&path, from, to)
+    with_db_path!(path => delete_range_at(&path, from, to))
 }
 
 /// `delete_range` against an explicit database path (also used by tests).
@@ -405,43 +415,28 @@ pub fn delete_interval_at(path: &std::path::Path, id: i64) -> Result<bool, Strin
 /// `delete_interval_at` on the default database.
 #[allow(dead_code)]
 pub fn delete_interval(id: i64) -> Result<bool, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    delete_interval_at(&path, id)
+    with_db_path!(path => delete_interval_at(&path, id))
 }
 
 /// `set_note_at` on the default database.
 #[allow(dead_code)]
 pub fn set_note(id: i64, note: Option<&str>) -> Result<(), String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    set_note_at(&path, id, note)
+    with_db_path!(path => set_note_at(&path, id, note))
 }
 
 /// `set_category_at` on the default database.
 pub fn set_category(id: i64, category: &str) -> Result<(), String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    set_category_at(&path, id, category)
+    with_db_path!(path => set_category_at(&path, id, category))
 }
 
 /// `delete_many_at` on the default database.
 pub fn delete_many(ids: &[i64]) -> Result<usize, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    delete_many_at(&path, ids)
+    with_db_path!(path => delete_many_at(&path, ids))
 }
 
 /// `set_category_many_at` on the default database.
 pub fn set_category_many(ids: &[i64], category: &str) -> Result<usize, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    set_category_many_at(&path, ids, category)
+    with_db_path!(path => set_category_many_at(&path, ids, category))
 }
 
 /// Ensure a TEXT column exists on `intervals` (legacy database support).
@@ -578,10 +573,7 @@ pub fn set_project_many_at(
 }
 
 pub fn set_project_many(ids: &[i64], project: Option<&str>) -> Result<usize, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    set_project_many_at(&path, ids, project)
+    with_db_path!(path => set_project_many_at(&path, ids, project))
 }
 
 /// Distinct project names present in the log (viewer filter/editor lists).
@@ -622,10 +614,7 @@ pub fn distinct_projects() -> Vec<String> {
 }
 
 pub fn set_note_many(ids: &[i64], note: Option<&str>) -> Result<usize, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    set_note_many_at(&path, ids, note)
+    with_db_path!(path => set_note_many_at(&path, ids, note))
 }
 
 /// Reassign the category of several intervals in one transaction.
@@ -737,10 +726,7 @@ pub fn tags_for_interval_at(path: &std::path::Path, id: i64) -> Vec<String> {
 /// daemon prunes intervals without knowing the tag tables) are dropped in
 /// the same transaction.
 pub fn set_tags_many(ids: &[i64], names: &[String]) -> Result<usize, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    set_tags_many_at(&path, ids, names)
+    with_db_path!(path => set_tags_many_at(&path, ids, names))
 }
 
 /// [`set_tags_many`] on an explicit database path.
@@ -819,10 +805,7 @@ pub fn set_tags_many_at(
 /// entry carrying the tag follows for free. Fails on an empty target
 /// name or when another tag already uses it (UNIQUE).
 pub fn rename_tag(old: &str, new: &str) -> Result<(), String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    rename_tag_at(&path, old, new)
+    with_db_path!(path => rename_tag_at(&path, old, new))
 }
 
 /// [`rename_tag`] on an explicit database path.
@@ -850,10 +833,7 @@ pub fn rename_tag_at(path: &std::path::Path, old: &str, new: &str) -> Result<(),
 /// Delete a tag and all of its links. The intervals themselves are
 /// untouched.
 pub fn delete_tag(name: &str) -> Result<(), String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    delete_tag_at(&path, name)
+    with_db_path!(path => delete_tag_at(&path, name))
 }
 
 /// [`delete_tag`] on an explicit database path.
@@ -881,10 +861,7 @@ pub fn delete_tag_at(path: &std::path::Path, name: &str) -> Result<(), String> {
 /// window, workspace and category (the note stays on the first half).
 /// Both halves share the tag set. Returns the new row id.
 pub fn split_interval(id: i64, at_ms: i64) -> Result<i64, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    split_interval_at(&path, id, at_ms)
+    with_db_path!(path => split_interval_at(&path, id, at_ms))
 }
 
 /// [`split_interval`] on an explicit database path.
@@ -1063,10 +1040,7 @@ pub fn fetch_full_at(path: &std::path::Path, ids: &[i64]) -> Vec<FullInterval> {
 /// reuses ids, so a collision means a newer recording). Returns the
 /// restored count.
 pub fn restore_full(rows: &[FullInterval]) -> Result<usize, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    restore_full_at(&path, rows)
+    with_db_path!(path => restore_full_at(&path, rows))
 }
 
 /// [`restore_full`] on an explicit database path.
@@ -1141,10 +1115,7 @@ pub fn restore_full_at(
 /// needs invalidating; overlapping neighbouring rows stay the caller's
 /// decision.
 pub fn set_interval_times(id: i64, start_ms: i64, end_ms: i64) -> Result<(), String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    set_interval_times_at(&path, id, start_ms, end_ms)
+    with_db_path!(path => set_interval_times_at(&path, id, start_ms, end_ms))
 }
 
 /// [`set_interval_times`] on an explicit database path.
@@ -1175,10 +1146,7 @@ pub fn set_interval_times_at(
 /// one reversible block the viewer renders and dissolves. Returns the
 /// new group id.
 pub fn group_intervals(ids: &[i64]) -> Result<i64, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    group_intervals_at(&path, ids)
+    with_db_path!(path => group_intervals_at(&path, ids))
 }
 
 /// [`group_intervals`] on an explicit database path.
@@ -1225,10 +1193,7 @@ pub fn group_intervals_at(path: &std::path::Path, ids: &[i64]) -> Result<i64, St
 /// Remove the given intervals from their group. Other members of the
 /// same group stay grouped.
 pub fn ungroup_intervals(ids: &[i64]) -> Result<usize, String> {
-    let Some(path) = db_path() else {
-        return Err("no state directory".to_string());
-    };
-    ungroup_intervals_at(&path, ids)
+    with_db_path!(path => ungroup_intervals_at(&path, ids))
 }
 
 /// [`ungroup_intervals`] on an explicit database path.

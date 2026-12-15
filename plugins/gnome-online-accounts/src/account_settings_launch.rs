@@ -179,11 +179,17 @@ mod tests {
         path.to_str().expect("fixture path").into()
     }
     async fn reaped(lifecycle: &GoaLifecycle) {
-        // The deadline must survive a full-workspace parallel test storm
-        // (a 2 s deadline elapsed once in ~15 runs); the 10 ms poll tick
-        // stays cheap. Deadlines here are wedged-supervision insurance,
-        // not timing assumptions.
-        tokio::time::timeout(Duration::from_secs(10), async {
+        reaped_within(lifecycle, Duration::from_secs(10)).await;
+    }
+
+    /// Per-call deadline variant: the 100-iteration churn test needs a
+    /// larger insurance window than the one-shot tests — under a
+    /// full-workspace build storm one of its 100 supervision waits once
+    /// outlived the 10 s one-shot deadline.
+    async fn reaped_within(lifecycle: &GoaLifecycle, deadline: Duration) {
+        // The deadline is wedged-supervision insurance, not a timing
+        // assumption; the 10 ms poll tick stays cheap.
+        tokio::time::timeout(deadline, async {
             while !lifecycle.state.lock_or_recover().launch_targets.is_empty() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -300,7 +306,7 @@ mod tests {
     }
     #[tokio::test]
     async fn hundred_children_are_reaped_and_duplicate_slots_return_to_baseline() {
-        tokio::time::timeout(Duration::from_secs(180), async {
+        tokio::time::timeout(Duration::from_secs(300), async {
             let (notifier, _receiver) = waft_plugin::EntityNotifier::new_pair();
             let lifecycle = GoaLifecycle::new(notifier);
             for _ in 0..100 {
@@ -311,7 +317,7 @@ mod tests {
                         .expect("launch")["outcome"],
                     "launch-accepted"
                 );
-                reaped(&lifecycle).await;
+                reaped_within(&lifecycle, Duration::from_secs(30)).await;
                 assert!(lifecycle.state.lock_or_recover().launch_targets.is_empty());
             }
         })
