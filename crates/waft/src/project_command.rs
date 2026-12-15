@@ -237,6 +237,26 @@ pub fn exec(name: &str, cmd: &[String]) {
     unreachable!("exec replaced the process or exited");
 }
 
+/// True when this process already runs inside the project's slice
+/// (i.e. invoked via the project's `xdg-open` shim from a project
+/// process). In that case children inherit the slice and a plain spawn
+/// keeps attribution; from any other context (launcher entry, manual
+/// call) the spawn must be wrapped in a systemd scope instead.
+fn in_project_slice(name: &str) -> bool {
+    match std::fs::read_to_string("/proc/self/cgroup") {
+        Ok(text) => cgroup_contains_slice(&text, name),
+        Err(_) => false,
+    }
+}
+
+/// Pure slice membership check over `/proc/self/cgroup` content: the
+/// project slice must appear as a whole path segment.
+pub fn cgroup_contains_slice(text: &str, name: &str) -> bool {
+    let slice = format!("waft-proj-{name}.slice");
+    text.lines()
+        .any(|line| line.split('/').any(|seg| seg == slice))
+}
+
 /// `waft project open <name> -- <args...>` (internal): open the arguments
 /// (typically URLs) in the project browser. Called by the project's
 /// `xdg-open` shim; runs inside the project slice and inherits its XDG
@@ -285,18 +305,59 @@ fn open_impl(name: &str, args: &[String]) -> Result<(), String> {
                 .replace("{config_dir}", &config_dir.display().to_string())
         })
         .collect();
-    // Detached launch: xdg-open callers expect to return immediately, the
-    // browser stays in the slice cgroup (child of a project process).
-    let child = StdCommand::new(&browser[0])
-        .args(&browser[1..])
-        .args(args)
-        .envs(child_env(&project, &base))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot launch browser {}: {e}", browser[0]))?;
-    log::debug!("[project/{name}] browser launched pid {}", child.id());
+    // Detached launch: xdg-open callers expect to return immediately.
+    // - Called from a project process (shim path): the child inherits
+    //   the slice cgroup, a plain spawn keeps attribution.
+    // - Called from any other context (launcher entry, manual call):
+    //   wrap the spawn in the project scope so the browser is
+    //   attributed even though this process is outside the slice.
+    let config_path = Config::config_path();
+    if in_project_slice(name) {
+        let child = StdCommand::new(&browser[0])
+            .args(&browser[1..])
+            .args(args)
+            .envs(child_env(&project, &base))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("cannot launch browser {}: {e}", browser[0]))?;
+        log::debug!("[project/{name}] browser launched pid {}", child.id());
+    } else {
+        let exe =
+            std::env::current_exe().map_err(|e| format!("cannot resolve waft path: {e}"))?;
+        let mut systemd_args = vec![
+            "--user".to_string(),
+            "--slice".to_string(),
+            project.slice(),
+            "--scope".to_string(),
+            exe.display().to_string(),
+            "project".to_string(),
+            "exec".to_string(),
+            name.to_string(),
+            "--".to_string(),
+        ];
+        // Re-exec this same entrypoint inside the scope; `exec` applies
+        // the redirect env and spawns the browser template with the
+        // requested arguments.
+        systemd_args.extend(browser.iter().cloned());
+        systemd_args.extend(args.iter().cloned());
+        let mut cmd = StdCommand::new("systemd-run");
+        cmd.args(&systemd_args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Some(path) = config_path {
+            cmd.env("WAFT_CONFIG_PATH", &path);
+        }
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("cannot run systemd-run: {e}"))?;
+        log::debug!(
+            "[project/{name}] browser launched in scope via systemd-run pid {}",
+            child.id()
+        );
+    }
     Ok(())
 }
 
@@ -372,6 +433,26 @@ fn slice_state(slice: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cgroup_slice_check_matches_segments_only() {
+        let demo = cgroup_contains_slice(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/waft-proj-demo.slice",
+            "demo",
+        );
+        assert!(demo);
+        // Foreign slices and substrings must not match.
+        let foreign = cgroup_contains_slice(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-demo.service",
+            "demo",
+        );
+        assert!(!foreign);
+        let prefix = cgroup_contains_slice(
+            "0::/user.slice/waft-proj-demo2.slice",
+            "demo",
+        );
+        assert!(!prefix);
+    }
 
     fn project(name: &str, browser: &[&str]) -> ProjectConfig {
         ProjectConfig {
