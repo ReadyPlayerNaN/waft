@@ -3,7 +3,7 @@
 //! Loads configuration from `~/.config/waft/config.toml`.
 //! Each plugin defines and parses its own configuration shape.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Position for toast notification overlay.
@@ -116,18 +116,23 @@ impl Default for LauncherConfig {
 /// A project: applications launched inside a project container share a
 /// systemd slice (attribution truth), isolated XDG base dirs and PATH
 /// shims. See docs/plans/project-context-plan.md.
-#[derive(Debug, Clone, Deserialize, Default, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq)]
 pub struct ProjectConfig {
     /// Project identifier (slice `waft-proj-<name>.slice`, dirs under
     /// `~/.local/share/waft/projects/<name>`). Alphanumeric plus `-`/`_`.
     pub name: String,
+    /// niri workspace the project's windows land in. When set, `waft
+    /// project run` focuses this workspace right before spawning, so new
+    /// project windows appear there. `None` = no placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// Browser command template used by the project's `xdg-open` shim.
     /// `{data_dir}`/`{config_dir}` placeholders expand to the project's
     /// isolated directories. Empty = links resolve to the global default.
     #[serde(default)]
     pub browser: Vec<String>,
     /// Extra environment for every process in the project
-    /// (e.g. `MOZ_APP_REMOTINGNAME = "waterfox-joober"`).
+    /// (e.g. `MOZ_APP_REMOTINGNAME = "waterfox-demo"`).
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
 }
@@ -193,6 +198,14 @@ impl Config {
             .unwrap_or_default()
     }
 
+    /// Load configuration from an explicit path (tests, settings editor).
+    pub fn load_from(path: &std::path::Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|c| toml::from_str(&c).ok())
+            .unwrap_or_default()
+    }
+
     /// Get settings for a specific plugin by ID.
     pub fn get_plugin_settings(&self, plugin_id: &str) -> Option<&toml::Table> {
         self.plugins
@@ -213,9 +226,105 @@ impl Config {
     }
 }
 
+/// Replace the `[[projects]]` section in the config file, preserving
+/// every other table, key ordering and comment (toml_edit round-trip).
+/// Missing file is created with just the projects section. Returns the
+/// human-readable error message on failure.
+pub fn save_projects(path: &std::path::Path, projects: &[ProjectConfig]) -> Result<(), String> {
+    use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
+
+    let mut doc = match std::fs::read_to_string(path) {
+        Ok(text) => text
+            .parse::<DocumentMut>()
+            .map_err(|e| format!("parse {path:?}: {e}"))?,
+        Err(_) => DocumentMut::new(),
+    };
+
+    let mut array = ArrayOfTables::new();
+    for project in projects {
+        let mut table = Table::new();
+        table.insert("name", Item::Value(Value::from(project.name.as_str())));
+        if let Some(workspace) = &project.workspace {
+            table.insert("workspace", Item::Value(Value::from(workspace.as_str())));
+        }
+        if !project.browser.is_empty() {
+            let mut browser = toml_edit::Array::new();
+            for arg in &project.browser {
+                browser.push(arg.as_str());
+            }
+            table.insert("browser", Item::Value(Value::Array(browser)));
+        }
+        if !project.env.is_empty() {
+            let mut env = Table::new();
+            env.set_implicit(true);
+            for (key, value) in &project.env {
+                env.insert(key, Item::Value(Value::from(value.as_str())));
+            }
+            table.insert("env", Item::Table(env));
+        }
+        array.push(table);
+    }
+    doc["projects"] = Item::ArrayOfTables(array);
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create dir {parent:?}: {e}"))?;
+    }
+    std::fs::write(path, doc.to_string()).map_err(|e| format!("write {path:?}: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_projects_preserves_other_content() {
+        let dir = std::env::temp_dir().join(format!("waft-config-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "# my comment\n[launcher]\nrank_by_usage = false\n\n[[projects]]\nname = \"old\"\n",
+        )
+        .expect("seed");
+
+        let projects = vec![
+            ProjectConfig {
+                name: "demo".into(),
+                workspace: Some("proj/demo".into()),
+                browser: vec!["waterfox".into(), "--profile".into(), "{data_dir}/wf".into()],
+                env: [("MOZ_APP_REMOTINGNAME".to_string(), "waterfox-demo".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+            ProjectConfig {
+                name: "minimal".into(),
+                ..Default::default()
+            },
+        ];
+        save_projects(&path, &projects).expect("save");
+
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("# my comment"), "comment preserved");
+        assert!(text.contains("[launcher]"), "other table preserved");
+        assert!(text.contains("rank_by_usage = false"));
+        assert!(!text.contains("name = \"old\""), "old project replaced");
+        assert!(text.contains("workspace = \"proj/demo\""));
+        assert!(text.contains("{data_dir}/wf"));
+
+        // The result must still parse through the regular loader.
+        let config = Config::load_from(&path);
+        assert_eq!(config.projects.len(), 2);
+        assert_eq!(config.projects[0].name, "demo");
+        assert_eq!(
+            config.projects[0].workspace.as_deref(),
+            Some("proj/demo")
+        );
+        assert_eq!(config.projects[0].env["MOZ_APP_REMOTINGNAME"], "waterfox-demo");
+        assert_eq!(config.projects[1].name, "minimal");
+        assert_eq!(config.projects[1].workspace, None);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     fn create_test_config() -> Config {
         let mut settings1 = toml::Table::new();

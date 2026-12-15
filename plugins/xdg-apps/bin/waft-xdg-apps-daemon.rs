@@ -70,7 +70,7 @@ impl Plugin for XdgAppsPlugin {
         &self,
         urn: Urn,
         action: String,
-        _params: serde_json::Value,
+        params: serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
         let stem = urn.id().to_string();
         match action.as_str() {
@@ -92,7 +92,32 @@ impl Plugin for XdgAppsPlugin {
                     return Ok(serde_json::Value::Null);
                 }
 
-                let mut cmd = std::process::Command::new(parts[0]);
+                // Project-aware launch (launcher Ctrl+Enter): params
+                // {"project": "<name>"} runs the app inside that project
+                // container via `waft project run` (slice + XDG redirect
+                // + shims). The CLI waits for the scope, so the waiter
+                // thread below reaps it exactly like a direct spawn.
+                let mut cmd = match params
+                    .get("project")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    Some(project) => {
+                        let waft_bin = std::env::current_exe()
+                            .ok()
+                            .and_then(|p| p.parent().map(|d| d.join("waft")))
+                            .unwrap_or_else(|| std::path::PathBuf::from("waft"));
+                        let mut cmd = std::process::Command::new(&waft_bin);
+                        cmd.arg("project").arg("run").arg(project).arg("--");
+                        cmd
+                    }
+                    None => {
+                        let mut cmd = std::process::Command::new(parts[0]);
+                        for arg in &parts[1..] {
+                            cmd.arg(arg);
+                        }
+                        cmd
+                    }
+                };
                 for arg in &parts[1..] {
                     cmd.arg(arg);
                 }

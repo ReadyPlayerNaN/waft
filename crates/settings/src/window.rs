@@ -30,6 +30,7 @@ use crate::pages::providers::ProvidersPage;
 use crate::pages::scheduler::SchedulerPage;
 use crate::pages::services::ServicesPage;
 use crate::pages::sounds::SoundsPage;
+use crate::pages::projects::ProjectsPage;
 use crate::pages::startup::StartupPage;
 use crate::pages::vpn::VpnPage;
 use crate::pages::wallpaper::WallpaperPage;
@@ -76,6 +77,7 @@ fn page_title(page_id: &str) -> String {
         "activity" => "settings-activity",
         "services" => "settings-services",
         "startup" => "settings-startup",
+        "projects" => "settings-projects",
         "keyboard-shortcuts" => "settings-keyboard-shortcuts",
         "scheduled-tasks" => "settings-scheduled-tasks",
         _ => "settings-bluetooth",
@@ -185,6 +187,7 @@ impl SettingsWindow {
             idx.add_page("activity", &t("settings-activity"), "settings-activity");
             idx.add_page("services", &t("settings-services"), "settings-services");
             idx.add_page("startup", &t("settings-startup"), "settings-startup");
+            idx.add_page("projects", &t("settings-projects"), "settings-projects");
             idx.add_page(
                 "keyboard-shortcuts",
                 &t("settings-keyboard-shortcuts"),
@@ -221,6 +224,7 @@ impl SettingsWindow {
             OnlineAccountsPage::register_search(&mut idx);
             KeyboardShortcutsPage::register_search(&mut idx);
             StartupPage::register_search(&mut idx);
+            ProjectsPage::register_search(&mut idx);
         }
 
         // Helper: wrap a page root in adw::Clamp and upcast to gtk::Widget.
@@ -365,6 +369,13 @@ impl SettingsWindow {
                 f.insert(
                     "startup".into(),
                     Box::new(move || clamped(&StartupPage::new(&si).root)),
+                );
+            }
+            {
+                let si = search_index.clone();
+                f.insert(
+                    "projects".into(),
+                    Box::new(move || clamped(&ProjectsPage::new(&si).root)),
                 );
             }
         }

@@ -555,6 +555,21 @@ startup-edit = Edit
 startup-delete = Remove
 startup-save = Save
 
+# Projects
+settings-projects = Projects
+projects-list = Project containers
+projects-add = Add project
+projects-no-entries = No projects
+projects-no-entries-desc = Project containers isolate apps into their own slice, directories, and workspace (waft project run).
+projects-parse-error = Config file cannot be parsed — editing is disabled
+projects-name = Name
+projects-workspace = Workspace (optional)
+projects-browser = Browser (command, optional)
+projects-env-hint = Environment variables for project processes — one KEY=VALUE pair per line.
+projects-edit = Edit
+projects-delete = Remove
+projects-save = Save
+
 # Services
 settings-services = Services
 services-title = User Services

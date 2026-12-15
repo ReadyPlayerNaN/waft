@@ -12,6 +12,7 @@
     <file preprocess="xml-stripblanks">entity-list-group.ui</file>
     <file preprocess="xml-stripblanks">service-row.ui</file>
     <file preprocess="xml-stripblanks">startup-row.ui</file>
+    <file preprocess="xml-stripblanks">project-row.ui</file>
     <file preprocess="xml-stripblanks">timer-row.ui</file>
     <file preprocess="xml-stripblanks">bind-row.ui</file>
     <file preprocess="xml-stripblanks">account-row.ui</file>
@@ -25,6 +26,7 @@
     <file preprocess="xml-stripblanks">section-combo.ui</file>
     <file preprocess="xml-stripblanks">weather-preview-group.ui</file>
     <file preprocess="xml-stripblanks">startup-entry-dialog.ui</file>
+    <file preprocess="xml-stripblanks">project-dialog.ui</file>
     <file preprocess="xml-stripblanks">password-dialog.ui</file>
     <file preprocess="xml-stripblanks">provider-picker-dialog.ui</file>
     <file preprocess="xml-stripblanks">variant-dialog.ui</file>

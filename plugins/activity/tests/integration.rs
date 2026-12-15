@@ -303,7 +303,7 @@ fn project_from_window_ref_is_recorded() {
             app_id: "code".to_string(),
             title: "README — project".to_string(),
             workspace_id: Some(1),
-            project: Some("joober".to_string()),
+            project: Some("demo".to_string()),
         },
     });
     std::thread::sleep(std::time::Duration::from_millis(1100));
@@ -323,7 +323,7 @@ fn project_from_window_ref_is_recorded() {
         .expect("select project");
     assert_eq!(
         project.as_deref(),
-        Some("joober"),
+        Some("demo"),
         "interval must carry the project container attribution"
     );
     // The current mirror (open interval) carried it too while open —

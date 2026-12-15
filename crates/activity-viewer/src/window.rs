@@ -47,11 +47,7 @@ fn fmt_clock(ms: i64) -> String {
 }
 
 fn local_date(ms: i64) -> NaiveDate {
-    chrono::Local
-        .timestamp_millis_opt(ms)
-        .earliest()
-        .map(|dt| dt.date_naive())
-        .unwrap_or_else(|| chrono::Local::now().date_naive())
+    db::local_date_from_ms(ms)
 }
 
 /// Local epoch-ms of `day` at wall-clock `time`. DST-nonexistent times
@@ -447,6 +443,9 @@ struct ViewState {
     last_intervals: RefCell<Vec<db::IntervalRow>>,
     /// Export items in the hamburger menu.
     export_csv_item: gtk::Button,
+    /// Timesheet report button (day x project matrix); visible only when
+    /// the loaded range carries project data (opt-in display).
+    report_button: gtk::Button,
     export_json_item: gtk::Button,
     /// Undo history (most recent last) and its header button.
     undo_stack: RefCell<Vec<UndoAction>>,
@@ -761,6 +760,10 @@ impl ViewState {
             .set_sensitive(self.to.get().is_some_and(|to| to < self.today));
         self.menu_delete_button
             .set_sensitive(data.db_available && data.interval_count() > 0);
+        // Opt-in display: the report exists only when the range carries
+        // project data.
+        self.report_button
+            .set_visible(data.intervals.iter().any(|r| r.project.is_some()));
 
         self.rebuild_stats(&data);
         self.rebuild_records(&data);
@@ -2764,6 +2767,203 @@ fn remove_flow_chip(flow: &gtk::FlowBox, name: &str) {
 
 /// Save the shown rows through the GTK4 file dialog. `json` selects the
 /// format; everything else (CSV) is the fallback.
+/// Timesheet report dialog: day x project duration matrix for the shown
+/// (filtered) range, with CSV export for invoicing. Pure presentation —
+/// aggregation lives in `db::project_report_rows`.
+fn open_report_dialog_impl(state: &Rc<ViewState>) {
+    let rows = state.last_intervals.borrow().clone();
+    let report = db::project_report_rows(&rows);
+    if report.is_empty() {
+        return;
+    }
+
+    // Column set: distinct projects (sorted) plus an unassigned column
+    // when the range carries unassigned active time.
+    let mut projects: Vec<String> = report
+        .iter()
+        .filter_map(|r| r.project.clone())
+        .collect();
+    projects.sort();
+    projects.dedup();
+    let has_unassigned = report.iter().any(|r| r.project.is_none());
+    let mut days: Vec<chrono::NaiveDate> = report.iter().map(|r| r.date).collect();
+    days.sort();
+    days.dedup();
+
+    let cell: std::collections::HashMap<(chrono::NaiveDate, Option<String>), i64> = report
+        .iter()
+        .map(|r| ((r.date, r.project.clone()), r.duration_ms))
+        .collect();
+
+    let dialog = adw::Window::builder()
+        .title(t("viewer-report-title"))
+        .modal(true)
+        .transient_for(&state.window)
+        .default_width(560)
+        .default_height(420)
+        .build();
+
+    let root = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+
+    let scrolled = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .vexpand(true)
+        .build();
+
+    let grid = gtk::Grid::builder().column_spacing(16).row_spacing(6).build();
+    let bold = ["bold"];
+    // Header: corner + one column per project (+ unassigned).
+    let mut col = 0i32;
+    let corner = gtk::Label::new(Some(&t("viewer-report-day")));
+    corner.set_halign(gtk::Align::Start);
+    grid.attach(&corner, col, 0, 1, 1);
+    col += 1;
+    for project in &projects {
+        let label = gtk::Label::new(Some(project));
+        label.set_halign(gtk::Align::Start);
+        label.set_xalign(0.0);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        grid.attach(&label, col, 0, 1, 1);
+        col += 1;
+    }
+    if has_unassigned {
+        let label = gtk::Label::new(Some(&t("viewer-project-unassigned")));
+        label.set_halign(gtk::Align::Start);
+        label.set_xalign(0.0);
+        grid.attach(&label, col, 0, 1, 1);
+        col += 1;
+    }
+    let total_header = gtk::Label::new(Some(&t("viewer-report-total")));
+    total_header.set_halign(gtk::Align::Start);
+    grid.attach(&total_header, col, 0, 1, 1);
+
+    // One row per day + a final totals row.
+    let mut grid_row = 1i32;
+    let mut totals_per_project: std::collections::HashMap<Option<String>, i64> =
+        std::collections::HashMap::new();
+    for day in days.iter() {
+        let mut day_total = 0i64;
+        let day_label = gtk::Label::new(Some(&day.format("%a %d.%m.").to_string()));
+        day_label.set_halign(gtk::Align::Start);
+        grid.attach(&day_label, 0, grid_row, 1, 1);
+        let mut cell_col = 1i32;
+        for project in &projects {
+            let ms = cell
+                .get(&(*day, Some(project.clone())))
+                .copied()
+                .unwrap_or(0);
+            day_total += ms;
+            *totals_per_project.entry(Some(project.clone())).or_insert(0) += ms;
+            let label = gtk::Label::new(Some(&fmt_duration(ms)));
+            label.set_halign(gtk::Align::Start);
+            if ms == 0 {
+                label.set_css_classes(&["dim-label"]);
+            }
+            grid.attach(&label, cell_col, grid_row, 1, 1);
+            cell_col += 1;
+        }
+        if has_unassigned {
+            let ms = cell.get(&(*day, None)).copied().unwrap_or(0);
+            day_total += ms;
+            *totals_per_project.entry(None).or_insert(0) += ms;
+            let label = gtk::Label::new(Some(&fmt_duration(ms)));
+            label.set_halign(gtk::Align::Start);
+            if ms == 0 {
+                label.set_css_classes(&["dim-label"]);
+            }
+            grid.attach(&label, cell_col, grid_row, 1, 1);
+            cell_col += 1;
+        }
+        let total = gtk::Label::new(Some(&fmt_duration(day_total)));
+        total.set_halign(gtk::Align::Start);
+        total.set_css_classes(&bold);
+        grid.attach(&total, cell_col, grid_row, 1, 1);
+        grid_row += 1;
+    }
+    // Totals row.
+    let total_label = gtk::Label::new(Some(&t("viewer-report-total")));
+    total_label.set_halign(gtk::Align::Start);
+    total_label.set_css_classes(&bold);
+    grid.attach(&total_label, 0, grid_row, 1, 1);
+    let mut cell_col = 1i32;
+    for project in &projects {
+        let ms = totals_per_project
+            .get(&Some(project.clone()))
+            .copied()
+            .unwrap_or(0);
+        let label = gtk::Label::new(Some(&fmt_duration(ms)));
+        label.set_halign(gtk::Align::Start);
+        label.set_css_classes(&bold);
+        grid.attach(&label, cell_col, grid_row, 1, 1);
+        cell_col += 1;
+    }
+    if has_unassigned {
+        let ms = totals_per_project.get(&None).copied().unwrap_or(0);
+        let label = gtk::Label::new(Some(&fmt_duration(ms)));
+        label.set_halign(gtk::Align::Start);
+        label.set_css_classes(&bold);
+        grid.attach(&label, cell_col, grid_row, 1, 1);
+        cell_col += 1;
+    }
+    let grand = totals_per_project.values().sum::<i64>();
+    let grand_label = gtk::Label::new(Some(&fmt_duration(grand)));
+    grand_label.set_halign(gtk::Align::Start);
+    grand_label.set_css_classes(&bold);
+    grid.attach(&grand_label, cell_col, grid_row, 1, 1);
+
+    scrolled.set_child(Some(&grid));
+    root.append(&scrolled);
+
+    let export = gtk::Button::builder()
+        .label(t("viewer-report-export"))
+        .css_classes(["suggested-action"])
+        .halign(gtk::Align::Start)
+        .build();
+    root.append(&export);
+
+    let header = gtk::HeaderBar::new();
+    header.set_title_widget(Some(&gtk::Label::new(Some(&t("viewer-report-title")))));
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&root));
+    dialog.set_content(Some(&toolbar));
+
+    {
+        let state = state.clone();
+        let dialog2 = dialog.clone();
+        export.connect_clicked(move |_| {
+            let report = db::project_report_rows(&state.last_intervals.borrow());
+            let dialog = gtk::FileDialog::builder()
+                .title(t("viewer-report-export"))
+                .initial_name("timesheet.csv")
+                .build();
+            dialog.save(
+                Some(&state.window),
+                gtk::gio::Cancellable::NONE,
+                move |result| {
+                    let Ok(file) = result else { return };
+                    let Some(path) = file.path() else { return };
+                    let content = db::export_report_csv(&report);
+                    if let Err(e) = std::fs::write(&path, content) {
+                        log::warn!("[activity-viewer] report export to {path:?} failed: {e}");
+                    }
+                },
+            );
+            let _ = &dialog2;
+        });
+    }
+
+    dialog.present();
+}
+
 fn export_via_dialog(state: &Rc<ViewState>, json: bool) {
     let rows = state.last_intervals.borrow().clone();
     if rows.is_empty() {
@@ -2913,6 +3113,15 @@ impl ActivityViewerWindow {
         filter_popover.set_child(Some(&filter_box));
         filter_button.set_popover(Some(&filter_popover));
 
+        // Timesheet report (day x project matrix): hidden until the
+        // range carries project data.
+        let report_button = gtk::Button::builder()
+            .icon_name("view-grid-symbolic")
+            .css_classes(["flat"])
+            .tooltip_text(t("viewer-report"))
+            .visible(false)
+            .build();
+
         let header = gtk::HeaderBar::new();
         // View switch sits at the absolute left, menu at the absolute
         // right; the range selection group is the header's centered
@@ -2921,6 +3130,7 @@ impl ActivityViewerWindow {
         header.pack_start(&filter_button);
         header.pack_start(&undo_button);
         header.pack_start(&live_button);
+        header.pack_start(&report_button);
         header.pack_end(&menu_button);
         let period_group = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
@@ -3158,6 +3368,7 @@ impl ActivityViewerWindow {
             project_filter: RefCell::new(db::ProjectFilter::Any),
             last_intervals: RefCell::new(Vec::new()),
             export_csv_item: export_csv_item.clone(),
+            report_button: report_button.clone(),
             export_json_item: export_json_item.clone(),
             undo_stack: RefCell::new(Vec::new()),
             undo_button: undo_button.clone(),
@@ -3698,6 +3909,14 @@ impl ActivityViewerWindow {
             let button = s.undo_button.clone();
             button.connect_clicked(move |_| {
                 s.undo_last();
+            });
+        }
+
+        {
+            let s = state.clone();
+            let button = s.report_button.clone();
+            button.connect_clicked(move |_| {
+                open_report_dialog_impl(&s);
             });
         }
 

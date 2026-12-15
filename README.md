@@ -94,6 +94,35 @@ id = "power"
 
 Legacy `[[plugins]] id = "battery"` remains accepted as a config alias for one release cycle.
 
+### Project containers (`[[projects]]`)
+
+Project containers isolate app processes into their own systemd slice,
+XDG directories, and (optionally) a niri workspace. They are **opt-in**:
+nothing happens until you define a project and run it. Edit them in
+Settings → Projects or directly in the config file.
+
+```toml
+[[projects]]
+name = "demo"                 # slice waft-proj-demo.slice, dirs under ~/.local/share/waft/projects/demo
+workspace = "2"               # optional: niri workspace to focus before spawning
+browser = ["waterfox", "--profile", "{data_dir}"]   # xdg-open shim target ({data_dir}/{config_dir} expand)
+env = { MOZ_APP_REMOTINGNAME = "waterfox-demo" }    # extra environment for every project process
+```
+
+- **CLI**: `waft project run <name> -- <cmd>` (run in slice), `waft project
+  open <name> [args…]` (browser via shim), `waft project ls`, `waft project
+  close <name>`, `waft project exec <name> -- <cmd>`.
+- **Attribution**: with at least one project configured, the activity
+  plugin resolves the focused window's project from its cgroup and
+  records it with intervals (opt-in; no projects configured = no reads).
+- **Launcher**: shows the current project pill, offers projects in search
+  (Enter opens the container, Ctrl+Enter opens the selected app inside
+  the current project).
+- **Overview**: shows a current-project card while a project window is
+  focused.
+- **Activity viewer**: per-project chips, day×project timesheet report
+  and CSV export, project filters.
+
 ## Plugins
 
 All plugins are standalone daemon binaries implementing the `Plugin` trait from `waft-plugin`. They provide domain entities to the central daemon, which routes updates to subscribed apps.

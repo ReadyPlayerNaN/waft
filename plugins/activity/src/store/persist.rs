@@ -655,7 +655,7 @@ mod tests {
             title: None,
             window_id: Some("1".into()),
             workspace_id: Some(2),
-            project: Some("joober".into()),
+            project: Some("demo".into()),
             start_ms: 1000,
         };
         write_current(&conn, Some(&row)).expect("upsert");

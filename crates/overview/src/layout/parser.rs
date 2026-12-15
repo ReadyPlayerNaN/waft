@@ -76,6 +76,7 @@ fn parse_node(node: &roxmltree::Node) -> Result<LayoutNode> {
         "ExitTabButton" => Ok(LayoutNode::ExitTabButton),
         "Unmatched" => Ok(LayoutNode::Unmatched),
         tag @ ("Clock"
+        | "CurrentProject"
         | "Battery"
         | "Weather"
         | "KeyboardLayout"
@@ -180,21 +181,24 @@ mod tests {
                 {
                     assert_eq!(header_children.len(), 2);
                     if let LayoutNode::Row { children, .. } = &header_children[0] {
-                        assert_eq!(children.len(), 5);
+                        assert_eq!(children.len(), 6);
                         assert!(
                             matches!(&children[0], LayoutNode::Component { name } if name == "Clock")
                         );
                         assert!(
-                            matches!(&children[1], LayoutNode::Component { name } if name == "Battery")
+                            matches!(&children[1], LayoutNode::Component { name } if name == "CurrentProject")
                         );
                         assert!(
-                            matches!(&children[2], LayoutNode::Component { name } if name == "Weather")
+                            matches!(&children[2], LayoutNode::Component { name } if name == "Battery")
                         );
                         assert!(
-                            matches!(&children[3], LayoutNode::Component { name } if name == "ProviderUsage")
+                            matches!(&children[3], LayoutNode::Component { name } if name == "Weather")
                         );
                         assert!(
-                            matches!(&children[4], LayoutNode::Component { name } if name == "WorkHours")
+                            matches!(&children[4], LayoutNode::Component { name } if name == "ProviderUsage")
+                        );
+                        assert!(
+                            matches!(&children[5], LayoutNode::Component { name } if name == "WorkHours")
                         );
                     }
                     if let LayoutNode::Row { halign, children } = &header_children[1] {

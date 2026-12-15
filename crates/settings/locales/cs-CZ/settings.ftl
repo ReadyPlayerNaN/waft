@@ -550,6 +550,21 @@ startup-edit = Upravit
 startup-delete = Odebrat
 startup-save = Uložit
 
+# Projekty
+settings-projects = Projekty
+projects-list = Kontejner projektů
+projects-add = Přidat projekt
+projects-no-entries = Žádné projekty
+projects-no-entries-desc = Kontejnery projektů izolují aplikace do samostatných slice, adresářů a pracovních ploch (waft project run).
+projects-parse-error = Konfigurační soubor nelze zpracovat — úpravy jsou zakázány
+projects-name = Název
+projects-workspace = Pracovní plocha (volitelné)
+projects-browser = Prohlížeč (příkaz, volitelné)
+projects-env-hint = Proměnné prostředí pro procesy projektu — jeden pár KEY=VALUE na řádek.
+projects-edit = Upravit
+projects-delete = Odebrat
+projects-save = Uložit
+
 # Služby
 settings-services = Služby
 services-title = Uživatelské služby

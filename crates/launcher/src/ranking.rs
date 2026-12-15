@@ -34,12 +34,24 @@ pub enum RankedResult {
         score: f64,
         highlight_positions: Vec<usize>,
     },
+    /// Project container entry: activation opens the project (its
+    /// workspace + configured browser), not a single app.
+    Project {
+        name: String,
+        score: f64,
+        highlight_positions: Vec<usize>,
+    },
 }
 
 impl RankedResult {
-    pub fn urn(&self) -> &Urn {
+    /// The entity URN behind the result. Project containers have none —
+    /// they are config entries, activation never dispatches a URN.
+    pub fn urn(&self) -> Option<&Urn> {
         match self {
-            Self::App { urn, .. } | Self::Window { urn, .. } | Self::Command { urn, .. } => urn,
+            Self::App { urn, .. } | Self::Window { urn, .. } | Self::Command { urn, .. } => {
+                Some(urn)
+            }
+            Self::Project { .. } => None,
         }
     }
 
@@ -48,6 +60,7 @@ impl RankedResult {
             Self::App { score, .. } | Self::Window { score, .. } | Self::Command { score, .. } => {
                 *score
             }
+            Self::Project { score, .. } => *score,
         }
     }
 
@@ -64,6 +77,10 @@ impl RankedResult {
             | Self::Command {
                 highlight_positions,
                 ..
+            }
+            | Self::Project {
+                highlight_positions,
+                ..
             } => highlight_positions,
         }
     }
@@ -74,6 +91,7 @@ enum ScoredEntry {
     App { index: usize, score: f64 },
     Window { index: usize, score: f64 },
     Command { index: usize, score: f64 },
+    Project { index: usize, score: f64 },
 }
 
 /// Rank apps and windows by relevance to `query`.
@@ -163,17 +181,33 @@ pub fn rank_results(
         }
     }
 
+    // Project containers: fuzzy-matched like apps, slightly demoted so a
+    // real app wins ties. Empty query hides them (they are opt-in via
+    // [[projects]] config; typing the name is the explicit intent).
+    for (i, entry) in index.projects.iter().enumerate() {
+        if query_norm.chars.is_empty() {
+            continue;
+        }
+        if let Some(score) =
+            fuzzy_score_chars(&query_norm.chars, &entry.name_norm.chars).map(|s| s * 0.95)
+        {
+            scored.push(ScoredEntry::Project { index: i, score });
+        }
+    }
+
     // Sort by score descending and truncate to max_results
     scored.sort_by(|a, b| {
         let sa = match a {
             ScoredEntry::App { score, .. }
             | ScoredEntry::Window { score, .. }
-            | ScoredEntry::Command { score, .. } => *score,
+            | ScoredEntry::Command { score, .. }
+            | ScoredEntry::Project { score, .. } => *score,
         };
         let sb = match b {
             ScoredEntry::App { score, .. }
             | ScoredEntry::Window { score, .. }
-            | ScoredEntry::Command { score, .. } => *score,
+            | ScoredEntry::Command { score, .. }
+            | ScoredEntry::Project { score, .. } => *score,
         };
         sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
     });
@@ -253,6 +287,21 @@ pub fn rank_results(
             }
             // rank_results never produces Command scored entries.
             ScoredEntry::Command { .. } => unreachable!(),
+            ScoredEntry::Project { index: i, score } => {
+                let e = &index.projects[i];
+                let highlight_positions = fuzzy_match_positions_chars(
+                    &query_norm.chars,
+                    &e.name_norm.chars,
+                    &e.name_norm.char_map,
+                )
+                .map(|(_, pos)| pos)
+                .unwrap_or_default();
+                RankedResult::Project {
+                    name: e.name.clone(),
+                    score,
+                    highlight_positions,
+                }
+            }
         })
         .collect()
 }
@@ -299,11 +348,15 @@ pub fn rank_commands(
             ScoredEntry::App { score, .. }
             | ScoredEntry::Window { score, .. }
             | ScoredEntry::Command { score, .. } => *score,
+            // rank_commands never scores projects.
+            ScoredEntry::Project { .. } => unreachable!(),
         };
         let sb = match b {
             ScoredEntry::App { score, .. }
             | ScoredEntry::Window { score, .. }
             | ScoredEntry::Command { score, .. } => *score,
+            // rank_commands never scores projects.
+            ScoredEntry::Project { .. } => unreachable!(),
         };
         sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
     });
@@ -418,7 +471,7 @@ mod tests {
     }
 
     fn index_from(apps: Vec<AppSearchEntry>, windows: Vec<WindowSearchEntry>) -> SearchIndex {
-        SearchIndex { apps, windows }
+        SearchIndex { apps, windows, projects: Vec::new() }
     }
 
     const MAX: usize = 50;

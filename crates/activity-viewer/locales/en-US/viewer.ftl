@@ -115,3 +115,10 @@ viewer-project-clear = No project
 viewer-project-new = New project (overrides the choice)
 viewer-project-save = Apply
 viewer-project-chip-tip = Project container
+
+# F3 timesheet report (day x project matrix)
+viewer-report = Report
+viewer-report-title = Report — day × project
+viewer-report-day = Day
+viewer-report-total = Total
+viewer-report-export = Export CSV

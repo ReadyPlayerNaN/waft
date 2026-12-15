@@ -458,7 +458,7 @@ mod tests {
     #[test]
     fn aggregate_summary_locks_global_toggle_during_transition() {
         let vpns = vec![
-            make_vpn("kiwi", entity::network::VpnState::Disconnecting),
+            make_vpn("demo", entity::network::VpnState::Disconnecting),
             make_vpn("office", entity::network::VpnState::Connected),
         ];
 
@@ -471,18 +471,18 @@ mod tests {
         );
         assert_eq!(
             summary.details,
-            Some(format!("kiwi — {}", crate::i18n::t("vpn-disconnecting")))
+            Some(format!("demo — {}", crate::i18n::t("vpn-disconnecting")))
         );
     }
 
     #[test]
     fn aggregate_summary_marks_connecting_as_active() {
-        let vpns = vec![make_vpn("kiwi", entity::network::VpnState::Connecting)];
+        let vpns = vec![make_vpn("demo", entity::network::VpnState::Connecting)];
         let summary = summarize_vpns(&vpns);
         assert!(summary.active);
         assert_eq!(
             summary.details,
-            Some(format!("kiwi — {}", crate::i18n::t("vpn-connecting")))
+            Some(format!("demo — {}", crate::i18n::t("vpn-connecting")))
         );
     }
 
@@ -510,7 +510,7 @@ mod tests {
     fn consolidated_toggle_reconnects_last_active_vpn_first() {
         let states = HashMap::from([
             (
-                Urn::new("networkmanager", entity::network::VPN_ENTITY_TYPE, "kiwi")
+                Urn::new("networkmanager", entity::network::VPN_ENTITY_TYPE, "demo")
                     .as_str()
                     .to_string(),
                 entity::network::VpnState::Disconnected,
@@ -534,7 +534,7 @@ mod tests {
     fn consolidated_toggle_disconnects_connected_and_connecting_vpns() {
         let states = HashMap::from([
             (
-                Urn::new("networkmanager", entity::network::VPN_ENTITY_TYPE, "kiwi")
+                Urn::new("networkmanager", entity::network::VPN_ENTITY_TYPE, "demo")
                     .as_str()
                     .to_string(),
                 entity::network::VpnState::Connected,

@@ -19,6 +19,7 @@ mod page_layout;
 mod pages;
 mod plugins;
 mod prefs;
+mod projects;
 mod resources;
 mod scheduler;
 mod search_index;

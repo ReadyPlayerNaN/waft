@@ -38,6 +38,8 @@ type ActionSender = Rc<RefCell<Option<std::sync::mpsc::Sender<(Urn, String, serd
 const ENTITY_TYPES: &[&str] = &[
     entity::app::ENTITY_TYPE,
     entity::window::ENTITY_TYPE,
+    // Current project for the project-aware launcher.
+    entity::activity::ACTIVITY_STATUS_ENTITY_TYPE,
     // Command palette entity types
     entity::session::SESSION_ENTITY_TYPE,
     entity::display::DARK_MODE_ENTITY_TYPE,
@@ -153,6 +155,13 @@ pub fn run() -> anyhow::Result<()> {
         let usage_cache: Rc<RefCell<UsageMap>> = Rc::new(RefCell::new(load_usage()));
         let search_index: Rc<RefCell<SearchIndex>> = Rc::new(RefCell::new(SearchIndex::new()));
         let command_index: Rc<RefCell<CommandIndex>> = Rc::new(RefCell::new(CommandIndex::new()));
+        // Project-aware launcher: current project from activity-status
+        // plus the static project list for search entries.
+        let current_project: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        {
+            let mut idx = search_index.borrow_mut();
+            idx.set_projects(&config.projects);
+        }
 
         // connect_activate fires on every invocation of `waft-launcher` (first and
         // subsequent). It handles show/hide/mode-switch based on requested_mode.
@@ -253,10 +262,10 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 SearchPaneOutput::QueryActivated => {
                     let idx = win_ref.search_pane().selected_index().unwrap_or(0);
-                    activate_result(&win_ref, idx, &usage_for_output, &action_tx);
+                    activate_result(&win_ref, idx, &usage_for_output, &action_tx, None);
                 }
                 SearchPaneOutput::ResultActivated(index) => {
-                    activate_result(&win_ref, index, &usage_for_output, &action_tx);
+                    activate_result(&win_ref, index, &usage_for_output, &action_tx, None);
                 }
                 SearchPaneOutput::ResultSelected(_) => {} // selection tracked internally
                 SearchPaneOutput::Stopped => {
@@ -360,6 +369,55 @@ pub fn run() -> anyhow::Result<()> {
             });
         }
 
+        // Ctrl+Enter: activate the selected result inside the project
+        // container the focused window belongs to (plain Enter stays
+        // unscoped). Also updates the current-project pill.
+        {
+            let win_for_ctrl = win.clone();
+            let usage_for_ctrl = usage_cache.clone();
+            let action_tx_for_ctrl = action_tx.clone();
+            let project_for_ctrl = current_project.clone();
+            win.set_on_project_activate(move || {
+                let idx = win_for_ctrl.search_pane().selected_index().unwrap_or(0);
+                let project = project_for_ctrl.borrow().clone();
+                activate_result(
+                    &win_for_ctrl,
+                    idx,
+                    &usage_for_ctrl,
+                    &action_tx_for_ctrl,
+                    project.as_deref(),
+                );
+            });
+        }
+
+        // Current project pill from activity-status.
+        {
+            let win_for_project = win.clone();
+            let store_ref = Rc::clone(&entity_store);
+            let project_slot = current_project.clone();
+            // Subscription callbacks run on every activity-status update.
+            // The connection task subscribes BEFORE these callbacks are
+            // registered, so the first snapshot may already be stored:
+            // run an initial pull once via idle_add (entity-store
+            // subscription pattern).
+            let sync_project = Rc::new(move || {
+                let statuses = store_ref.get_entities_typed::<entity::activity::ActivityStatus>(
+                    entity::activity::ACTIVITY_STATUS_ENTITY_TYPE,
+                );
+                let project = statuses
+                    .first()
+                    .and_then(|(_urn, status)| status.current_project.clone());
+                *project_slot.borrow_mut() = project.clone();
+                win_for_project.set_current_project(project.as_deref());
+            });
+            let cb_for_sub = sync_project.clone();
+            entity_store.subscribe_type(
+                entity::activity::ACTIVITY_STATUS_ENTITY_TYPE,
+                move || cb_for_sub(),
+            );
+            gtk::glib::idle_add_local_once(move || sync_project());
+        }
+
         // Receive daemon events on glib main loop
         let store_for_events = Rc::clone(&entity_store);
         gtk::glib::spawn_future_local(async move {
@@ -437,6 +495,7 @@ fn activate_result(
     index: usize,
     usage: &Rc<RefCell<UsageMap>>,
     tx: &std::sync::mpsc::Sender<(Urn, String, serde_json::Value)>,
+    in_project: Option<&str>,
 ) {
     let Some(result) = win.result_at(index) else {
         return;
@@ -444,7 +503,7 @@ fn activate_result(
 
     match &result {
         RankedResult::App { urn, .. } => {
-            launch_app(usage, tx, urn);
+            launch_app(usage, tx, urn, in_project);
         }
         RankedResult::Window { urn, .. } => {
             focus_window(tx, urn);
@@ -454,14 +513,38 @@ fn activate_result(
                 log::warn!("[launcher] failed to send command action: {e}");
             }
         }
+        RankedResult::Project { name, .. } => {
+            open_project(name);
+        }
     }
     win.hide();
+}
+
+/// Open a project container: focuses its configured niri workspace and
+/// launches the project browser via the `waft` CLI. Detached spawn; the
+/// CLI logs its own failures.
+fn open_project(name: &str) {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("waft")))
+        .unwrap_or_else(|| std::path::PathBuf::from("waft"));
+    let result = std::process::Command::new(&exe)
+        .args(["project", "open", name])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match result {
+        Ok(_) => log::info!("[launcher] project '{name}' opened via {exe:?}"),
+        Err(e) => log::warn!("[launcher] cannot open project '{name}' via {exe:?}: {e}"),
+    }
 }
 
 fn launch_app(
     usage: &Rc<RefCell<UsageMap>>,
     tx: &std::sync::mpsc::Sender<(Urn, String, serde_json::Value)>,
     urn: &Urn,
+    in_project: Option<&str>,
 ) {
     // Record usage in cache and persist to disk
     {
@@ -472,8 +555,14 @@ fn launch_app(
         }
     }
 
-    // Dispatch open action through daemon
-    if let Err(e) = tx.send((urn.clone(), "open".to_string(), serde_json::Value::Null)) {
+    // Dispatch open action through daemon. With an active project
+    // (Ctrl+Enter), the params tell the app provider to run the app
+    // inside that project container.
+    let params = match in_project {
+        Some(project) => serde_json::json!({ "project": project }),
+        None => serde_json::Value::Null,
+    };
+    if let Err(e) = tx.send((urn.clone(), "open".to_string(), params)) {
         log::warn!("[launcher] failed to send open action: {e}");
     }
 }

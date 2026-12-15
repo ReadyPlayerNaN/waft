@@ -116,3 +116,10 @@ viewer-project-clear = Bez projektu
 viewer-project-new = Nový projekt (přepíše volbu)
 viewer-project-save = Použít
 viewer-project-chip-tip = Projektový kontejner
+
+# F3 timesheet report (day x project matrix)
+viewer-report = Výkaz
+viewer-report-title = Výkaz — den × projekt
+viewer-report-day = Den
+viewer-report-total = Celkem
+viewer-report-export = Exportovat CSV

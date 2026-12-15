@@ -146,10 +146,46 @@ pub fn run(name: &str, cmd: &[String]) {
     }
 }
 
+/// `niri msg action focus-workspace <name>` arguments for the project's
+/// configured workspace, or `None` when the project has no placement.
+/// Pure so the test suite can inspect the command without niri.
+fn workspace_focus_args(project: &waft_config::ProjectConfig) -> Option<Vec<String>> {
+    project
+        .workspace
+        .as_ref()
+        .map(|ws| {
+            vec![
+                "msg".to_string(),
+                "action".to_string(),
+                "focus-workspace".to_string(),
+                ws.clone(),
+            ]
+        })
+        .filter(|args| !args.is_empty())
+}
+
 fn run_impl(name: &str, cmd: &[String]) -> Result<(), String> {
     let project = find_project(name)?;
     let base = ensure_project_dirs(&project)?;
     let _ = base;
+    // Placement (opt-in per project): focus the configured niri workspace
+    // right before the spawn so the project's first windows land there.
+    // Best effort: a missing/renamed workspace must not block the launch.
+    if let Some(args) = workspace_focus_args(&project) {
+        match StdCommand::new("niri").args(&args).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                log::warn!(
+                    "[project] focus-workspace {:?} failed: {} (continuing)",
+                    project.workspace,
+                    status
+                );
+            }
+            Err(e) => {
+                log::warn!("[project] cannot run niri for focus-workspace: {e} (continuing)");
+            }
+        }
+    }
     let exe = std::env::current_exe().map_err(|e| format!("cannot resolve waft path: {e}"))?;
     let mut systemd_args = vec![
         "--user".to_string(),
@@ -214,6 +250,21 @@ pub fn open(name: &str, args: &[String]) {
 
 fn open_impl(name: &str, args: &[String]) -> Result<(), String> {
     let project = find_project(name)?;
+    // Same opt-in placement as `project run`: the project browser lands
+    // on the configured niri workspace. Best effort, never fatal.
+    if let Some(focus_args) = workspace_focus_args(&project) {
+        match StdCommand::new("niri").args(&focus_args).status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                log::warn!(
+                    "[project] focus-workspace {:?} failed: {} (continuing)",
+                    project.workspace,
+                    status
+                );
+            }
+            Err(e) => log::warn!("[project] cannot run niri for focus-workspace: {e} (continuing)"),
+        }
+    }
     let base = project
         .base_dir()
         .ok_or_else(|| "cannot resolve XDG data dir".to_string())?;
@@ -325,6 +376,7 @@ mod tests {
     fn project(name: &str, browser: &[&str]) -> ProjectConfig {
         ProjectConfig {
             name: name.to_string(),
+            workspace: None,
             browser: browser.iter().map(ToString::to_string).collect(),
             env: Default::default(),
         }
@@ -332,7 +384,7 @@ mod tests {
 
     #[test]
     fn name_validation() {
-        assert!(validate_name("joober").is_ok());
+        assert!(validate_name("demo").is_ok());
         assert!(validate_name("proj-2_x").is_ok());
         assert!(validate_name("").is_err());
         assert!(validate_name("-lead").is_err());
@@ -343,14 +395,14 @@ mod tests {
 
     #[test]
     fn slice_naming() {
-        assert_eq!(project("joober", &[]).slice(), "waft-proj-joober.slice");
+        assert_eq!(project("demo", &[]).slice(), "waft-proj-demo.slice");
     }
 
     #[test]
     fn shim_quotes_paths() {
-        let content = shim_content(&project("joober", &[]), Path::new("/opt/waft/bin/waft"));
+        let content = shim_content(&project("demo", &[]), Path::new("/opt/waft/bin/waft"));
         assert!(content.starts_with("#!/bin/sh"));
-        assert!(content.contains("exec '/opt/waft/bin/waft' project open 'joober' -- \"$@\""));
+        assert!(content.contains("exec '/opt/waft/bin/waft' project open 'demo' -- \"$@\""));
         assert!(content.contains("Do not edit"));
         let evil = shim_content(&project("o'brien", &[]), Path::new("/x/y"));
         assert!(evil.contains("'o'\\''brien'"));
@@ -359,10 +411,10 @@ mod tests {
     #[test]
     fn browser_placeholders_expand() {
         let p = project(
-            "joober",
+            "demo",
             &["waterfox", "--profile", "{data_dir}/wfprof", "-u", "{config_dir}"],
         );
-        let base = Path::new("/data/waft/projects/joober");
+        let base = Path::new("/data/waft/projects/demo");
         let data_dir = base.join("data");
         let config_dir = base.join("xdg");
         let argv: Vec<String> = p
@@ -373,7 +425,23 @@ mod tests {
                     .replace("{config_dir}", &config_dir.display().to_string())
             })
             .collect();
-        assert_eq!(argv[2], "/data/waft/projects/joober/data/wfprof");
-        assert_eq!(argv[4], "/data/waft/projects/joober/xdg");
+        assert_eq!(argv[2], "/data/waft/projects/demo/data/wfprof");
+        assert_eq!(argv[4], "/data/waft/projects/demo/xdg");
+    }
+
+    #[test]
+    fn workspace_focus_args_opt_in() {
+        let mut project = project("demo", &[]);
+        assert_eq!(workspace_focus_args(&project), None, "no placement by default");
+        project.workspace = Some("proj/demo".into());
+        assert_eq!(
+            workspace_focus_args(&project),
+            Some(vec![
+                "msg".into(),
+                "action".into(),
+                "focus-workspace".into(),
+                "proj/demo".into()
+            ])
+        );
     }
 }

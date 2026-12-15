@@ -335,6 +335,12 @@ fn render_component(
             keep.push(Box::new(c));
             w
         }
+        "CurrentProject" => {
+            let c = crate::components::current_project::CurrentProjectComponent::new(&ctx.store);
+            let w = c.widget();
+            keep.push(Box::new(c));
+            w
+        }
         "Battery" => {
             let c = BatteryComponent::new(&ctx.store);
             let w = c.widget();

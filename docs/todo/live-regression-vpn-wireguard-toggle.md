@@ -38,11 +38,11 @@ All plugin tests pass; clippy `-D warnings` clean.
 **Live transition test (2026-12-03, performed against the running installed plugin
 `/usr/bin/waft-networkmanager-daemon`, after owner approval):**
 
-1. `nmcli c up kiwi` (WireGuard): activated in ~270 ms.
-2. `waft query vpn`: `networkmanager/vpn/kiwi` state flipped to **Connected** via the
+1. `nmcli c up demo` (WireGuard): activated in ~270 ms.
+2. `waft query vpn`: `networkmanager/vpn/demo` state flipped to **Connected** via the
    shipped signal path (first poll after activation; disconnect direction measured
    tightly, connect direction converged within the polling window).
-3. `nmcli c down kiwi`: deactivated in ~140 ms; `waft query vpn` showed **Disconnected**
+3. `nmcli c down demo`: deactivated in ~140 ms; `waft query vpn` showed **Disconnected**
    ~1 s later — a tight, measured bound on the disconnect transition.
 4. End state: `nmcli` and waft agree for all three profiles; session restored to baseline.
 

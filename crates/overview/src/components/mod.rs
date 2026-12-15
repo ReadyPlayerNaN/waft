@@ -4,6 +4,7 @@ pub mod battery;
 pub mod brightness_sliders;
 pub mod calendar;
 pub mod clock;
+pub mod current_project;
 pub mod entity_keyed_base;
 pub mod events;
 pub mod keyboard_layout;

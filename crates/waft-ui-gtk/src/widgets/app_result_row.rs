@@ -10,6 +10,9 @@ pub enum ResultKind {
     App,
     Window,
     Command,
+    /// Project container entry (launcher): opens the project's workspace
+    /// and browser rather than a single app.
+    Project,
 }
 
 /// Properties for an app result row.
@@ -49,6 +52,7 @@ impl AppResultRowWidget {
             ResultKind::App => "A",
             ResultKind::Window => "W",
             ResultKind::Command => ">",
+            ResultKind::Project => "P",
         }
     }
 
@@ -57,6 +61,7 @@ impl AppResultRowWidget {
             ResultKind::App => ["app-result-badge", "badge-app"],
             ResultKind::Window => ["app-result-badge", "badge-window"],
             ResultKind::Command => ["app-result-badge", "badge-command"],
+            ResultKind::Project => ["app-result-badge", "badge-project"],
         }
     }
 

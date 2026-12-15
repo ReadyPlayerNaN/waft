@@ -1375,14 +1375,14 @@ mod tests {
             "20260209T104500",
             "20260209T110000",
             "FREQ=DAILY;COUNT=5",
-            "joober@test",
+            "demo@test",
         );
         let exception = exception_ical(
             "20260211T104500",
             "20260211T110000",
             "20260211T111500",
-            "joober@test",
-            "Joober daily",
+            "demo@test",
+            "Demo daily",
         );
         let range = prague_range((2026, 2, 9), (2026, 2, 14));
         let events = parse_ical_events(&[master, exception], range);
@@ -1436,7 +1436,7 @@ mod tests {
             "20260211T110000",
             "20260211T111500",
             "together@test",
-            "Joober daily",
+            "Demo daily",
         );
         let combined = master
             .replace("END:VCALENDAR\r\n", "")

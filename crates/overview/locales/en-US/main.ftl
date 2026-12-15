@@ -175,3 +175,5 @@ notification-mute-tooltip = Mute app notifications
 notification-unmute-tooltip = Unmute app notifications
 
 work-hours-label = Work today
+
+overview-current-project = Project

@@ -1,4 +1,5 @@
 use waft_client::EntityStore;
+
 use waft_protocol::Urn;
 use waft_protocol::entity;
 use waft_protocol::entity::app::App;
@@ -20,9 +21,17 @@ pub struct WindowSearchEntry {
     pub app_id_norm: Normalized,
 }
 
+pub struct ProjectSearchEntry {
+    /// Project container name (`[[projects]]` in the main config).
+    pub name: String,
+    pub name_norm: Normalized,
+}
+
 pub struct SearchIndex {
     pub apps: Vec<AppSearchEntry>,
     pub windows: Vec<WindowSearchEntry>,
+    /// Project container entries; static per session (from the config).
+    pub projects: Vec<ProjectSearchEntry>,
 }
 
 impl SearchIndex {
@@ -30,7 +39,20 @@ impl SearchIndex {
         Self {
             apps: Vec::new(),
             windows: Vec::new(),
+            projects: Vec::new(),
         }
+    }
+
+    /// Load project container entries from the main config. Static for
+    /// the launcher session: the config editor restarts the session.
+    pub fn set_projects(&mut self, projects: &[waft_config::ProjectConfig]) {
+        self.projects = projects
+            .iter()
+            .map(|p| ProjectSearchEntry {
+                name: p.name.clone(),
+                name_norm: normalize_for_search(&p.name),
+            })
+            .collect();
     }
 }
 

@@ -179,7 +179,7 @@ fn ab_capture_all() {
     let chevron_expanded = MenuChevronWidget::build(&MenuChevronProps { expanded: true });
 
     let idle_row = ConnectionRow::build(&ConnectionRowProps {
-        name: "kiwi".to_string(),
+        name: "demo".to_string(),
         active: true,
         transitioning: false,
         icon: Some("network-vpn-symbolic".to_string()),
@@ -481,7 +481,7 @@ fn ab_capture_all() {
         })
         .widget(),
         ConnectionRow::build(&ConnectionRowProps {
-            name: "kiwi".to_string(),
+            name: "demo".to_string(),
             active: true,
             transitioning: false,
             icon: Some("network-vpn-symbolic".to_string()),

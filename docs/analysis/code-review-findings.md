@@ -12,7 +12,7 @@ states the evidence trail; facts are separated from inferences.
 | P1 CI gap (9/35 crates, no clippy) | **FIXED, VERIFIED locally** (push-run pending) |
 | P1 TODO.md live regressions | RESOLVED (all three were stale TODO entries): wallpaper + audio
   visibility fixed in a59e335, verified live 2026-12-03; VPN live-verified both transition
-  directions on the shipped plugin (kiwi up/down); audio silent-empty path + wpctl live monitor
+  directions on the shipped plugin (demo up/down); audio silent-empty path + wpctl live monitor
   fixed 2026-12-03 (`pw-dump --monitor` trigger, no polling). Split docs:
   `docs/todo/live-regression-{wallpaper-toggle,audio-pipewire,vpn-wireguard-toggle}.md` |
 | P2.1 Hardcoded daemon admission list | **FIXED, VERIFIED** — manifest-driven `exclusive_actions` (option A, owner-approved); daemon list deleted; tier2 test exercises the real discovery→cache→admission chain |

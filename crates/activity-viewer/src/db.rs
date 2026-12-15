@@ -1281,6 +1281,73 @@ pub fn weekday_key_suffix(day: NaiveDate) -> &'static str {
     }
 }
 
+
+/// Local calendar date for an epoch-millisecond timestamp (viewer-wide
+/// day anchoring: the report, groups and the day chips all share this).
+pub fn local_date_from_ms(ms: i64) -> NaiveDate {
+    let local = chrono::Local.timestamp_millis_opt(ms).single();
+    local.unwrap_or_else(chrono::Local::now).date_naive()
+}
+
+/// One aggregated day x project cell for the timesheet report (F3).
+/// Only `active` intervals count; idle/locked rows never carry projects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReportRow {
+    pub date: NaiveDate,
+    pub project: Option<String>,
+    pub duration_ms: i64,
+}
+
+/// Aggregate the shown intervals into sorted (day, project) duration rows.
+/// Pure function over already-filtered rows, so the report respects the
+/// funnel and project filters exactly like the record list.
+pub fn project_report_rows(intervals: &[IntervalRow]) -> Vec<ReportRow> {
+    use std::collections::BTreeMap;
+    let mut totals: BTreeMap<(NaiveDate, Option<String>), i64> = BTreeMap::new();
+    for row in intervals {
+        if row.kind != "active" {
+            continue;
+        }
+        let date = local_date_from_ms(row.start_ms);
+        *totals.entry((date, row.project.clone())).or_insert(0) +=
+            row.end_ms - row.start_ms;
+    }
+    totals
+        .into_iter()
+        .map(|((date, project), duration_ms)| ReportRow {
+            date,
+            project,
+            duration_ms,
+        })
+        .collect()
+}
+
+/// Timesheet CSV for invoicing: one line per (day, project) with decimal
+/// hours. RFC 4180 quoting; empty input yields the header only.
+pub fn export_report_csv(rows: &[ReportRow]) -> String {
+    let mut out = String::from("date,project,hours\n");
+    for row in rows {
+        let hours = row.duration_ms as f64 / 3_600_000.0;
+        let project = match &row.project {
+            Some(name) => name.clone(),
+            None => "unassigned".to_string(),
+        };
+        let date = row.date.format("%Y-%m-%d").to_string();
+        let line = format!("{date},{project},{hours:.2}");
+        // Fields are generated (date/number/validated project name), but
+        // stay defensive: a project named with a comma must still parse.
+        let line = if project.contains(',') || project.contains('"') || project.contains('\n') {
+            let quoted = format!("\"{}\"", project.replace('"', "\"\""));
+            format!("{date},{quoted},{hours:.2}")
+        } else {
+            line
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
 /// One exported interval (CSV/JSON export of the shown range).
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ExportedInterval {
@@ -1383,14 +1450,14 @@ mod tests {
         .expect("seed");
         conn.execute("ALTER TABLE intervals ADD COLUMN project TEXT", [])
             .expect("project column");
-        conn.execute("UPDATE intervals SET project = 'joober' WHERE id = 1", [])
+        conn.execute("UPDATE intervals SET project = 'demo' WHERE id = 1", [])
             .expect("project seed");
 
         let snap = super::fetch_full_at(&path, &[1, 2, 999]);
         assert_eq!(snap.len(), 2, "unknown id 999 skipped");
         assert_eq!(snap[0].tags, vec!["audit"]);
         assert_eq!(snap[0].workspace_id, Some(1));
-        assert_eq!(snap[0].project.as_deref(), Some("joober"));
+        assert_eq!(snap[0].project.as_deref(), Some("demo"));
 
         // Delete both rows and restore them exactly.
         super::delete_many_at(&path, &[1, 2]).expect("delete");
@@ -1407,7 +1474,7 @@ mod tests {
         assert_eq!(row.tags, vec!["audit"], "links reconnected");
         assert_eq!(
             row.project.as_deref(),
-            Some("joober"),
+            Some("demo"),
             "project survives delete+restore"
         );
         let orphan_links: i64 = conn
@@ -1477,7 +1544,7 @@ mod tests {
                 note: Some("line1\nline2".into()),
                 tags: vec!["audit".into(), "focus".into()],
                 group_id: None,
-                project: Some("joober".into()),
+                project: Some("demo".into()),
             },
             IntervalRow {
                 id: 2,
@@ -1643,9 +1710,9 @@ mod tests {
                 end_ms INTEGER NOT NULL
             );
             INSERT INTO intervals (kind, category, app_id, project, start_ms, end_ms)
-                VALUES ('active', 'work', 'ff', 'joober', 1000, 2000);
+                VALUES ('active', 'work', 'ff', 'demo', 1000, 2000);
             INSERT INTO intervals (kind, category, app_id, project, start_ms, end_ms)
-                VALUES ('active', 'other', 'term', 'kiwi', 3000, 4000);
+                VALUES ('active', 'other', 'term', 'sandbox', 3000, 4000);
             INSERT INTO intervals (kind, category, app_id, project, start_ms, end_ms)
                 VALUES ('active', 'other', 'term', NULL, 5000, 6000);
             INSERT INTO intervals (kind, app_id, start_ms, end_ms)
@@ -1662,7 +1729,7 @@ mod tests {
         // Load: project column read through.
         let all = super::load_range_at(&path, None, None, &[], &ProjectFilter::default());
         assert_eq!(all.intervals.len(), 4);
-        assert_eq!(all.intervals[0].project.as_deref(), Some("joober"));
+        assert_eq!(all.intervals[0].project.as_deref(), Some("demo"));
         assert_eq!(all.intervals[2].project, None);
 
         // Legacy DB without the column reads as unassigned and the
@@ -1688,9 +1755,9 @@ mod tests {
         assert_eq!(legacy_named.intervals.len(), 1, "named filter degrades to no-op");
 
         // Named + unassigned filters on the real schema.
-        let named = super::load_range_at(&path, None, None, &[], &ProjectFilter::Named("kiwi".into()));
+        let named = super::load_range_at(&path, None, None, &[], &ProjectFilter::Named("sandbox".into()));
         assert_eq!(named.intervals.len(), 1);
-        assert_eq!(named.intervals[0].project.as_deref(), Some("kiwi"));
+        assert_eq!(named.intervals[0].project.as_deref(), Some("sandbox"));
         // Unassigned: the NULL row plus the idle row (idle carries no
         // project by construction, so it reads as unassigned too).
         let unassigned =
@@ -1699,28 +1766,85 @@ mod tests {
         assert!(unassigned.intervals.iter().all(|r| r.project.is_none()));
 
         // Batch assign + clear round trip (undo payload shape). Only row
-        // 1 is touched so the seeded kiwi row survives for the distinct
+        // 1 is touched so the seeded sandbox row survives for the distinct
         // check below.
-        let changed = super::set_project_many_at(&path, &[1, 3], Some("joober")).expect("assign");
+        let changed = super::set_project_many_at(&path, &[1, 3], Some("demo")).expect("assign");
         assert_eq!(changed, 2);
-        let named = super::load_range_at(&path, None, None, &[], &ProjectFilter::Named("joober".into()));
+        let named = super::load_range_at(&path, None, None, &[], &ProjectFilter::Named("demo".into()));
         assert_eq!(named.intervals.len(), 2);
         let cleared = super::set_project_many_at(&path, &[1, 3], None).expect("clear");
         assert_eq!(cleared, 2);
         let unassigned =
             super::load_range_at(&path, None, None, &[], &ProjectFilter::Unassigned);
-        // rows 1 and 3 back to NULL plus row 4 (idle); row 2 stays kiwi.
+        // rows 1 and 3 back to NULL plus row 4 (idle); row 2 stays sandbox.
         assert_eq!(unassigned.intervals.len(), 3);
 
         // Distinct list is sorted, deduplicated, skips empties.
         let distinct = super::distinct_projects_at(&path);
-        assert!(distinct.contains(&"kiwi".to_string()));
+        assert!(distinct.contains(&"sandbox".to_string()));
         let mut sorted = distinct.clone();
         sorted.sort();
         assert_eq!(distinct, sorted);
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&legacy);
+    }
+
+    #[test]
+    fn project_report_aggregates_days_and_projects() {
+        let day = |h: i64, m: i64, s_: i64| -> i64 {
+            // Anchor inside today (local) so the date mapping is stable.
+            let today = local_date_from_ms(chrono::Utc::now().timestamp_millis());
+            let midnight = today.and_hms_opt(0, 0, 0).expect("midnight");
+            midnight.and_local_timezone(chrono::Local).single().expect("local ts")
+                .timestamp_millis()
+                + h * 3_600_000 + m * 60_000 + s_ * 1_000
+        };
+        let mk = |kind: &str, project: Option<&str>, start: i64, end: i64| IntervalRow {
+            id: 0,
+            kind: kind.into(),
+            category: "work".into(),
+            app_id: Some("app".into()),
+            title: None,
+            start_ms: start,
+            end_ms: end,
+            note: None,
+            tags: Vec::new(),
+            group_id: None,
+            project: project.map(Into::into),
+        };
+        let rows = vec![
+            mk("active", Some("demo"), day(9, 0, 0), day(10, 0, 0)),
+            mk("active", Some("demo"), day(10, 0, 0), day(10, 30, 0)),
+            mk("active", None, day(14, 0, 0), day(15, 0, 0)),
+            mk("idle", Some("demo"), day(2, 0, 0), day(3, 0, 0)),
+        ];
+        let report = project_report_rows(&rows);
+        assert_eq!(report.len(), 2, "idle skipped, same-day cells merged");
+        // BTreeMap orders None (unassigned) before Some(project).
+        assert_eq!(report[0].project, None);
+        assert_eq!(report[0].duration_ms, 3_600_000);
+        assert_eq!(report[0].project.as_deref(), None);
+        assert_eq!(report[1].project.as_deref(), Some("demo"));
+        assert_eq!(report[1].duration_ms, 5_400_000, "1h + 30min merged");
+
+        let csv = export_report_csv(&report);
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines[0], "date,project,hours");
+        assert_eq!(lines.len(), 3);
+        assert!(lines[1].ends_with(",unassigned,1.00"));
+        assert!(lines[2].ends_with(",demo,1.50"));
+    }
+
+    #[test]
+    fn export_report_csv_quotes_comma_projects() {
+        let rows = vec![ReportRow {
+            date: NaiveDate::from_ymd_opt(2026, 12, 14).expect("date"),
+            project: Some("acme, inc".into()),
+            duration_ms: 1_800_000,
+        }];
+        let csv = export_report_csv(&rows);
+        assert!(csv.contains("\"acme, inc\",0.50"), "{csv:?}");
     }
 
     #[test]
@@ -1736,13 +1860,13 @@ mod tests {
             note: None,
             tags: Vec::new(),
             group_id: None,
-            project: Some("joober".into()),
+            project: Some("demo".into()),
         }];
         let csv = export_csv(&rows);
         assert!(csv.starts_with("start_ms,end_ms,kind,category,app_id,title,note,tags,project"));
-        assert!(csv.ends_with("joober\n"), "project column at row end: {csv:?}");
+        assert!(csv.ends_with("demo\n"), "project column at row end: {csv:?}");
         let json = export_json(&rows);
-        assert!(json.contains("\"project\": \"joober\""));
+        assert!(json.contains("\"project\": \"demo\""));
     }
 
     #[test]

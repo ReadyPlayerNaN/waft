@@ -707,7 +707,7 @@ mod tests {
     #[test]
     fn detects_wireguard_import_type() {
         assert_eq!(
-            detect_import_type("/home/user/wg/kiwi.conf").ok(),
+            detect_import_type("/home/user/wg/demo.conf").ok(),
             Some(VpnImportType::WireGuard)
         );
         assert_eq!(

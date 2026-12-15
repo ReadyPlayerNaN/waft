@@ -214,6 +214,12 @@ fn categories() -> Vec<SidebarCategory> {
                     icon: "system-run-symbolic",
                     visible: true,
                 },
+                SidebarItem {
+                    page_id: "projects",
+                    title: t("settings-projects"),
+                    icon: "folder-open-symbolic",
+                    visible: true,
+                },
             ],
         },
         SidebarCategory {

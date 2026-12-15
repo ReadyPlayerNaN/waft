@@ -41,9 +41,18 @@ const LAUNCHER_ANIM_DURATION_MS: u32 = 100;
 const LAUNCHER_SLIDE_OFFSET_PX: f64 = 8.0;
 
 /// The main launcher window.
+/// Shared Ctrl+Enter callback slot (set by the app wiring).
+type ProjectActivateSlot = Rc<RefCell<Option<Box<dyn Fn()>>>>;
+
 pub struct LauncherWindow {
     pub window: adw::ApplicationWindow,
     search_pane: SearchPaneWidget,
+    /// Current project pill (project-aware launcher); hidden while the
+    /// focused window is unassigned.
+    current_pill: gtk::Label,
+    /// Ctrl+Enter callback: activate the selected result inside the
+    /// current project container.
+    on_project_activate: ProjectActivateSlot,
     /// Current ranked result list (parallel to displayed rows).
     results: Rc<RefCell<Vec<RankedResult>>>,
     #[allow(dead_code)] // Held to keep the gtk::Box alive; opacity driven via animation closure
@@ -71,10 +80,18 @@ impl LauncherWindow {
         // No anchors = centered on screen
 
         let search_pane = SearchPaneWidget::new("Search apps or type > for commands\u{2026}");
+        let on_project_activate: ProjectActivateSlot = Rc::new(RefCell::new(None));
+
+        let current_pill = gtk::Label::builder()
+            .css_classes(["project-pill"])
+            .halign(gtk::Align::Start)
+            .visible(false)
+            .build();
 
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .build();
+        content.append(&current_pill);
         content.append(&search_pane.widget());
         window.set_content(Some(&content));
 
@@ -121,6 +138,8 @@ impl LauncherWindow {
         let widget = Self {
             window,
             search_pane,
+            current_pill,
+            on_project_activate,
             results,
             content,
             animation,
@@ -154,7 +173,18 @@ impl LauncherWindow {
         let progress_for_escape = widget.animation_progress.clone();
         let animating_hide_for_escape = widget.animating_hide.clone();
         let win_for_escape = widget.window.clone();
-        controller.connect_key_pressed(move |_c, key, _code, _mods| match key {
+        let project_cb = widget.on_project_activate.clone();
+        controller.connect_key_pressed(move |_c, key, code, mods| {
+            if matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter)
+                && mods.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+            {
+                if let Some(cb) = project_cb.borrow().as_ref() {
+                    cb();
+                }
+                return gtk::glib::Propagation::Stop;
+            }
+            let _ = code;
+            match key {
             gtk::gdk::Key::Up => {
                 pane_ref.select_prev();
                 gtk::glib::Propagation::Stop
@@ -193,7 +223,8 @@ impl LauncherWindow {
                 pane_ref.select_last();
                 gtk::glib::Propagation::Stop
             }
-            _ => gtk::glib::Propagation::Proceed,
+                _ => gtk::glib::Propagation::Proceed,
+            }
         });
         widget.window.add_controller(controller);
 
@@ -263,6 +294,12 @@ impl LauncherWindow {
                         ResultKind::Command,
                         subtitle.clone(),
                     ),
+                    RankedResult::Project { name, .. } => (
+                        name.clone(),
+                        "folder-open-symbolic".to_string(),
+                        ResultKind::Project,
+                        Some("Project container".to_string()),
+                    ),
                 };
                 let highlight_markup = if positions.is_empty() {
                     None
@@ -289,6 +326,23 @@ impl LauncherWindow {
     }
 
     /// Get the search pane (to connect output callbacks).
+    /// Project-aware launcher: show/hide the current project pill.
+    pub fn set_current_project(&self, project: Option<&str>) {
+        match project {
+            Some(name) => {
+                self.current_pill.set_text(name);
+                self.current_pill.set_visible(true);
+            }
+            None => self.current_pill.set_visible(false),
+        }
+    }
+
+    /// Register the Ctrl+Enter handler (activate selected result inside
+    /// the current project container).
+    pub fn set_on_project_activate<F: Fn() + 'static>(&self, cb: F) {
+        *self.on_project_activate.borrow_mut() = Some(Box::new(cb));
+    }
+
     pub fn search_pane(&self) -> &SearchPaneWidget {
         &self.search_pane
     }

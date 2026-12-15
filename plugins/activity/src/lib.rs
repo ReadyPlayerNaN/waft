@@ -381,8 +381,8 @@ mod project_attribution_tests {
 
     #[test]
     fn parses_project_slice_from_cgroup_path() {
-        let cgroup = "0::/user.slice/user-1000.slice/user@1000.service/waft.slice/waft-proj-joober.slice/run-p1-i2.scope";
-        assert_eq!(resolve_project_from_cgroup(cgroup).as_deref(), Some("joober"));
+        let cgroup = "0::/user.slice/user-1000.slice/user@1000.service/waft.slice/waft-proj-demo.slice/run-p1-i2.scope";
+        assert_eq!(resolve_project_from_cgroup(cgroup).as_deref(), Some("demo"));
     }
 
     #[test]
@@ -404,7 +404,7 @@ mod project_attribution_tests {
             "component must start exactly with the prefix"
         );
         assert_eq!(
-            resolve_project_from_cgroup("0::/waft-proj-kiwi.service/x"),
+            resolve_project_from_cgroup("0::/waft-proj-demo.service/x"),
             None,
             "must end with .slice"
         );

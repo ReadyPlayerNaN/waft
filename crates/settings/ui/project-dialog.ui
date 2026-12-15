@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <object class="GtkBox" id="content">
+    <property name="orientation">vertical</property>
+    <property name="spacing">12</property>
+    <property name="margin-top">12</property>
+    <property name="margin-bottom">12</property>
+    <child>
+      <object class="AdwPreferencesGroup" id="group">
+        <child>
+          <object class="AdwEntryRow" id="name_row" />
+        </child>
+        <child>
+          <object class="AdwEntryRow" id="workspace_row" />
+        </child>
+        <child>
+          <object class="AdwEntryRow" id="browser_row" />
+        </child>
+      </object>
+    </child>
+    <child>
+      <object class="GtkLabel" id="env_hint">
+        <property name="xalign">0</property>
+        <property name="wrap">1</property>
+        <property name="css-classes">dim-label</property>
+      </object>
+    </child>
+    <child>
+      <object class="GtkScrolledWindow" id="env_scroll">
+        <property name="min-content-height">90</property>
+        <property name="max-content-height">180</property>
+        <property name="propagate-natural-height">1</property>
+        <child>
+          <object class="GtkTextView" id="env_view">
+            <property name="top-margin">6</property>
+            <property name="bottom-margin">6</property>
+            <property name="left-margin">8</property>
+            <property name="right-margin">8</property>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

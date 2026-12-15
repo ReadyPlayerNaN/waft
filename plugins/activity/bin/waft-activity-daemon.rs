@@ -30,12 +30,12 @@ struct WindowCache {
     /// Project attribution is opt-in: it activates only when at least one
     /// `[[projects]]` entry exists in the main config. Without it the
     /// plugin never reads `/proc` and every row stays unassigned.
-    projects_enabled: bool,
+    projects_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     windows: std::collections::HashMap<u64, store::WindowRef>,
 }
 
 impl WindowCache {
-    fn new(projects_enabled: bool) -> Self {
+    fn new(projects_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         Self {
             projects_enabled,
             windows: Default::default(),
@@ -50,7 +50,7 @@ impl WindowCache {
     }
 
     fn upsert(&mut self, w: &event_stream::WindowInfo) {
-        let project = if self.projects_enabled {
+        let project = if self.projects_enabled.load(std::sync::atomic::Ordering::Relaxed) {
             w.pid.and_then(project_for_pid)
         } else {
             None
@@ -151,8 +151,14 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
         let persist = persist.clone();
         let notifier = notifier.clone();
         tokio::spawn(async move {
-            let projects_enabled =
-                !waft_config::Config::load().projects.is_empty();
+            // Opt-in flag lives behind the config watch so the settings
+            // editor can turn attribution on/off without a daemon restart.
+            let projects_enabled = std::sync::Arc::new(
+                std::sync::atomic::AtomicBool::new(
+                    !waft_config::Config::load().projects.is_empty(),
+                ),
+            );
+            spawn_config_watch(projects_enabled.clone());
             let mut window_cache = WindowCache::new(projects_enabled);
             while let Ok(event) = niri_rx.recv_async().await {
                 match event {
@@ -286,6 +292,105 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
     Ok(plugin)
 }
 
+
+/// Watch the waft config file for changes and keep the project-attribution
+/// opt-in flag in sync (`[[projects]]` presence). Event-driven: an inotify
+/// watch on the config file plus its parent directory (atomic replace
+/// produces IN_MOVED_TO/IN_CREATE on the directory, not IN_MODIFY on the
+/// file). Runs on its own OS thread; a watch failure disables live updates
+/// but never the daemon.
+fn spawn_config_watch(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    let Some(path) = waft_config::Config::config_path() else {
+        warn!("[activity] no config path; project attribution stays as-is");
+        return;
+    };
+    let parent = path
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let file_name = path
+        .file_name()
+        .map(std::ffi::OsStr::to_owned)
+        .unwrap_or_default();
+    std::thread::Builder::new()
+        .name("activity-config-watch".into())
+        .spawn(move || {
+            use inotify::{Inotify, WatchMask};
+            use std::sync::atomic::Ordering;
+            loop {
+                let mut ino = match Inotify::init() {
+                    Ok(ino) => ino,
+                    Err(e) => {
+                        warn!("[activity] config watch init failed: {e} (retrying in 30s)");
+                        std::thread::sleep(std::time::Duration::from_secs(30));
+                        continue;
+                    }
+                };
+                let file_watch = ino.watches().add(
+                    &path,
+                    WatchMask::MODIFY | WatchMask::MOVE_SELF | WatchMask::DELETE_SELF,
+                );
+                let dir_watch = ino.watches().add(
+                    &parent,
+                    WatchMask::MOVED_TO | WatchMask::CREATE | WatchMask::CLOSE_WRITE,
+                );
+                if file_watch.is_err() && dir_watch.is_err() {
+                    warn!(
+                        "[activity] config watch on {path:?} failed: both watches unusable (retrying in 30s)"
+                    );
+                    drop(ino);
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                    continue;
+                }
+                let apply = |reason: &str| {
+                    let enabled = !waft_config::Config::load().projects.is_empty();
+                    let previous = flag.swap(enabled, Ordering::Relaxed);
+                    if previous != enabled {
+                        info!(
+                            "[activity] config {reason}: project attribution {}",
+                            if enabled { "enabled" } else { "disabled" }
+                        );
+                    }
+                };
+                // Re-read once right away (covers changes between startup and watch).
+                apply("changed");
+                let mut buffer = [0u8; 4096];
+                loop {
+                    match ino.read_events(&mut buffer) {
+                        Ok(events) => {
+                            let mut ignored = false;
+                            let mut relevant = false;
+                            for event in events {
+                                if event.mask.contains(inotify::EventMask::IGNORED) {
+                                    // Watch descriptor died (file moved/deleted):
+                                    // rebuild the watches.
+                                    ignored = true;
+                                }
+                                let name = event.name.as_ref();
+                                if name.is_none_or(|n| n == &file_name) {
+                                    relevant = true;
+                                }
+                            }
+                            if relevant {
+                                apply("changed");
+                            }
+                            if ignored {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            warn!("[activity] config watch read failed: {e} (rebuilding)");
+                            break;
+                        }
+                    }
+                }
+                drop(ino);
+            }
+        })
+        .map(|_| ())
+        .unwrap_or_else(|e| warn!("[activity] cannot spawn config watch thread: {e}"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,7 +408,7 @@ mod tests {
 
     #[test]
     fn cache_resolves_project_from_window_pid() {
-        let mut cache = WindowCache::new(true);
+        let mut cache = WindowCache::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
         // This test process is not inside a project slice, so the
         // attribution must stay empty; the pid plumbing itself is
         // exercised (no panic, no fabricated project).
@@ -318,7 +423,7 @@ mod tests {
     fn project_attribution_is_opt_in() {
         // Feature off (no [[projects]] configured): pid is present, but
         // no /proc read happens and the window stays unassigned.
-        let mut cache = WindowCache::new(false);
+        let mut cache = WindowCache::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         let mut w = window(6, "code", "Readme", true);
         w.pid = Some(std::process::id() as i64);
         cache.upsert(&w);
@@ -327,7 +432,7 @@ mod tests {
 
     #[test]
     fn focus_resolves_metadata_from_cache() {
-        let mut cache = WindowCache::new(false);
+        let mut cache = WindowCache::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         cache.sync(&[window(1, "Alacritty", "vim", true), window(2, "firefox", "FF", false)]);
 
         // Plain focus switch: only the id arrives, the cache supplies the
@@ -342,7 +447,7 @@ mod tests {
 
     #[test]
     fn upsert_rename_close_maintain_the_cache() {
-        let mut cache = WindowCache::new(false);
+        let mut cache = WindowCache::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         cache.upsert(&window(5, "app", "old", false));
         cache.renamed(5, "new");
         assert_eq!(cache.focus(5).expect("alive").title, "new");
@@ -353,7 +458,7 @@ mod tests {
 
     #[test]
     fn sync_replaces_the_snapshot() {
-        let mut cache = WindowCache::new(false);
+        let mut cache = WindowCache::new(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         cache.upsert(&window(9, "stale", "stale", false));
         cache.sync(&[window(1, "a", "t", false)]);
         assert!(cache.focus(9).is_none(), "windows gone from the snapshot drop out");

@@ -262,7 +262,7 @@ fn smoke_stage3_widgets() {
 
     // Idle row: icon + name + switch ON.
     let idle = ConnectionRow::build(&ConnectionRowProps {
-        name: "kiwi".to_string(),
+        name: "demo".to_string(),
         active: true,
         transitioning: false,
         icon: Some("network-vpn-symbolic".to_string()),

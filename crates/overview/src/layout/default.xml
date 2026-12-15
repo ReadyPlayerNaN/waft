@@ -2,6 +2,7 @@
   <Header>
     <Row>
       <Clock />
+      <CurrentProject />
       <Battery />
       <Weather />
       <ProviderUsage />
