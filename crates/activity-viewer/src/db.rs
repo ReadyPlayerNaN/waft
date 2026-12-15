@@ -1301,6 +1301,21 @@ pub struct ReportRow {
 /// Aggregate the shown intervals into sorted (day, project) duration rows.
 /// Pure function over already-filtered rows, so the report respects the
 /// funnel and project filters exactly like the record list.
+/// Timestamp of the next local midnight strictly after `ms` (DST-aware:
+/// resolves non-existent/ambiguous midnight via earliest/latest).
+fn next_local_midnight_ms(ms: i64) -> Option<i64> {
+    let local = chrono::Local.timestamp_millis_opt(ms).single()?;
+    let next = local.date_naive().succ_opt()?.and_hms_opt(0, 0, 0)?;
+    match chrono::Local.from_local_datetime(&next) {
+        chrono::LocalResult::Single(dt) => Some(dt.timestamp_millis()),
+        // Ambiguous (fall-back overlap): the first occurrence is midnight.
+        chrono::LocalResult::Ambiguous(dt, _) => Some(dt.timestamp_millis()),
+        // Non-existent (skipped midnight, rare DST-at-00:00): no split
+        // boundary — the caller falls back to the interval end.
+        chrono::LocalResult::None => None,
+    }
+}
+
 pub fn project_report_rows(intervals: &[IntervalRow]) -> Vec<ReportRow> {
     use std::collections::BTreeMap;
     let mut totals: BTreeMap<(NaiveDate, Option<String>), i64> = BTreeMap::new();
@@ -1308,9 +1323,21 @@ pub fn project_report_rows(intervals: &[IntervalRow]) -> Vec<ReportRow> {
         if row.kind != "active" {
             continue;
         }
-        let date = local_date_from_ms(row.start_ms);
-        *totals.entry((date, row.project.clone())).or_insert(0) +=
-            row.end_ms - row.start_ms;
+        // Split at local midnights so a session spanning days counts on
+        // each day it actually covers (timesheet accuracy).
+        let mut cursor = row.start_ms;
+        let end = row.end_ms.max(row.start_ms);
+        while cursor < end {
+            let date = local_date_from_ms(cursor);
+            let midnight = next_local_midnight_ms(cursor).unwrap_or(end);
+            let seg_end = end.min(midnight);
+            if seg_end <= cursor {
+                // Defensive: DST resolution collapsed below the cursor.
+                break;
+            }
+            *totals.entry((date, row.project.clone())).or_insert(0) += seg_end - cursor;
+            cursor = seg_end;
+        }
     }
     totals
         .into_iter()
@@ -1834,6 +1861,39 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines[1].ends_with(",unassigned,1.00"));
         assert!(lines[2].ends_with(",demo,1.50"));
+    }
+
+    #[test]
+    fn project_report_splits_intervals_across_midnight() {
+        let today = local_date_from_ms(chrono::Utc::now().timestamp_millis());
+        let local_ts = |h: u32, m: u32| -> i64 {
+            let dt = today.and_hms_opt(h, m, 0).expect("valid time");
+            dt.and_local_timezone(chrono::Local).single().expect("local ts")
+                .timestamp_millis()
+        };
+        // 23:00 -> 01:30 next day: 1h on today, 1.5h on tomorrow.
+        let start = local_ts(23, 0);
+        let end = local_ts(1, 30) + 24 * 3_600_000;
+        let row = IntervalRow {
+            id: 0,
+            kind: "active".into(),
+            category: "work".into(),
+            app_id: Some("app".into()),
+            title: None,
+            start_ms: start,
+            end_ms: end,
+            note: None,
+            tags: Vec::new(),
+            group_id: None,
+            project: Some("demo".into()),
+        };
+        let report = project_report_rows(&[row]);
+        assert_eq!(report.len(), 2, "split at midnight");
+        assert_eq!(report[0].date, today);
+        assert_eq!(report[0].duration_ms, 3_600_000, "1h before midnight");
+        assert_eq!(report[0].project.as_deref(), Some("demo"));
+        assert_eq!(report[1].duration_ms, 5_400_000, "1.5h after midnight");
+        assert_eq!(report[1].project.as_deref(), Some("demo"));
     }
 
     #[test]

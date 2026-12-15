@@ -15,7 +15,10 @@ use waft_plugin_activity::{config, event_stream, idle, i18n, logind, project_for
 fn main() -> anyhow::Result<()> {
     waft_plugin::PluginRunner::new(
         "activity",
-        &[waft_protocol::entity::activity::ACTIVITY_STATUS_ENTITY_TYPE],
+        &[
+            waft_protocol::entity::activity::ACTIVITY_STATUS_ENTITY_TYPE,
+            waft_protocol::entity::activity::PROJECT_CONFIG_ENTITY_TYPE,
+        ],
     )
     .i18n(i18n(), "plugin-name", "plugin-description")
     .run(|notifier| async move { build(notifier).await })
@@ -158,7 +161,7 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
                     !waft_config::Config::load().projects.is_empty(),
                 ),
             );
-            spawn_config_watch(projects_enabled.clone());
+            spawn_config_watch(projects_enabled.clone(), notifier.clone());
             let mut window_cache = WindowCache::new(projects_enabled);
             while let Ok(event) = niri_rx.recv_async().await {
                 match event {
@@ -299,7 +302,10 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
 /// produces IN_MOVED_TO/IN_CREATE on the directory, not IN_MODIFY on the
 /// file). Runs on its own OS thread; a watch failure disables live updates
 /// but never the daemon.
-fn spawn_config_watch(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+fn spawn_config_watch(
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    notifier: EntityNotifier,
+) {
     let Some(path) = waft_config::Config::config_path() else {
         warn!("[activity] no config path; project attribution stays as-is");
         return;
@@ -351,6 +357,9 @@ fn spawn_config_watch(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) {
                             if enabled { "enabled" } else { "disabled" }
                         );
                     }
+                    // Project list entity may have changed even when the
+                    // attribution flag did not (e.g. names only).
+                    notifier.notify();
                 };
                 // Re-read once right away (covers changes between startup and watch).
                 apply("changed");

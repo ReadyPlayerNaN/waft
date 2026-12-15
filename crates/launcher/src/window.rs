@@ -327,6 +327,8 @@ impl LauncherWindow {
 
     /// Get the search pane (to connect output callbacks).
     /// Project-aware launcher: show/hide the current project pill.
+    /// Visibility changes the natural content height, so retrigger the
+    /// layer-shell resize (height -1 = GTK recomputes from content).
     pub fn set_current_project(&self, project: Option<&str>) {
         match project {
             Some(name) => {
@@ -335,6 +337,7 @@ impl LauncherWindow {
             }
             None => self.current_pill.set_visible(false),
         }
+        self.window.set_default_size(640, -1);
     }
 
     /// Register the Ctrl+Enter handler (activate selected result inside

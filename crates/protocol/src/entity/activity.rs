@@ -9,6 +9,35 @@ use serde::{Deserialize, Serialize};
 /// Entity type for the live activity tracking status.
 pub const ACTIVITY_STATUS_ENTITY_TYPE: &str = "activity-status";
 
+/// Entity type carrying the `[[projects]]` container list from the
+/// config. The activity plugin watches the config file and re-emits this
+/// entity on change, so project-aware UIs (launcher search entries)
+/// follow edits without restarts.
+pub const PROJECT_CONFIG_ENTITY_TYPE: &str = "project-config";
+
+/// One project container as published by the activity plugin. Mirrors
+/// `waft_config::ProjectConfig` without a protocol dependency on it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectEntry {
+    /// Project identifier (`waft-proj-<name>.slice`).
+    pub name: String,
+    /// Optional niri workspace placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Browser command template (`{data_dir}`/`{config_dir}` tokens).
+    #[serde(default)]
+    pub browser: Vec<String>,
+    /// Extra environment for project processes.
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+/// Snapshot of all configured project containers.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectList {
+    pub projects: Vec<ProjectEntry>,
+}
+
 /// Live activity tracking status.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ActivityStatus {

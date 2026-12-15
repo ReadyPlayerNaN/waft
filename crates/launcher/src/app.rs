@@ -40,6 +40,8 @@ const ENTITY_TYPES: &[&str] = &[
     entity::window::ENTITY_TYPE,
     // Current project for the project-aware launcher.
     entity::activity::ACTIVITY_STATUS_ENTITY_TYPE,
+    // Project container names for search entries (live from config).
+    entity::activity::PROJECT_CONFIG_ENTITY_TYPE,
     // Command palette entity types
     entity::session::SESSION_ENTITY_TYPE,
     entity::display::DARK_MODE_ENTITY_TYPE,
@@ -156,11 +158,14 @@ pub fn run() -> anyhow::Result<()> {
         let search_index: Rc<RefCell<SearchIndex>> = Rc::new(RefCell::new(SearchIndex::new()));
         let command_index: Rc<RefCell<CommandIndex>> = Rc::new(RefCell::new(CommandIndex::new()));
         // Project-aware launcher: current project from activity-status
-        // plus the static project list for search entries.
+        // plus the project list for search entries. Startup config read
+        // is the fallback until the daemon's project-config snapshot
+        // arrives (live afterwards).
         let current_project: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         {
             let mut idx = search_index.borrow_mut();
-            idx.set_projects(&config.projects);
+            let names: Vec<String> = config.projects.iter().map(|p| p.name.clone()).collect();
+            idx.set_project_names(&names);
         }
 
         // connect_activate fires on every invocation of `waft-launcher` (first and
@@ -418,6 +423,54 @@ pub fn run() -> anyhow::Result<()> {
             gtk::glib::idle_add_local_once(move || sync_project());
         }
 
+        // Project container search entries from the project-config
+        // entity: the activity plugin watches the config file and
+        // re-emits on change, so settings edits reach the launcher live.
+        {
+            let store_ref = Rc::clone(&entity_store);
+            let index_ref = Rc::clone(&search_index);
+            let cmd_index_ref = Rc::clone(&command_index);
+            let usage_for_refresh = usage_cache.clone();
+            let query_for_refresh = current_query.clone();
+            let win_for_refresh = win.clone();
+            entity_store.subscribe_type(
+                entity::activity::PROJECT_CONFIG_ENTITY_TYPE,
+                move || {
+                    let lists = store_ref.get_entities_typed::<
+                        entity::activity::ProjectList,
+                    >(entity::activity::PROJECT_CONFIG_ENTITY_TYPE);
+                    let names: Vec<String> = lists
+                        .first()
+                        .map(|(_urn, list)| {
+                            list.projects.iter().map(|p| p.name.clone()).collect()
+                        })
+                        .unwrap_or_default();
+                    if !names.is_empty() {
+                        index_ref.borrow_mut().set_project_names(&names);
+                    }
+                    // Re-run the current query so new entries appear
+                    // without user input.
+                    let win = win_for_refresh.clone();
+                    let index_ref = index_ref.clone();
+                    let cmd_index_ref = cmd_index_ref.clone();
+                    let usage = usage_for_refresh.clone();
+                    let query_for_refresh = query_for_refresh.clone();
+                    gtk::glib::idle_add_local_once(move || {
+                        let query = query_for_refresh.borrow().clone();
+                        update_results(
+                            &win,
+                            &index_ref.borrow(),
+                            &cmd_index_ref.borrow(),
+                            &query,
+                            &usage.borrow(),
+                            rank_by_usage,
+                            max_results,
+                        );
+                    });
+                },
+            );
+        }
+
         // Receive daemon events on glib main loop
         let store_for_events = Rc::clone(&entity_store);
         gtk::glib::spawn_future_local(async move {
@@ -528,14 +581,22 @@ fn open_project(name: &str) {
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("waft")))
         .unwrap_or_else(|| std::path::PathBuf::from("waft"));
+    // Inherit stderr so `waft project open` diagnostics (missing
+    // browser, systemd-run failures) reach the launcher log instead of
+    // vanishing; reap the child so it cannot linger as a zombie.
     let result = std::process::Command::new(&exe)
         .args(["project", "open", name])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
         .spawn();
     match result {
-        Ok(_) => log::info!("[launcher] project '{name}' opened via {exe:?}"),
+        Ok(mut child) => {
+            log::info!("[launcher] project '{name}' opened via {exe:?}");
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
         Err(e) => log::warn!("[launcher] cannot open project '{name}' via {exe:?}: {e}"),
     }
 }

@@ -43,14 +43,15 @@ impl SearchIndex {
         }
     }
 
-    /// Load project container entries from the main config. Static for
-    /// the launcher session: the config editor restarts the session.
-    pub fn set_projects(&mut self, projects: &[waft_config::ProjectConfig]) {
-        self.projects = projects
+    /// Replace project container search entries by name. Sourced from
+    /// the `project-config` entity (live: the activity plugin watches
+    /// the config), with the startup config read as fallback.
+    pub fn set_project_names(&mut self, names: &[String]) {
+        self.projects = names
             .iter()
-            .map(|p| ProjectSearchEntry {
-                name: p.name.clone(),
-                name_norm: normalize_for_search(&p.name),
+            .map(|name| ProjectSearchEntry {
+                name: name.clone(),
+                name_norm: normalize_for_search(name),
             })
             .collect();
     }

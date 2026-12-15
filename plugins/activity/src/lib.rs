@@ -14,6 +14,7 @@ pub mod store;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use waft_plugin::{Entity, EntityNotifier, StateLocker};
+use waft_protocol::entity::activity::{ProjectEntry, ProjectList, PROJECT_CONFIG_ENTITY_TYPE};
 use waft_protocol::Urn;
 use waft_protocol::entity::activity::{ActivityStatus, ACTIVITY_STATUS_ENTITY_TYPE};
 
@@ -122,6 +123,28 @@ impl ActivityPlugin {
             Urn::new("activity", ACTIVITY_STATUS_ENTITY_TYPE, "default"),
             ACTIVITY_STATUS_ENTITY_TYPE,
             &status,
+        )
+    }
+
+    /// Snapshot of `[[projects]]` from the config. Read on every entity
+    /// poll; the config watch thread signals `notify()` so changes reach
+    /// subscribers without a plugin restart.
+    pub fn project_config_entity(&self) -> Entity {
+        let projects: Vec<ProjectEntry> = waft_config::Config::load()
+            .projects
+            .iter()
+            .map(|p| ProjectEntry {
+                name: p.name.clone(),
+                workspace: p.workspace.clone(),
+                browser: p.browser.clone(),
+                env: p.env.clone(),
+            })
+            .collect();
+        let list = ProjectList { projects };
+        Entity::new(
+            Urn::new("activity", PROJECT_CONFIG_ENTITY_TYPE, "current"),
+            PROJECT_CONFIG_ENTITY_TYPE,
+            &list,
         )
     }
 
@@ -257,7 +280,7 @@ pub fn process_event(
 #[async_trait::async_trait]
 impl waft_plugin::Plugin for ActivityPlugin {
     fn get_entities(&self) -> Vec<Entity> {
-        vec![self.status_entity()]
+        vec![self.status_entity(), self.project_config_entity()]
     }
 
     async fn handle_action(

@@ -237,6 +237,19 @@ pub fn exec(name: &str, cmd: &[String]) {
     unreachable!("exec replaced the process or exited");
 }
 
+/// Open the project diagnostics log for child stderr. Browsers and
+/// systemd-run write crash/failure output here instead of vanishing
+/// (project rule: no silent background failures).
+fn open_log(base: &Path) -> Option<std::fs::File> {
+    let dir = base.join("log");
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(dir.join("open.log"))
+        .ok()
+}
+
 /// True when this process already runs inside the project's slice
 /// (i.e. invoked via the project's `xdg-open` shim from a project
 /// process). In that case children inherit the slice and a plain spawn
@@ -313,13 +326,23 @@ fn open_impl(name: &str, args: &[String]) -> Result<(), String> {
     //   attributed even though this process is outside the slice.
     let config_path = Config::config_path();
     if in_project_slice(name) {
-        let child = StdCommand::new(&browser[0])
+        let log = open_log(&base);
+        let mut child_cmd = StdCommand::new(&browser[0]);
+        child_cmd
             .args(&browser[1..])
             .args(args)
             .envs(child_env(&project, &base))
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null());
+        match log {
+            Some(f) => {
+                child_cmd.stderr(f.try_clone().map_err(|e| format!("log clone: {e}"))?);
+            }
+            None => {
+                child_cmd.stderr(std::process::Stdio::null());
+            }
+        }
+        let child = child_cmd
             .spawn()
             .map_err(|e| format!("cannot launch browser {}: {e}", browser[0]))?;
         log::debug!("[project/{name}] browser launched pid {}", child.id());
@@ -345,8 +368,17 @@ fn open_impl(name: &str, args: &[String]) -> Result<(), String> {
         let mut cmd = StdCommand::new("systemd-run");
         cmd.args(&systemd_args)
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stdout(std::process::Stdio::null());
+        // systemd-run client failures AND the in-scope browser inherit
+        // this stderr: both land in the project log.
+        match open_log(&base) {
+            Some(f) => {
+                cmd.stderr(f.try_clone().map_err(|e| format!("log clone: {e}"))?);
+            }
+            None => {
+                cmd.stderr(std::process::Stdio::null());
+            }
+        }
         if let Some(path) = config_path {
             cmd.env("WAFT_CONFIG_PATH", &path);
         }

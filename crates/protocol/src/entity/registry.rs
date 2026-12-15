@@ -345,6 +345,16 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                 action_p("set-retention-days", "Set log retention", &[param("days", "u64", "Retention in days")]),
             ],
         },
+        EntityTypeInfo {
+            entity_type: super::activity::PROJECT_CONFIG_ENTITY_TYPE,
+            domain: "activity",
+            description: "Project containers from [[projects]] config (watched live)",
+            urn_pattern: "{plugin}/project-config/{id}",
+            properties: &[
+                prop("projects", "array", "Project container entries (name, workspace, browser, env)"),
+            ],
+            actions: &[],
+        },
         // ── ai ──
         EntityTypeInfo {
             entity_type: super::ai::CONFIG_ENTITY_TYPE,
@@ -1758,6 +1768,7 @@ mod tests {
             super::super::accounts::ONLINE_ACCOUNT_PROVIDER_ENTITY_TYPE,
             super::super::accounts::ONLINE_ACCOUNTS_STATUS_ENTITY_TYPE,
             super::super::activity::ACTIVITY_STATUS_ENTITY_TYPE,
+            super::super::activity::PROJECT_CONFIG_ENTITY_TYPE,
             super::super::ai::ENTITY_TYPE,
             super::super::ai::CONFIG_ENTITY_TYPE,
             super::super::app::ENTITY_TYPE,
