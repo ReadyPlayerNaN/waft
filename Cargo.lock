@@ -4888,6 +4888,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "waft-client",
+ "waft-config",
  "waft-i18n",
  "waft-protocol",
 ]

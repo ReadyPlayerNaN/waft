@@ -759,3 +759,5 @@ activity-work-apps-description = Aktivní čas těchto aplikací se počítá ja
 activity-work-apps-add = Přidat aplikaci (app_id)
 activity-work-apps-remove = Odebrat z práce
 activity-today-work = Práce dnes
+
+projects-save-failed = Uložení selhalo: { $error }

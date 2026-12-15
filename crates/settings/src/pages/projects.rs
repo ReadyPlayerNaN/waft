@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::i18n::t;
+use crate::i18n::{t, t_args};
 use crate::projects::project_dialog::ProjectDialog;
 use crate::projects::project_row::{ProjectRow, ProjectRowOutput, ProjectRowProps};
 use crate::projects::{self, ProjectEntry};
@@ -26,6 +26,9 @@ struct ProjectsPageState {
     empty_state: adw::StatusPage,
     group: adw::PreferencesGroup,
     error_state: adw::StatusPage,
+    /// Inline save-failure feedback (disk full, permissions, …). A silent
+    /// `log::error!` left the user believing edits had persisted.
+    save_error: adw::Banner,
 }
 
 impl ProjectsPage {
@@ -49,6 +52,10 @@ impl ProjectsPage {
             .visible(false)
             .build();
         root.append(&error_state);
+
+        let save_error = adw::Banner::builder().revealed(false).build();
+        save_error.connect_button_clicked(|banner| banner.set_revealed(false));
+        root.append(&save_error);
 
         let empty_state = adw::StatusPage::builder()
             .icon_name("folder-open-symbolic")
@@ -102,6 +109,7 @@ impl ProjectsPage {
             empty_state,
             group,
             error_state,
+            save_error,
         }));
 
         if parse_error {
@@ -228,6 +236,12 @@ impl ProjectsPage {
     ) {
         if let Err(e) = projects::save_projects(config_path, entries) {
             log::error!("[projects] Failed to save config: {e}");
+            // Surface the failure inline; the in-memory rows keep the
+            // unsaved state visible instead of pretending it persisted.
+            let banner = state.borrow().save_error.clone();
+            banner.set_title(&t_args("projects-save-failed", &[("error", &e)]));
+            banner.set_revealed(true);
+            return;
         }
         Self::reconcile_entries(state, entries, config_path, root);
     }

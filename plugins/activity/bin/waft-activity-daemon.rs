@@ -34,7 +34,16 @@ struct WindowCache {
     /// `[[projects]]` entry exists in the main config. Without it the
     /// plugin never reads `/proc` and every row stays unassigned.
     projects_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    windows: std::collections::HashMap<u64, store::WindowRef>,
+    windows: std::collections::HashMap<u64, CachedWindow>,
+}
+
+/// Cached window plus the owning pid: attribution reads the pid's
+/// cgroup, and a window may surface before the process physically
+/// lands in the scope (spawn/cgroup race) — the pid lets that resolve
+/// itself at focus time instead of staying unattributed.
+struct CachedWindow {
+    ref_: store::WindowRef,
+    pid: Option<i64>,
 }
 
 impl WindowCache {
@@ -60,12 +69,15 @@ impl WindowCache {
         };
         self.windows.insert(
             w.id,
-            store::WindowRef {
-                id: w.id.to_string(),
-                app_id: w.app_id.clone(),
-                title: w.title.clone(),
-                workspace_id: w.workspace_id,
-                project,
+            CachedWindow {
+                ref_: store::WindowRef {
+                    id: w.id.to_string(),
+                    app_id: w.app_id.clone(),
+                    title: w.title.clone(),
+                    workspace_id: w.workspace_id,
+                    project,
+                },
+                pid: w.pid,
             },
         );
     }
@@ -76,14 +88,27 @@ impl WindowCache {
 
     fn renamed(&mut self, id: u64, title: &str) {
         if let Some(w) = self.windows.get_mut(&id) {
-            w.title = title.to_string();
+            w.ref_.title = title.to_string();
         }
     }
 
     /// Metadata for a focused window id; `None` for unknown ids (the
     /// caller skips the event instead of recording empty metadata).
-    fn focus(&self, id: u64) -> Option<store::WindowRef> {
-        self.windows.get(&id).cloned()
+    /// Windows cached without a project re-read their cgroup here: the
+    /// spawn-to-cgroup race means the upsert-time read can precede the
+    /// process entering the slice, and focus is the natural boundary
+    /// where the truth is available.
+    fn focus(&mut self, id: u64) -> Option<store::WindowRef> {
+        let enabled = self.projects_enabled.load(std::sync::atomic::Ordering::Relaxed);
+        let cached = self.windows.get_mut(&id)?;
+        if enabled
+            && cached.ref_.project.is_none()
+            && let Some(pid) = cached.pid
+            && let Some(project) = project_for_pid(pid)
+        {
+            cached.ref_.project = Some(project);
+        }
+        Some(cached.ref_.clone())
     }
 }
 
@@ -166,12 +191,23 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
         let state = state.clone();
         let persist = persist.clone();
         let notifier = notifier.clone();
+        // Clone BEFORE the async move: an in-block `idle_tx.clone()`
+        // would capture the original by move and starve
+        // ActivityPlugin::new below.
+        let idle_tx_watch = idle_tx.clone();
         tokio::spawn(async move {
             // The opt-in flag was created before the startup focused-window
             // read (see above); the config watch keeps it live so the
             // settings editor can turn attribution on/off without a
-            // daemon restart.
-            spawn_config_watch(projects_enabled.clone(), notifier.clone());
+            // daemon restart. The idle channel and persist clone feed the
+            // same watch's live-config propagation.
+            spawn_config_watch(
+                projects_enabled.clone(),
+                notifier.clone(),
+                state.clone(),
+                persist.clone(),
+                idle_tx_watch,
+            );
             let mut window_cache = WindowCache::new(projects_enabled);
             while let Ok(event) = niri_rx.recv_async().await {
                 match event {
@@ -315,19 +351,36 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
 fn spawn_config_watch(
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
     notifier: EntityNotifier,
+    state: std::sync::Arc<StdMutex<store::State>>,
+    persist: store::persist::Persist,
+    idle_tx: flume::Sender<idle::IdleCommand>,
 ) {
-    let Some(path) = waft_config::Config::config_path() else {
-        warn!("[activity] no config path; project attribution stays as-is");
+    // Both config files feed this daemon: the main config carries
+    // `[[projects]]`, activity.toml carries threshold/retention/titles/
+    // work-apps. Either changing triggers the same apply.
+    let main_path = waft_config::Config::config_path();
+    let activity_path = config::config_path();
+    if main_path.is_none() && activity_path.is_none() {
+        warn!("[activity] no config paths; live config sync disabled");
         return;
     };
-    let parent = path
-        .parent()
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let file_name = path
-        .file_name()
-        .map(std::ffi::OsStr::to_owned)
-        .unwrap_or_default();
+    let paths: Vec<std::path::PathBuf> = main_path
+        .iter()
+        .chain(activity_path.iter())
+        .cloned()
+        .collect();
+    let parents: Vec<std::path::PathBuf> = paths
+        .iter()
+        .map(|p| {
+            p.parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+        })
+        .collect();
+    let file_names: Vec<std::ffi::OsString> = paths
+        .iter()
+        .map(|p| p.file_name().map(std::ffi::OsStr::to_owned).unwrap_or_default())
+        .collect();
     std::thread::Builder::new()
         .name("activity-config-watch".into())
         .spawn(move || {
@@ -342,24 +395,45 @@ fn spawn_config_watch(
                         continue;
                     }
                 };
-                let file_watch = ino.watches().add(
-                    &path,
-                    WatchMask::MODIFY | WatchMask::MOVE_SELF | WatchMask::DELETE_SELF,
-                );
-                let dir_watch = ino.watches().add(
-                    &parent,
-                    WatchMask::MOVED_TO | WatchMask::CREATE | WatchMask::CLOSE_WRITE,
-                );
-                if file_watch.is_err() && dir_watch.is_err() {
+                let mut any_file_ok = false;
+                for p in &paths {
+                    if ino
+                        .watches()
+                        .add(p, WatchMask::MODIFY | WatchMask::MOVE_SELF | WatchMask::DELETE_SELF)
+                        .is_ok()
+                    {
+                        any_file_ok = true;
+                    }
+                }
+                let mut any_dir_ok = false;
+                for d in &parents {
+                    if ino
+                        .watches()
+                        .add(d, WatchMask::MOVED_TO | WatchMask::CREATE | WatchMask::CLOSE_WRITE)
+                        .is_ok()
+                    {
+                        any_dir_ok = true;
+                    }
+                }
+                if !any_file_ok && !any_dir_ok {
                     warn!(
-                        "[activity] config watch on {path:?} failed: both watches unusable (retrying in 30s)"
+                        "[activity] config watch on {paths:?} failed: all watches unusable (retrying in 30s)"
                     );
                     drop(ino);
                     std::thread::sleep(std::time::Duration::from_secs(30));
                     continue;
                 }
-                let apply = |reason: &str| {
-                    let enabled = !waft_config::Config::load().projects.is_empty();
+                // Rebuild the closure each iteration: clone the captures
+                // (move closure inside `loop` would consume them).
+                let flag = flag.clone();
+                let notifier = notifier.clone();
+                let state = state.clone();
+                let persist = persist.clone();
+                let idle_tx = idle_tx.clone();
+                let apply = move |reason: &str| {
+                    let cfg = config::load();
+                    let projects = waft_config::Config::load();
+                    let enabled = !projects.projects.is_empty();
                     let previous = flag.swap(enabled, Ordering::Relaxed);
                     if previous != enabled {
                         info!(
@@ -367,8 +441,45 @@ fn spawn_config_watch(
                             if enabled { "enabled" } else { "disabled" }
                         );
                     }
-                    // Project list entity may have changed even when the
-                    // attribution flag did not (e.g. names only).
+
+                    // Propagate the other watched fields live, mirroring
+                    // what the action handlers do on direct edits:
+                    // threshold re-arms the wayland idle timer, retention
+                    // prunes immediately, titles/work-apps feed the next
+                    // interval close.
+                    {
+                        let mut st = state.lock_or_recover();
+                        if st.idle_threshold_s != cfg.idle_threshold_s {
+                            info!(
+                                "[activity] config {reason}: idle threshold {}s -> {}s",
+                                st.idle_threshold_s, cfg.idle_threshold_s
+                            );
+                            st.idle_threshold_s = cfg.idle_threshold_s;
+                            let _ =
+                                idle_tx.send(idle::IdleCommand::SetThreshold(cfg.idle_threshold_s));
+                        }
+                        if st.log_titles != cfg.log_titles {
+                            st.log_titles = cfg.log_titles;
+                        }
+                        if st.work_apps != cfg.work_apps {
+                            st.work_apps = cfg.work_apps.clone();
+                        }
+                        if st.retention_days != cfg.retention_days {
+                            let old_days = st.retention_days;
+                            st.retention_days = cfg.retention_days;
+                            drop(st);
+                            let now_ms = chrono::Utc::now().timestamp_millis();
+                            let removed = persist.prune(cfg.retention_days, now_ms);
+                            info!(
+                                "[activity] config {reason}: retention {old_days}d -> {}d, pruned {removed} rows",
+                                cfg.retention_days
+                            );
+                        }
+                    }
+
+                    // Project list entity may have changed even when no
+                    // tracked field did (e.g. names only) — always notify;
+                    // subscribers dedup identical payloads.
                     notifier.notify();
                 };
                 // Re-read once right away (covers changes between startup and watch).
@@ -392,7 +503,7 @@ fn spawn_config_watch(
                                     ignored = true;
                                 }
                                 let name = event.name.as_ref();
-                                if name.is_none_or(|n| n == &file_name) {
+                                if name.is_none_or(|n| file_names.iter().any(|f| f == n)) {
                                     relevant = true;
                                 }
                             }
@@ -414,7 +525,7 @@ fn spawn_config_watch(
                                         ignored = true;
                                     }
                                     let name = event.name.as_ref();
-                                    if name.is_none_or(|n| n == &file_name) {
+                                    if name.is_none_or(|n| file_names.iter().any(|f| f == n)) {
                                         relevant = true;
                                     }
                                 }

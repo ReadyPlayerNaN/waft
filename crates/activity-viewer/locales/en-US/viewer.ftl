@@ -122,3 +122,5 @@ viewer-report-title = Report — day × project
 viewer-report-day = Day
 viewer-report-total = Total
 viewer-report-export = Export CSV
+
+viewer-project-label-invalid = Use ASCII letters, digits, '-' or '_' (starting with a letter or digit)

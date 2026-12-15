@@ -79,6 +79,8 @@ fn ensure_project_dirs(project: &ProjectConfig) -> Result<PathBuf, String> {
         .map_err(|e| format!("cannot create {}: {e}", base.join("xdg").display()))?;
     std::fs::create_dir_all(base.join("data"))
         .map_err(|e| format!("cannot create {}: {e}", base.join("data").display()))?;
+    std::fs::create_dir_all(base.join("cache"))
+        .map_err(|e| format!("cannot create {}: {e}", base.join("cache").display()))?;
     std::fs::create_dir_all(&bin)
         .map_err(|e| format!("cannot create {}: {e}", bin.display()))?;
     let waft_exe = std::env::current_exe().map_err(|e| format!("cannot resolve waft path: {e}"))?;
@@ -124,6 +126,14 @@ fn child_env(project: &ProjectConfig, base: &Path) -> Vec<(String, String)> {
         (
             "XDG_DATA_HOME".to_string(),
             base.join("data").display().to_string(),
+        ),
+        // Cache must not be shared with the host session either: browser
+        // shader/disk caches are profile-scoped assumptions and two
+        // project instances of the same browser would otherwise race on
+        // one cache directory.
+        (
+            "XDG_CACHE_HOME".to_string(),
+            base.join("cache").display().to_string(),
         ),
         (
             "PATH".to_string(),
@@ -243,13 +253,30 @@ pub fn exec(name: &str, cmd: &[String]) {
 /// Open the project diagnostics log for child stderr. Browsers and
 /// systemd-run write crash/failure output here instead of vanishing
 /// (project rule: no silent background failures).
+/// Diagnostics sink for `project open` (systemd-run + browser stderr).
+/// The browser is long-lived and chatty, so the log is size-capped:
+/// past `OPEN_LOG_MAX_BYTES` the file rotates to `open.log.1` (single
+/// generation, overwritten next rotation) and a fresh file starts.
+const OPEN_LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
 fn open_log(base: &Path) -> Option<std::fs::File> {
     let dir = base.join("log");
     std::fs::create_dir_all(&dir).ok()?;
+    let log = dir.join("open.log");
+    if std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0) > OPEN_LOG_MAX_BYTES {
+        let rotated = dir.join("open.log.1");
+        let _ = std::fs::remove_file(&rotated);
+        // Best effort: another `project open` may hold the file open;
+        // if the rename fails, keep appending rather than failing the
+        // whole launch over diagnostics.
+        if std::fs::rename(&log, &rotated).is_err() {
+            log::warn!("[project] open.log rotation failed; appending");
+        }
+    }
     std::fs::OpenOptions::new()
         .append(true)
         .create(true)
-        .open(dir.join("open.log"))
+        .open(&log)
         .ok()
 }
 
@@ -512,6 +539,43 @@ mod tests {
     #[test]
     fn slice_naming() {
         assert_eq!(project("demo", &[]).slice(), "waft-proj-demo.slice");
+    }
+
+    #[test]
+    fn open_log_rotates_past_cap() {
+        let dir = std::env::temp_dir().join(format!(
+            "waft-openlog-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let base = dir.join("p");
+        std::fs::create_dir_all(base.join("log")).expect("log dir");
+        let log = base.join("log/open.log");
+        std::fs::write(&log, vec![b'x'; (OPEN_LOG_MAX_BYTES + 1024) as usize]).expect("seed big");
+        let f = open_log(&base).expect("log handle");
+        drop(f);
+        assert!(
+            std::fs::metadata(&log).expect("fresh log").len() <= OPEN_LOG_MAX_BYTES,
+            "fresh log must be small"
+        );
+        let rotated = base.join("log/open.log.1");
+        assert_eq!(
+            std::fs::metadata(&rotated).expect("rotated exists").len(),
+            OPEN_LOG_MAX_BYTES + 1024
+        );
+        // Second open appends to the fresh file without another rotation.
+        std::fs::write(&log, vec![b'y'; 10]).expect("grow a bit");
+        let f2 = open_log(&base).expect("second handle");
+        drop(f2);
+        assert!(
+            std::fs::metadata(base.join("log/open.log.1")).is_ok(),
+            "old generation kept"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

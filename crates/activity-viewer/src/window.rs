@@ -2098,12 +2098,39 @@ impl ViewState {
         entry.set_margin_top(8);
         list.append(&entry);
 
+        // Free-form labels must stay config-compatible: a name that
+        // `waft project run` would reject would create phantom funnel
+        // entries that can never become real containers. The entry is
+        // optional (radios carry the existing projects); when filled it
+        // must pass the shared validator, and Save stays disabled until
+        // it does.
+        let entry_error = gtk::Label::builder()
+            .label(t("viewer-project-label-invalid"))
+            .css_classes(["error", "caption"])
+            .visible(false)
+            .wrap(true)
+            .build();
+        list.append(&entry_error);
         let save = gtk::Button::builder()
             .label(t("viewer-project-save"))
             .css_classes(["pill"])
             .margin_top(10)
             .build();
         list.append(&save);
+        {
+            let entry_error = entry_error.clone();
+            let save_for_validate = save.clone();
+            let revalidate = move |entry: &adw::EntryRow| {
+                let typed = entry.text().trim().to_string();
+                let valid = typed.is_empty()
+                    || waft_config::validate_project_name(&typed).is_ok();
+                entry_error.set_visible(!valid);
+                save_for_validate.set_sensitive(valid);
+            };
+            entry.connect_changed(revalidate.clone());
+            // Initial state: empty entry is valid.
+            revalidate(&entry);
+        }
 
         let header = gtk::HeaderBar::new();
         header.set_title_widget(Some(&gtk::Label::new(Some(&t(
@@ -2124,6 +2151,13 @@ impl ViewState {
             let editor2 = editor.clone();
             save.connect_clicked(move |_| {
                 let typed = entry.text().trim().to_string();
+                if !typed.is_empty()
+                    && waft_config::validate_project_name(&typed).is_err()
+                {
+                    // Sensitivity should already block this; belt and
+                    // braces against programmatic activation.
+                    return;
+                }
                 let project = if !typed.is_empty() {
                     Some(typed)
                 } else {

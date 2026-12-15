@@ -123,3 +123,5 @@ viewer-report-title = Výkaz — den × projekt
 viewer-report-day = Den
 viewer-report-total = Celkem
 viewer-report-export = Exportovat CSV
+
+viewer-project-label-invalid = Použijte ASCII písmena, číslice, „-“ nebo „_“ (začínat písmenem či číslicí)

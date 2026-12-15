@@ -764,3 +764,5 @@ activity-work-apps-description = Active time of these apps counts as work. Every
 activity-work-apps-add = Add app (app_id)
 activity-work-apps-remove = Remove from work
 activity-today-work = Work today
+
+projects-save-failed = Saving failed: { $error }
