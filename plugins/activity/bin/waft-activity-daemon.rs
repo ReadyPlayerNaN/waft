@@ -105,14 +105,27 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
     persist.recover(now_ms);
     persist.prune(cfg.retention_days, now_ms);
 
+    // Attribution opt-in flag: created BEFORE the startup focused-window
+    // read so the ungated `project_for_pid` there cannot attribute a
+    // project when the user has projects disabled (a stale slice can
+    // still be found in a cgroup after the config was cleared).
+    let projects_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        !waft_config::Config::load().projects.is_empty(),
+    ));
+
     // Last known focused window (for idle-resume sessions).
     let focus = tokio::task::spawn_blocking(event_stream::focused_window)
         .await
         .ok()
         .flatten();
     if let Some(window) = focus {
+        let project = if projects_enabled.load(std::sync::atomic::Ordering::Relaxed) {
+            window.pid.and_then(project_for_pid)
+        } else {
+            None
+        };
         state.lock_or_recover().last_focus = Some(store::WindowRef {
-            project: window.pid.and_then(project_for_pid),
+            project,
             id: window.id.to_string(),
             app_id: window.app_id,
             title: window.title,
@@ -154,13 +167,10 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
         let persist = persist.clone();
         let notifier = notifier.clone();
         tokio::spawn(async move {
-            // Opt-in flag lives behind the config watch so the settings
-            // editor can turn attribution on/off without a daemon restart.
-            let projects_enabled = std::sync::Arc::new(
-                std::sync::atomic::AtomicBool::new(
-                    !waft_config::Config::load().projects.is_empty(),
-                ),
-            );
+            // The opt-in flag was created before the startup focused-window
+            // read (see above); the config watch keeps it live so the
+            // settings editor can turn attribution on/off without a
+            // daemon restart.
             spawn_config_watch(projects_enabled.clone(), notifier.clone());
             let mut window_cache = WindowCache::new(projects_enabled);
             while let Ok(event) = niri_rx.recv_async().await {

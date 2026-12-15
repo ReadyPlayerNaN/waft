@@ -96,15 +96,22 @@ pub fn save_projects(
 /// Project names must be usable as systemd slice suffixes and directory
 /// names: alphanumeric plus `-`/`_`.
 pub fn is_valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    // Shared with the CLI validator: a name accepted here must be
+    // runnable via `waft project run` (first char alphanumeric etc.).
+    waft_config::validate_project_name(name).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_validation_rejects_leading_dash_underscore() {
+        // Shared with the CLI: must start alphanumeric or `waft project
+        // run` would reject what the dialog accepted.
+        assert!(!is_valid_name("-demo"));
+        assert!(!is_valid_name("_demo"));
+    }
 
     #[test]
     fn name_validation_rejects_slice_foreign_chars() {

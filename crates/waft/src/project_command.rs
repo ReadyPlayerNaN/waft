@@ -16,19 +16,7 @@ use waft_config::{Config, ProjectConfig};
 /// alphanumeric (the name lands in a systemd slice name and shell-quoted
 /// strings).
 fn validate_name(name: &str) -> Result<(), String> {
-    let ok = !name.is_empty()
-        && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if ok {
-        Ok(())
-    } else {
-        Err(format!(
-            "invalid project name {name:?}: use ASCII letters, digits, '-' or '_' \
-             (starting with a letter or digit)"
-        ))
-    }
+    waft_config::validate_project_name(name)
 }
 
 /// Shell single-quote a string (for embedding in the generated shim).

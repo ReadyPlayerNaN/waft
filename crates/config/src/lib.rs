@@ -230,6 +230,27 @@ impl Config {
 /// every other table, key ordering and comment (toml_edit round-trip).
 /// Missing file is created with just the projects section. Returns the
 /// human-readable error message on failure.
+/// Validate a project name: ASCII alphanumeric plus `-`/`_`, starting
+/// with an alphanumeric. Single source of truth shared by the `waft`
+/// CLI (slice names, shell quoting) and the settings Projects page —
+/// the two used to diverge and the settings dialog accepted names the
+/// CLI then rejected.
+pub fn validate_project_name(name: &str) -> Result<(), String> {
+    let ok = !name.is_empty()
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid project name {name:?}: use ASCII letters, digits, '-' or '_' \
+             (starting with a letter or digit)"
+        ))
+    }
+}
+
 pub fn save_projects(path: &std::path::Path, projects: &[ProjectConfig]) -> Result<(), String> {
     use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, Value};
 
@@ -269,12 +290,56 @@ pub fn save_projects(path: &std::path::Path, projects: &[ProjectConfig]) -> Resu
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create dir {parent:?}: {e}"))?;
     }
-    std::fs::write(path, doc.to_string()).map_err(|e| format!("write {path:?}: {e}"))
+    // Atomic replace: a plain truncate-write leaves a corrupt TOML (and
+    // thus a silently-empty Config::load) if the process dies mid-write.
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, doc.to_string()).map_err(|e| format!("write {tmp:?}: {e}"))?;
+    // Keep the original's permissions; the temp file gets fresh umask mode.
+    if let Ok(meta) = std::fs::metadata(path) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(
+            meta.permissions().mode(),
+        ));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| format!("replace {path:?}: {e}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validate_project_name_matches_cli_rules() {
+        assert!(validate_project_name("demo").is_ok());
+        assert!(validate_project_name("a1-b_c").is_ok());
+        // Must start with a letter/digit (lands in systemd slice names).
+        assert!(validate_project_name("-demo").is_err());
+        assert!(validate_project_name("_demo").is_err());
+        assert!(validate_project_name("").is_err());
+        assert!(validate_project_name("demo Projekt").is_err());
+        assert!(validate_project_name("demoč").is_err());
+    }
+
+    #[test]
+    fn save_projects_replaces_atomically_without_tmp_leftover() {
+        let dir = std::env::temp_dir().join(format!("waft-config-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[launcher]\nrank_by_usage = false\n").expect("seed");
+        save_projects(&path, &[ProjectConfig {
+            name: "demo".into(),
+            workspace: None,
+            browser: vec![],
+            env: Default::default(),
+        }])
+        .expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[[projects]]") && text.contains("demo"));
+        assert!(text.contains("rank_by_usage"));
+        // Temp file consumed by the rename.
+        assert!(!path.with_extension("toml.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn save_projects_preserves_other_content() {
