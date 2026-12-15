@@ -169,7 +169,10 @@ pub fn load_range_at(
         ProjectFilter::Any => String::new(),
         ProjectFilter::Unassigned => {
             if has_project {
-                " AND project IS NULL".to_string()
+                // Match the read projection: empty strings (old daemons'
+                // recording bug) render as unassigned, so the filter must
+                // treat them as unassigned too.
+                " AND NULLIF(project, '') IS NULL".to_string()
             } else {
                 // No column: every row is unassigned, nothing to filter.
                 String::new()
@@ -221,7 +224,7 @@ pub fn load_range_at(
     };
     let query = match (has_note, has_group) {
         (true, true) => format!(
-            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, note, {group_expr}, {project_expr} \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, COALESCE(end_ms, start_ms), note, {group_expr}, {project_expr} \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
@@ -229,7 +232,7 @@ pub fn load_range_at(
              ORDER BY start_ms"
         ),
         (true, false) => format!(
-            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, note, NULL, {project_expr} \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, COALESCE(end_ms, start_ms), note, NULL, {project_expr} \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
@@ -237,7 +240,7 @@ pub fn load_range_at(
              ORDER BY start_ms"
         ),
         (false, true) => format!(
-            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, NULL, {group_expr}, {project_expr} \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, COALESCE(end_ms, start_ms), NULL, {group_expr}, {project_expr} \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
@@ -245,7 +248,7 @@ pub fn load_range_at(
              ORDER BY start_ms"
         ),
         (false, false) => format!(
-            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, end_ms, NULL, NULL, {project_expr} \
+            "SELECT id, kind, {category_expr}, NULLIF(app_id, ''), NULLIF(title, ''), start_ms, COALESCE(end_ms, start_ms), NULL, NULL, {project_expr} \
              FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
                AND (?2 IS NULL OR start_ms < ?2) \
@@ -1445,6 +1448,76 @@ pub fn export_json(intervals: &[IntervalRow]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_range_null_end_row_loads_as_zero_length() {
+        // One NULL end_ms (manual DB edit, older tooling) must not fail
+        // the whole day load — it clamps to a zero-length row.
+        let path = std::env::temp_dir().join(format!(
+            "activity-viewer-nullend-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open test db");
+        conn.execute_batch(
+            "CREATE TABLE intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                app_id TEXT,
+                title TEXT,
+                window_id TEXT,
+                workspace_id INTEGER,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER
+            );
+            INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms)
+                VALUES ('active', 'ff', 'News', '7', 1, 1000, NULL);",
+        )
+        .expect("seed");
+        let data = load_range_at(&path, None, None, &[], &ProjectFilter::default());
+        assert_eq!(data.intervals.len(), 1, "row must load, not fail");
+        assert_eq!(data.intervals[0].duration_ms(), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn unassigned_filter_matches_empty_string_rows() {
+        // The read projection maps '' to NULL (unassigned); the filter
+        // must agree or such rows become unreachable and invisible.
+        let path = std::env::temp_dir().join(format!(
+            "activity-viewer-emptyproj-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let conn = rusqlite::Connection::open(&path).expect("open test db");
+        conn.execute_batch(
+            "CREATE TABLE intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                app_id TEXT,
+                title TEXT,
+                window_id TEXT,
+                workspace_id INTEGER,
+                start_ms INTEGER NOT NULL,
+                end_ms INTEGER NOT NULL,
+                project TEXT
+            );
+            INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, project)
+                VALUES ('active', 'ff', 'A', '1', 1, 1000, 2000, ''),
+                       ('active', 'gg', 'B', '2', 1, 3000, 4000, 'demo');",
+        )
+        .expect("seed");
+        let data = load_range_at(
+            &path,
+            None,
+            None,
+            &[],
+            &ProjectFilter::Unassigned,
+        );
+        assert_eq!(data.intervals.len(), 1);
+        assert_eq!(data.intervals[0].id, 1);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn fetch_and_restore_survive_a_delete() {
