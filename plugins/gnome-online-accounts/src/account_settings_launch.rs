@@ -179,7 +179,11 @@ mod tests {
         path.to_str().expect("fixture path").into()
     }
     async fn reaped(lifecycle: &GoaLifecycle) {
-        reaped_within(lifecycle, Duration::from_secs(10)).await;
+        // 30 s like the churn test: under a 90-suite parallel workspace run
+        // even a one-shot reaping once outlived 10 s (suite finished in
+        // 10.29 s with exactly one deadline failure); reaping normally
+        // lands in milliseconds, so the deadline stays insurance only.
+        reaped_within(lifecycle, Duration::from_secs(30)).await;
     }
 
     /// Per-call deadline variant: the 100-iteration churn test needs a

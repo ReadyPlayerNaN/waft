@@ -387,18 +387,44 @@ impl Plugin for AwwwPlugin {
         match action.as_str() {
             "start" => {
                 let backend = self.lock_state().backend.clone();
-                let outputs = start_backend_daemon(&backend).await?;
-                let mut state = self.lock_state();
-                state.active = true;
-                state.outputs = outputs;
+                // Optimistic flip BEFORE the slow spawn: any notifier-driven
+                // publish during the window must not resurrect the old
+                // active=true entity (the toggle would blink back on).
+                {
+                    let mut state = self.lock_state();
+                    state.active = true;
+                    state.outputs.clear();
+                }
+                match start_backend_daemon(&backend).await {
+                    Ok(outputs) => {
+                        let mut state = self.lock_state();
+                        state.outputs = outputs;
+                    }
+                    Err(e) => {
+                        // daemon did not start — revert so the entity never
+                        // reports a backend that is not running
+                        let mut state = self.lock_state();
+                        state.active = false;
+                        return Err(e);
+                    }
+                }
             }
 
             "stop" => {
                 let backend = self.lock_state().backend.clone();
-                stop_backend_daemon(&backend).await?;
-                let mut state = self.lock_state();
-                state.active = false;
-                state.outputs.clear();
+                // Optimistic flip BEFORE the kill: the kill + exit-grace wait
+                // runs for seconds, and a publish in that window must carry
+                // the off-state, not the stale one. Revert only if the daemon
+                // provably outlived the kill attempt.
+                {
+                    let mut state = self.lock_state();
+                    state.active = false;
+                    state.outputs.clear();
+                }
+                if let Err(e) = stop_backend_daemon(&backend).await {
+                    self.refresh_state().await;
+                    return Err(e);
+                }
             }
 
             "set-wallpaper" => {
@@ -580,7 +606,10 @@ async fn verify_backend_state(
     backend: &str,
     want_active: bool,
 ) -> Result<HashMap<String, Option<String>>> {
-    for _ in 0..10 {
+    // 30 x 100 ms: daemon exit/ready can exceed 1 s right after login
+    // under process-spawn load; bailing early used to leave the entity
+    // stuck on the pre-action state until the next segment boundary.
+    for _ in 0..30 {
         match run_query(backend).await {
             Ok(outputs) if want_active => return Ok(outputs),
             Err(_) if !want_active => return Ok(HashMap::new()),
@@ -888,6 +917,21 @@ async fn monitor_darkman_signals(
                 s.style_tracking_available = true;
                 s.dark_mode_active = Some(dark);
                 log::info!("[awww] darkman available, dark_mode={dark}");
+                // Initial apply: at login the daemon starts with a blank
+                // canvas and the monitor below only fires on mode CHANGES,
+                // so nothing would ever paint. Same semantics as the monitor
+                // callback: StyleTracking paints regardless of `active`, and
+                // run_img just logs when the backend is down.
+                if s.mode == WallpaperMode::StyleTracking {
+                    let subfolder = if dark { "dark" } else { "light" };
+                    let dir = AwwwPlugin::expand_tilde(&s.wallpaper_dir);
+                    let segment_dir = format!("{dir}/{subfolder}");
+                    if let Err(e) =
+                        wp_tx.try_send(WallpaperCommand::ApplyFromDir { dir: segment_dir })
+                    {
+                        log::warn!("[awww] failed to queue initial style-tracking wallpaper: {e}");
+                    }
+                }
             }
             Err(e) => {
                 log::info!("[awww] darkman not available: {e}");
