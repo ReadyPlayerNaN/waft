@@ -624,6 +624,127 @@ async fn verify_backend_state(
     }
 }
 
+/// Re-query the backend and fold the result into state, then publish.
+/// `expect_up` only shapes the bounded wait: right after the socket
+/// appears the daemon may still be binding (retry ~2 s); after it
+/// disappears one failing query is enough.
+async fn reconcile_oracle(
+    state: &Arc<StdMutex<AwwwState>>,
+    notifier: &EntityNotifier,
+    backend: &str,
+    expect_up: bool,
+) {
+    if expect_up {
+        if let Ok(outputs) = verify_backend_state(backend, true).await {
+            let mut s = lock_state(state);
+            s.available = true;
+            s.active = true;
+            s.outputs = outputs;
+        } else {
+            // socket existed but the daemon never answered — report down
+            let mut s = lock_state(state);
+            s.active = false;
+            s.outputs.clear();
+        }
+    } else if verify_backend_state(backend, false).await.is_ok() {
+        let mut s = lock_state(state);
+        s.active = false;
+        s.outputs.clear();
+    }
+    // else: the delete event raced with an immediately restarted daemon
+    // and queries still succeed — keep the current (up) state.
+    notifier.notify();
+}
+
+/// Event-driven daemon lifecycle watch: inotify on the backend socket
+/// path reconciles the active-state oracle whenever the socket appears
+/// or disappears. Covers the login race (plugin query runs before the
+/// daemon binds), mid-session daemon exits, and externally spawned
+/// daemons — without polling.
+async fn socket_watch_task(
+    state: Arc<StdMutex<AwwwState>>,
+    notifier: EntityNotifier,
+) -> Result<()> {
+    let backend = lock_state(&state).backend.clone();
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("XDG_RUNTIME_DIR not set; socket watch disabled"))?;
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".to_string());
+    let display_name = Path::new(&display)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&display)
+        .to_string();
+    // Verified against the awww client's own socket path:
+    // $XDG_RUNTIME_DIR/{wayland display}-{daemon binary}.sock
+    let socket_name = format!("{display_name}-{}.sock", backend_daemon_binary(&backend));
+    let socket_path = runtime_dir.join(&socket_name);
+
+    let (tx, rx) = flume::unbounded::<bool>();
+    let socket_name_os = std::ffi::OsString::from(socket_name);
+    let watch_dir = runtime_dir.clone();
+    let socket_path_for_thread = socket_path.clone();
+    // Blocking inotify reads belong on an OS thread (async-runtime
+    // bridge); the async side only receives classified transitions.
+    std::thread::spawn(move || {
+        loop {
+            let Ok(mut ino) = inotify::Inotify::init() else {
+                log::error!("[awww] socket watch: inotify init failed");
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            };
+            if let Err(e) = ino.watches().add(
+                &watch_dir,
+                inotify::WatchMask::CREATE
+                    | inotify::WatchMask::DELETE
+                    | inotify::WatchMask::MOVED_TO
+                    | inotify::WatchMask::MOVED_FROM,
+            ) {
+                log::error!("[awww] socket watch: cannot watch {watch_dir:?}: {e}");
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            // The socket may already exist (watch installed after the
+            // daemon started) or be gone (daemon exited before install).
+            let _ = tx.send(socket_path_for_thread.exists());
+            let mut buffer = [0u8; 4096];
+            let mut rebuild = false;
+            while !rebuild {
+                match ino.read_events_blocking(&mut buffer) {
+                    Ok(events) => {
+                        for event in events {
+                            if event.mask.contains(inotify::EventMask::IGNORED) {
+                                rebuild = true;
+                                continue;
+                            }
+                            if event.name.as_ref().is_some_and(|n| *n == socket_name_os) {
+                                let appeared = event.mask.intersects(
+                                    inotify::EventMask::CREATE | inotify::EventMask::MOVED_TO,
+                                );
+                                let removed = event.mask.intersects(
+                                    inotify::EventMask::DELETE | inotify::EventMask::MOVED_FROM,
+                                );
+                                if appeared != removed {
+                                    let _ = tx.send(appeared);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!("[awww] socket watch read failed: {e} (rebuilding)");
+                        rebuild = true;
+                    }
+                }
+            }
+        }
+    });
+
+    while let Ok(appeared) = rx.recv_async().await {
+        reconcile_oracle(&state, &notifier, &backend, appeared).await;
+    }
+    anyhow::bail!("socket event channel closed")
+}
+
 async fn start_backend_daemon(backend: &str) -> Result<HashMap<String, Option<String>>> {
     if run_query(backend).await.is_ok() {
         return run_query(backend).await;
@@ -675,29 +796,43 @@ async fn run_query(backend: &str) -> Result<HashMap<String, Option<String>>> {
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_query_outputs(&stdout))
+}
+
+/// Parse `<backend> query` stdout into per-output wallpaper state.
+///
+/// Line format: `[namespace ': ']OUTPUT_NAME: WxH, scale: N, currently
+/// displaying: image: /path`. The namespace-aware awww fork prefixes
+/// output lines with an empty namespace segment (`: DP-1: 5120x1440, …`),
+/// so empty leading fields are skipped and the output name is the first
+/// non-empty field. Lines without any non-empty field (e.g. the bare
+/// version line) are skipped.
+fn parse_query_outputs(stdout: &str) -> HashMap<String, Option<String>> {
     let mut outputs = HashMap::new();
 
     for line in stdout.lines() {
-        // Format: "OUTPUT_NAME: ..., currently displaying: image: /path/to/image"
-        // or "OUTPUT_NAME: ..." without the image part
-        if let Some((output_name, rest)) = line.split_once(':') {
-            let output_name = output_name.trim().to_string();
-            let wallpaper = if let Some(img_idx) = rest.find("currently displaying: image: ") {
-                let path_start = img_idx + "currently displaying: image: ".len();
-                let path = rest[path_start..].trim();
-                if path.is_empty() {
-                    None
-                } else {
-                    Some(path.to_string())
-                }
-            } else {
-                None
-            };
-            outputs.insert(output_name, wallpaper);
+        let mut remainder = line;
+        let mut output_name = String::new();
+        while let Some((field, rest)) = remainder.split_once(':') {
+            let field = field.trim();
+            remainder = rest;
+            if !field.is_empty() {
+                output_name = field.to_string();
+                break;
+            }
         }
+        if output_name.is_empty() {
+            continue;
+        }
+        let wallpaper = remainder
+            .find("currently displaying: image: ")
+            .map(|idx| remainder[idx + "currently displaying: image: ".len()..].trim())
+            .filter(|path| !path.is_empty())
+            .map(str::to_string);
+        outputs.insert(output_name, wallpaper);
     }
 
-    Ok(outputs)
+    outputs
 }
 
 /// Run `<backend> img` to set wallpaper.
@@ -1102,6 +1237,13 @@ pub fn run() -> anyhow::Result<()> {
                 notifier_applicator,
             ));
 
+            // Daemon socket lifecycle watch (query-oracle reconcile)
+            let state_for_watch = plugin.state.clone();
+            let notifier_watch = notifier.clone();
+            spawn_monitored("awww-socket-watch", async move {
+                socket_watch_task(state_for_watch, notifier_watch).await
+            });
+
             Ok(plugin)
         })
 }
@@ -1109,6 +1251,32 @@ pub fn run() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_skips_namespace_prefix_and_extracts_image() {
+        let q = ": DP-1: 5120x1440, scale: 1, currently displaying: image: /home/x/w.png\n";
+        let m = parse_query_outputs(q);
+        assert_eq!(m.get("DP-1").and_then(|w| w.as_deref()), Some("/home/x/w.png"));
+        assert!(!m.contains_key(""), "namespace prefix must not become an output name");
+    }
+
+    #[test]
+    fn parse_color_state_maps_to_none_and_skips_version_line() {
+        let q = "0.12.1\n: DP-1: 5120x1440, scale: 1, currently displaying: color: 000000\n";
+        let m = parse_query_outputs(q);
+        assert_eq!(m.len(), 1, "version line carries no output field");
+        assert_eq!(m.get("DP-1"), Some(&None));
+    }
+
+    #[test]
+    fn parse_plain_lines_without_prefix() {
+        let q = "DP-1: 1920x1080, scale: 1, currently displaying: image: /a.jpg\n\
+                 DP-2: 2560x1440, scale: 2\n";
+        let m = parse_query_outputs(q);
+        assert_eq!(m.get("DP-1").and_then(|w| w.as_deref()), Some("/a.jpg"));
+        assert_eq!(m.get("DP-2"), Some(&None));
+        assert_eq!(m.len(), 2);
+    }
 
     #[test]
     fn daemon_binary_matches_backend() {
