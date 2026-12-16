@@ -130,22 +130,15 @@ pub async fn setup() -> Result<adw::Application> {
         }
     }
 
-    let listener = match ipc_net::try_become_server(&socket).await {
-        Ok(l) => l,
-        Err(ipc_net::IpcNetError::AlreadyRunning) => {
-            log::warn!("already running");
-            std::process::exit(1);
-        }
-        Err(e) => {
-            log::error!("{e}");
-            std::process::exit(2);
-        }
-    };
-
     // Create a channel for IPC commands
     let (ipc_tx, ipc_rx) = async_channel::unbounded::<MainWindowInput>();
 
-    // Spawn IPC server thread
+    // Spawn IPC server thread. It binds the socket AND serves it on its own
+    // runtime: binding in the setup runtime and accepting from another one
+    // only works while the setup runtime lives, and when that invariant
+    // breaks the accept loop dies with the cryptic "A Tokio 1.x context was
+    // found, but it is being shutdown". Registering the listener and polling
+    // it inside the same runtime removes the coupling.
     {
         let ipc_tx = ipc_tx.clone();
         thread::spawn(move || {
@@ -153,7 +146,7 @@ pub async fn setup() -> Result<adw::Application> {
                 Ok(rt) => rt,
                 Err(e) => {
                     log::error!("failed to create tokio runtime for ipc server: {e}");
-                    return;
+                    std::process::exit(2);
                 }
             };
 
@@ -175,7 +168,20 @@ pub async fn setup() -> Result<adw::Application> {
                 }
             };
 
-            match rt.block_on(async { ipc_net::run_server(listener, on_command).await }) {
+            match rt.block_on(async {
+                let listener = match ipc_net::try_become_server(&socket).await {
+                    Ok(l) => l,
+                    Err(ipc_net::IpcNetError::AlreadyRunning) => {
+                        log::warn!("already running");
+                        std::process::exit(1);
+                    }
+                    Err(e) => {
+                        log::error!("{e}");
+                        std::process::exit(2);
+                    }
+                };
+                ipc_net::run_server(listener, on_command).await
+            }) {
                 Ok(()) => debug!("[ipc] server exited cleanly"),
                 Err(e) => log::error!("[ipc] server error: {e}"),
             }

@@ -14,7 +14,14 @@ use waft_protocol::{
 pub const MAX_FRAME_SIZE: usize = 10 * 1024 * 1024;
 
 /// Resolve the daemon socket path (read-only, no directory creation or stale socket removal).
+///
+/// Default: `$XDG_RUNTIME_DIR/waft/daemon.sock`
+/// Override: `WAFT_DAEMON_SOCKET` environment variable, mirroring the
+/// plugin-side override in `waft_plugin::runtime::daemon_socket_path`.
 pub fn daemon_socket_path() -> Result<PathBuf, String> {
+    if let Ok(custom) = std::env::var("WAFT_DAEMON_SOCKET") {
+        return Ok(PathBuf::from(custom));
+    }
     let runtime_dir =
         std::env::var("XDG_RUNTIME_DIR").map_err(|_| "XDG_RUNTIME_DIR not set".to_string())?;
     let mut path = PathBuf::from(runtime_dir);

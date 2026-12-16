@@ -231,8 +231,17 @@ impl WaftClient {
     }
 }
 
-/// Resolve the daemon socket path from `$XDG_RUNTIME_DIR/waft/daemon.sock`.
+/// Resolve the daemon socket path.
+///
+/// Default: `$XDG_RUNTIME_DIR/waft/daemon.sock`
+/// Override: `WAFT_DAEMON_SOCKET` environment variable — full path to the
+/// socket file, mirroring the plugin-side override in
+/// `waft_plugin::runtime::daemon_socket_path`.
 pub(crate) fn daemon_socket_path() -> Result<PathBuf, WaftClientError> {
+    if let Ok(custom) = std::env::var("WAFT_DAEMON_SOCKET") {
+        return Ok(PathBuf::from(custom));
+    }
+
     let runtime_dir =
         std::env::var("XDG_RUNTIME_DIR").map_err(|_| WaftClientError::SocketNotFound)?;
     let mut path = PathBuf::from(runtime_dir);

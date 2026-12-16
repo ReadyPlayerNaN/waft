@@ -314,7 +314,8 @@ See `widget-coding` skill for the layer-shell resizing pattern (`set_default_siz
 
 - Attempts to **replace** existing owner on startup; fails entirely if unable
 - Capabilities: `actions`, `body`, `body-markup`
-- Not supported: persistence (in-memory only), desktop-file icon resolution
+- Not supported: desktop-file icon resolution
+- Persistence: the notification panel is written through to `~/.local/state/waft/notifications.db` (SQLite, WAL) and restored on daemon start — see `plugins/notifications/README.md`
 - Clicking action emits `ActionInvoked`, then closes notification
 - `replaces_id`: creates new notification and removes the old one
 
@@ -404,7 +405,7 @@ See `prevent-silent-hangs` skill: covers `let _ =` on fallible ops, logging asyn
 - `waft-activity-viewer` with read-only day browser over `~/.local/state/waft/activity.db` (totals, per-app totals, interval timeline); activity tracking is opt-in via the settings page or the overview feature tile
 
 **Legacy code**: parts of `waft-core` (`Callback`, `DbusHandle`) are still in the workspace and in active use; full phase-out is deferred.
-**Active Branch:** `larger-larger-picture`
+**Active Branch:** `master`
 
 ---
 
@@ -417,7 +418,7 @@ See `prevent-silent-hangs` skill: covers `let _ =` on fallible ops, logging asyn
 
 ### Known Limitations
 
-- **Notifications persistence:** In-memory only; not persisted to disk
+- **Notifications state isolation:** the notifications plugin owns `~/.local/state/waft/notifications.db` (SQLite, WAL) — any second daemon instance started for testing must redirect `XDG_STATE_HOME` or it will read and write the live panel store
 - **Desktop app icon resolution:** No `.desktop` file lookup (GDesktopAppInfo not used)
 - **Wayland-only:** No X11 support
 - **One overlay instance:** Single unified overlay per session

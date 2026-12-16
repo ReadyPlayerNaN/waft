@@ -163,13 +163,33 @@ async fn register_dbus_name() -> Result<zbus::Connection, Box<dyn std::error::Er
     }
 }
 
+/// Resolve the socket path the daemon binds.
+///
+/// Default: `$XDG_RUNTIME_DIR/waft/daemon.sock`
+/// Override: `WAFT_DAEMON_SOCKET` environment variable — full path to the
+/// socket file, mirroring the plugin-side override in
+/// `waft_plugin::runtime::daemon_socket_path`. Lets isolated test runs bind
+/// elsewhere without redirecting `XDG_RUNTIME_DIR` (which other components
+/// resolve independently).
 fn daemon_socket_path() -> Result<PathBuf, Box<dyn std::error::Error + Send + Sync>> {
-    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").map_err(|_| "XDG_RUNTIME_DIR not set")?;
-
-    let mut path = PathBuf::from(runtime_dir);
-    path.push("waft");
-    std::fs::create_dir_all(&path)?;
-    path.push("daemon.sock");
+    let path = match std::env::var("WAFT_DAEMON_SOCKET") {
+        Ok(custom) => {
+            let path = PathBuf::from(custom);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            path
+        }
+        Err(_) => {
+            let runtime_dir =
+                std::env::var("XDG_RUNTIME_DIR").map_err(|_| "XDG_RUNTIME_DIR not set")?;
+            let mut path = PathBuf::from(runtime_dir);
+            path.push("waft");
+            std::fs::create_dir_all(&path)?;
+            path.push("daemon.sock");
+            path
+        }
+    };
 
     // Probe before unlinking: if a real daemon is listening, refuse to clobber
     // its socket. Only remove the file when it's an orphan from a previous run.
