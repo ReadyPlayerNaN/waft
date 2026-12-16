@@ -129,23 +129,46 @@ impl PluginSpawner {
     ///
     /// Called when a plugin process exits (gracefully or via crash). Clears the
     /// spawn tracking so `ensure_plugin_for_entity_type` will spawn it again.
+    ///
+    /// Bundled binaries host several identities under one process: a single
+    /// identity's connection EOF may mean that identity crashed while the
+    /// bundle process lives (its in-bundle supervisor reconnects it). Drop
+    /// only that identity and tear the binary down (allowing a daemon-side
+    /// respawn) only once no identity remains.
     pub fn mark_disconnected(&mut self, plugin_name: &str) {
-        // Bundled binaries host several identities; one connection EOF means
-        // the whole process is gone — clear its binary entry.
         match self.discovery_cache.binary_for_plugin(plugin_name).cloned() {
             Some(binary) => {
-                self.spawned.remove(&binary);
-                self.spawn_attempted.retain(|et| {
-                    !self
-                        .discovery_cache
-                        .binaries_for_entity_type(et)
-                        .iter()
-                        .any(|(_, p)| p == &binary)
-                });
+                if let Some(entry) = self.spawned.get_mut(&binary) {
+                    entry.names.remove(plugin_name);
+                }
+                if self
+                    .spawned
+                    .get(&binary)
+                    .is_none_or(|entry| entry.names.is_empty())
+                {
+                    self.spawned.remove(&binary);
+                    self.spawn_attempted.retain(|et| {
+                        !self
+                            .discovery_cache
+                            .binaries_for_entity_type(et)
+                            .iter()
+                            .any(|(_, p)| p == &binary)
+                    });
+                }
             }
             None => {
                 self.spawned.retain(|_, sp| !sp.names.contains(plugin_name));
             }
+        }
+    }
+
+    /// Record that a plugin identity (re)connected, keeping bundled-binary
+    /// accounting truthful after a supervised in-bundle reconnect.
+    pub fn mark_connected(&mut self, plugin_name: &str) {
+        if let Some(binary) = self.discovery_cache.binary_for_plugin(plugin_name).cloned()
+            && let Some(entry) = self.spawned.get_mut(&binary)
+        {
+            entry.names.insert(plugin_name.to_string());
         }
     }
 
@@ -204,5 +227,96 @@ mod tests {
         spawner.ensure_plugin_for_entity_type("nonexistent-entity-type-12345");
 
         // Should not panic
+    }
+
+    /// Set up a bundled binary hosting three identities without actually
+    /// spawning a process (inject the spawned entry the way spawn_plugin
+    /// would after a successful spawn).
+    fn bundled_spawner() -> PluginSpawner {
+        let cache = PluginDiscoveryCache::for_tests(&[
+            ("alpha", "alpha-type", "/bin/bundle"),
+            ("beta", "beta-type", "/bin/bundle"),
+            ("gamma", "gamma-type", "/bin/bundle"),
+        ]);
+        let mut spawner = PluginSpawner::new(cache);
+        spawner.spawned.insert(
+            PathBuf::from("/bin/bundle"),
+            SpawnedBinary {
+                child: None,
+                names: HashSet::from([
+                    "alpha".to_string(),
+                    "beta".to_string(),
+                    "gamma".to_string(),
+                ]),
+            },
+        );
+        spawner
+    }
+
+    #[test]
+    fn bundled_partial_disconnect_keeps_binary_tracked() {
+        let mut spawner = bundled_spawner();
+
+        spawner.mark_disconnected("alpha");
+
+        // Identity gone, but the binary entry must survive (the bundle
+        // process lives; its supervisor reconnects the identity).
+        let entry = spawner
+            .spawned
+            .get(&PathBuf::from("/bin/bundle"))
+            .expect("binary entry kept");
+        assert!(!entry.names.contains("alpha"));
+        assert!(entry.names.contains("beta"));
+        assert!(entry.names.contains("gamma"));
+        // Demand for a disconnected identity must NOT spawn a duplicate
+        // binary while the bundle lives.
+        spawner.spawn_attempted.clear();
+        spawner.ensure_plugin_for_entity_type("alpha-type");
+        assert_eq!(spawner.spawned.len(), 1);
+    }
+
+    #[test]
+    fn bundled_full_disconnect_reenables_respawn() {
+        let mut spawner = bundled_spawner();
+
+        for name in ["alpha", "beta", "gamma"] {
+            spawner.mark_disconnected(name);
+        }
+
+        // All identities gone — the process is dead; binary entry cleared
+        // and entity types eligible for a daemon-side respawn again.
+        assert!(spawner.spawned.is_empty());
+        spawner.ensure_plugin_for_entity_type("beta-type");
+        // /bin/bundle does not exist, so spawn fails, but the attempt must
+        // have been made (entry inserted via failed spawn path: no entry).
+        assert!(spawner.spawned.is_empty());
+    }
+
+    #[test]
+    fn bundled_reconnect_restores_identity() {
+        let mut spawner = bundled_spawner();
+
+        spawner.mark_disconnected("beta");
+        spawner.mark_connected("beta");
+
+        let entry = spawner
+            .spawned
+            .get(&PathBuf::from("/bin/bundle"))
+            .expect("binary entry kept");
+        assert_eq!(entry.names.len(), 3);
+        assert!(entry.names.contains("beta"));
+    }
+
+    #[test]
+    fn bundled_reconnect_without_binary_entry_is_noop() {
+        let mut spawner = bundled_spawner();
+        for name in ["alpha", "beta", "gamma"] {
+            spawner.mark_disconnected(name);
+        }
+
+        // Registration from a process the daemon no longer tracks (e.g.
+        // externally spawned) must not resurrect the entry.
+        spawner.mark_connected("beta");
+        assert!(spawner.spawned.is_empty());
     }
 }

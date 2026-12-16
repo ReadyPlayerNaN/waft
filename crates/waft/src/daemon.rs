@@ -308,6 +308,7 @@ impl WaftDaemon {
         if hello.role == PeerRole::Plugin {
             let plugin_name = hello.plugin_name.expect("checked above");
             self.plugin_registry.register(plugin_name.clone(), conn_id);
+            self.plugin_spawner.mark_connected(&plugin_name);
             self.stopped_plugins.remove(&plugin_name);
             self.send_initial_subscriber_counts_to_plugin(&plugin_name, conn_id)
                 .await;
@@ -349,6 +350,7 @@ impl WaftDaemon {
                 };
             }
             self.plugin_registry.register(plugin_name.clone(), conn_id);
+            self.plugin_spawner.mark_connected(&plugin_name);
             // Clear stopped state since the plugin is now running
             self.stopped_plugins.remove(&plugin_name);
             self.send_initial_subscriber_counts_to_plugin(&plugin_name, conn_id)

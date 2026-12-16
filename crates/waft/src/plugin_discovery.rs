@@ -127,6 +127,31 @@ impl PluginDiscoveryCache {
     ///
     /// Multiple plugins may claim the same entity type; all are returned so the
     /// spawner can start each of them.
+    /// Deterministic cache for unit tests that exercise bundled-binary
+    /// spawn accounting without touching the filesystem.
+    #[cfg(test)]
+    pub(crate) fn for_tests(
+        providers: &[(&str, &str, &str)], // (plugin_name, entity_type, binary_path)
+    ) -> Self {
+        let mut cache = Self {
+            type_to_binaries: HashMap::new(),
+            descriptions: HashMap::new(),
+            exclusive_actions: HashMap::new(),
+            binary_for_plugin: HashMap::new(),
+        };
+        for (name, entity_type, binary) in providers {
+            cache
+                .type_to_binaries
+                .entry(entity_type.to_string())
+                .or_default()
+                .push((name.to_string(), PathBuf::from(binary)));
+            cache
+                .binary_for_plugin
+                .insert(name.to_string(), PathBuf::from(binary));
+        }
+        cache
+    }
+
     pub fn binaries_for_entity_type(&self, entity_type: &str) -> &[(String, PathBuf)] {
         self.type_to_binaries
             .get(entity_type)

@@ -196,8 +196,12 @@ pub struct BundlePluginManifestEntry {
 }
 
 /// Async constructor of a hosted plugin instance.
+///
+/// `Fn` (not `FnOnce`): the bundle supervisor re-invokes it to rebuild the
+/// plugin after its runtime dies (panic or runtime error).
 pub type BuildPlugin = Box<
-    dyn FnOnce(EntityNotifier) -> Pin<Box<dyn Future<Output = Result<Box<dyn Plugin>>> + Send>>,
+    dyn Fn(EntityNotifier) -> Pin<Box<dyn Future<Output = Result<Box<dyn Plugin>>> + Send>>
+        + Send,
 >;
 
 /// Builder entry for a hosted plugin: manifest identity plus the async
@@ -212,10 +216,17 @@ pub struct BundlePluginEntry {
 /// One process, one tokio runtime — but one daemon connection per hosted
 /// plugin, so the daemon sees the same plugin identities as with separate
 /// processes (URN prefixes, manifests, per-plugin CanStop/crash tracking
-/// all unchanged). The process lives as long as every hosted plugin does;
-/// bundled plugins therefore answer `can_stop() == false` so the daemon
-/// never disconnects an individual identity (there is no mechanism to
-/// re-open a single connection inside the running bundle).
+/// all unchanged).
+///
+/// Each hosted runtime runs under its own supervisor: a panic or runtime
+/// error ends only that identity's connection and the supervisor rebuilds
+/// the plugin (re-invoking its build closure) after an exponential backoff,
+/// while the other hosted connections keep running. A *clean* connection
+/// end (the daemon closed the socket) ends the supervisor — restarting
+/// then would fight a respawned daemon's own spawn of this binary.
+/// Bundled plugins therefore still answer `can_stop() == false`: the
+/// daemon must not disconnect an individual identity, because a clean EOF
+/// ends that identity's supervisor instead of re-opening it.
 ///
 /// ```ignore
 /// BundleRunner::new("misc", "Bundled waft plugins")
@@ -276,34 +287,116 @@ impl BundleRunner {
             .build()
             .context("failed to create tokio runtime")?;
         let result: Result<()> = rt.block_on(async {
-            let mut handles = Vec::new();
-            // Per-entry keepalives held for the WHOLE block_on scope (same
-            // pattern as the single-plugin runner): a hosted plugin that
-            // ignores its notifier must not tear down its notifier_rx, which
-            // would end that runtime's event loop before the initial entity
-            // publication even leaves the write pump.
-            let mut keepalives = Vec::new();
+            let mut supervisors = Vec::new();
             for entry in self.entries {
-                let (notifier, notifier_rx) = EntityNotifier::new_pair();
-                keepalives.push(notifier.clone());
-                let name = entry.manifest.name.clone();
-                let plugin = (entry.build)(notifier).await?;
-                let runtime = PluginRuntime::from_parts(
-                    name,
-                    BoxedPlugin(std::sync::Arc::new(plugin)),
-                    notifier_rx,
-                );
-                handles.push(tokio::spawn(runtime.run()));
+                supervisors.push(tokio::spawn(supervise_hosted(
+                    entry.manifest.name.clone(),
+                    entry.build,
+                )));
             }
-            // Process lives until every hosted connection ends.
-            for handle in handles {
-                handle.await.context("bundled plugin runtime panicked")??;
+            // Process lives until every supervisor ends; a supervisor ends
+            // on its identity's clean connection EOF (daemon gone).
+            for supervisor in supervisors {
+                supervisor
+                    .await
+                    .context("bundle supervisor task panicked")?;
             }
-            drop(keepalives);
             Ok(())
         });
         rt.shutdown_background();
         result
+    }
+}
+
+/// Supervise one hosted plugin identity: rebuild and reconnect the runtime
+/// after a panic or runtime error, with exponential backoff.
+///
+/// Loop exit conditions:
+/// - clean connection EOF (`run()` returned `Ok`): the daemon is gone —
+///   restarting here would race the respawned daemon's own spawn of this
+///   binary (duplicate connections), so the supervisor ends.
+/// - build failure or crash: restart after [`RestartBackoff::next`].
+async fn supervise_hosted(name: String, build: BuildPlugin) {
+    let mut backoff = RestartBackoff::new();
+    loop {
+        let (notifier, notifier_rx) = EntityNotifier::new_pair();
+        // Keepalive for THIS runtime iteration (see the single-plugin
+        // runner comment): a hosted plugin that ignores the notifier must
+        // not tear down its notifier_rx, which would end that runtime's
+        // event loop before the initial entity publication even leaves
+        // the write pump. The keepalive lives until the runtime below has
+        // finished, so the ordering is safe.
+        let _keepalive = notifier.clone();
+        let plugin = match build(notifier).await {
+            Ok(plugin) => plugin,
+            Err(e) => {
+                log::error!("[{name}] build failed: {e}");
+                let delay = backoff.next(std::time::Duration::ZERO);
+                log::info!("[{name}] retrying build in {delay:?}");
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+        };
+        let runtime = PluginRuntime::from_parts(
+            name.clone(),
+            BoxedPlugin(std::sync::Arc::new(plugin)),
+            notifier_rx,
+        );
+        let started = std::time::Instant::now();
+        match tokio::spawn(runtime.run()).await {
+            Ok(Ok(())) => {
+                log::info!("[{name}] connection ended cleanly, supervisor done");
+                break;
+            }
+            Ok(Err(e)) => {
+                log::error!(
+                    "[{name}] runtime failed after {:?}: {e}; restarting",
+                    started.elapsed()
+                );
+            }
+            Err(join_err) if join_err.is_panic() => {
+                log::error!(
+                    "[{name}] runtime PANICKED after {:?}; restarting",
+                    started.elapsed()
+                );
+            }
+            Err(join_err) => {
+                log::error!("[{name}] runtime task cancelled: {join_err}; restarting");
+            }
+        }
+        let delay = backoff.next(started.elapsed());
+        log::info!("[{name}] restarting in {delay:?}");
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// Exponential restart backoff for supervised hosted runtimes.
+///
+/// A crash loop slows down to one restart per [`RestartBackoff::MAX`]; a
+/// runtime that lived longer than [`RestartBackoff::RESET_AFTER`] resets
+/// the schedule, so an unrelated fresh bug starts a fresh schedule.
+struct RestartBackoff {
+    attempt: u32,
+}
+
+impl RestartBackoff {
+    const BASE: std::time::Duration = std::time::Duration::from_secs(1);
+    const MAX: std::time::Duration = std::time::Duration::from_secs(30);
+    const RESET_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn new() -> Self {
+        Self { attempt: 0 }
+    }
+
+    /// Return the delay before the next restart, given how long the
+    /// previous runtime lived. Advances the schedule.
+    fn next(&mut self, lived: std::time::Duration) -> std::time::Duration {
+        if lived >= Self::RESET_AFTER {
+            self.attempt = 0;
+        }
+        let delay = Self::BASE * (1u32 << self.attempt.min(5));
+        self.attempt = self.attempt.saturating_add(1);
+        delay.min(Self::MAX)
     }
 }
 
@@ -345,5 +438,37 @@ impl Plugin for BoxedPlugin {
         params: &serde_json::Value,
     ) {
         self.0.handle_action_cancelled(urn, action, params).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        let mut b = RestartBackoff::new();
+        let seq: Vec<u64> = (0..7)
+            .map(|_| {
+                let d = b.next(std::time::Duration::ZERO).as_secs();
+                // A runtime that dies instantly must not reset the schedule.
+                assert!(d < 60);
+                d
+            })
+            .collect();
+        assert_eq!(seq, vec![1, 2, 4, 8, 16, 30, 30]);
+    }
+
+    #[test]
+    fn backoff_resets_after_long_lived_runtime() {
+        let mut b = RestartBackoff::new();
+        assert_eq!(b.next(std::time::Duration::ZERO).as_secs(), 1);
+        assert_eq!(b.next(std::time::Duration::ZERO).as_secs(), 2);
+        // Runtime lived over an hour — schedule resets to the base delay.
+        assert_eq!(
+            b.next(std::time::Duration::from_secs(3600)).as_secs(),
+            1
+        );
+        assert_eq!(b.next(std::time::Duration::ZERO).as_secs(), 2);
     }
 }

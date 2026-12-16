@@ -142,7 +142,11 @@ pub fn entry() -> waft_plugin::BundlePluginEntry {
                     let now = Local::now();
                     let secs_to_next = 60 - now.second() as u64;
                     tokio::time::sleep(Duration::from_secs(secs_to_next)).await;
-                    notifier.notify();
+                    // Broken send loop: exit when the runtime is gone so a
+                    // supervised restart does not leak old timer tasks.
+                    if !notifier.notify() {
+                        break;
+                    }
                 }
             });
 
