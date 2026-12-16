@@ -5,6 +5,7 @@ mod connection;
 mod crash_tracker;
 mod daemon;
 mod plugin_discovery;
+mod plugin_host;
 mod plugin_spawner;
 mod project_command;
 mod protocol_command;

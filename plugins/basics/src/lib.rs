@@ -1,14 +1,14 @@
-//! Bundled daemon hosting the small stateless-watcher plugins:
+//! Built-in plugins linked into the waft daemon process:
 //! `clock`, `caffeine`, `internal-apps` and `xdg-apps`.
 //!
-//! One process, one tokio runtime — but one daemon connection per hosted
-//! plugin, so every plugin keeps its identity (name, URN prefix, manifest,
-//! CanStop semantics). See `waft_plugin::runner::BundleRunner`.
+//! The daemon hosts these plugins in-process: each runs as a supervised
+//! task inside the daemon with its own virtual daemon connection, so every
+//! plugin keeps its identity (name, URN prefix, manifest, exclusive
+//! actions) while a plugin panic can never take the daemon down — the
+//! daemon's host supervisor rebuilds and reconnects the identity instead.
 //!
-//! Hosted plugins answer `can_stop() == false`: the daemon must not
-//! disconnect an individual identity because there is no mechanism to
-//! re-open a single connection inside the running bundle. The process
-//! exits only when the whole bundle stops.
+//! Hosted plugins answer `can_stop() == false`: the daemon never stops an
+//! individual identity, it only rebuilds it after a failure.
 
 pub mod caffeine;
 pub mod clock;
@@ -16,15 +16,35 @@ pub mod internal_apps;
 pub mod xdg_apps;
 pub mod xdg;
 
-/// Run the bundle: manifest CLI, one runtime, four daemon connections.
-pub fn run() -> anyhow::Result<()> {
-    waft_plugin::runner::BundleRunner::new(
-        "basics",
-        "Bundled waft plugins (clock, caffeine, internal-apps, xdg-apps)",
-    )
-    .push(clock::entry())
-    .push(caffeine::entry())
-    .push(internal_apps::entry())
-    .push(xdg_apps::entry())
-    .run()
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use waft_plugin::{EntityNotifier, Plugin};
+
+/// Async constructor of a built-in plugin instance. `Fn` (not `FnOnce`):
+/// the daemon's host supervisor re-invokes it to rebuild the plugin after
+/// its runtime dies.
+pub type BuiltinBuild = Arc<
+    dyn Fn(EntityNotifier) -> Pin<Box<dyn Future<Output = anyhow::Result<Box<dyn Plugin>>> + Send>> + Send + Sync,
+>;
+
+/// Definition of one built-in plugin hosted in-process by the daemon.
+#[derive(Clone)]
+pub struct BuiltinEntry {
+    pub name: String,
+    pub entity_types: Vec<String>,
+    pub description: String,
+    pub exclusive_actions: Vec<String>,
+    pub build: BuiltinBuild,
+}
+
+/// Every built-in plugin the daemon hosts in-process.
+pub fn entries() -> Vec<BuiltinEntry> {
+    vec![
+        clock::entry(),
+        caffeine::entry(),
+        internal_apps::entry(),
+        xdg_apps::entry(),
+    ]
 }

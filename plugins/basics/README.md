@@ -1,37 +1,31 @@
-# waft-basics-daemon
+# waft-plugin-basics
 
-Bundled daemon process hosting four small plugins under one binary and one
-tokio runtime, with **one daemon connection per hosted plugin** so each keeps
-its identity (name, URN prefix, manifest, actions):
+Built-in plugins **linked into the waft daemon process**: `clock`,
+`caffeine`, `internal-apps` and `xdg-apps`. This crate is a library — the
+daemon calls [`entries`][0] at startup and hosts each plugin in-process.
 
-| Hosted plugin | Entity types | Purpose |
-|---|---|---|
-| `clock` | `clock` | Current time and date, locale-aware, optional `on_click` |
-| `caffeine` | `sleep-inhibitor` | Prevent sleep/screensaver (Portal/ScreenSaver), exclusive `toggle` |
-| `internal-apps` | `app` | Launchable entries for waft's own apps (`waft-settings`, `open-page`) |
-| `xdg-apps` | `app` | Launchable entries discovered from XDG `.desktop` files (live re-scan on changes) |
+## Hosting model
 
-Hosted plugins answer `can_stop() == false`: the daemon never disconnects an
-individual identity, because a clean connection EOF ends that identity's
-supervisor instead of re-opening it. The process exits only when the daemon
-goes away (every hosted connection ends with a clean EOF).
+Each built-in plugin runs as a supervised task inside the daemon with a
+**virtual daemon connection** (in-memory channels speaking the same
+`PluginMessage`/`PluginCommand` protocol as socket plugins). Identities,
+URN prefixes, manifests, exclusive actions and plugin-status behave
+exactly like separate plugin processes.
 
-## Crash containment
-
-Every hosted runtime runs under its own supervisor. A panic or runtime error
-kills only that identity's connection: the supervisor rebuilds the plugin
-(re-invoking its build closure) and reconnects after an exponential backoff
-(1 s doubling to a 30 s cap, schedule reset once a runtime lived over a
-minute), while the other hosted connections keep running. The daemon keeps
-the binary's spawn entry alive as long as any identity remains connected, so
-it never spawns a duplicate bundle process while a supervisor is restarting
-one identity; once every identity is gone (process death), the standard
-crash tracking and respawn apply.
+**Panic containment**: a plugin panic kills only that identity's runtime
+task. The daemon's host supervisor tears the virtual connection down
+(`EntityStale` to subscribers) and rebuilds the plugin after an
+exponential backoff (1 s doubling to a 30 s cap, schedule reset once a
+runtime lived over a minute). Built-in plugins answer
+`can_stop() == false`: the daemon never stops an individual identity, it
+only rebuilds it after a failure. After the crash circuit breaker trips
+(5 crashes in 60 s), the identity stays down until an app demands it
+again.
 
 ## Configuration
 
-Per-plugin configuration keys are unchanged (hosted identities keep their
-plugin ids):
+Per-plugin configuration keys are unchanged (hosted identities keep
+their plugin ids):
 
 ```toml
 [[plugins]]
@@ -39,8 +33,4 @@ id = "clock"
 on_click = "gnome-calendar"   # optional
 ```
 
-## Discovery
-
-`waft-basics-daemon provides` prints a manifest whose `bundled` array lists
-the hosted identities; the daemon expands each into its own plugin entry
-pointing at this binary and spawns it once for all of them.
+[0]: https://docs.rs/waft-plugin-basics

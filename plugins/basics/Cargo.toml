@@ -3,10 +3,6 @@ name = "waft-plugin-basics"
 version = "0.1.0"
 edition = "2024"
 
-[[bin]]
-name = "waft-basics-daemon"
-path = "bin/waft-basics-daemon.rs"
-
 [dependencies]
 waft-plugin = { path = "../../crates/plugin" }
 waft-i18n = { path = "../../crates/i18n" }

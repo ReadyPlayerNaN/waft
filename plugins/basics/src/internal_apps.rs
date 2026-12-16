@@ -4,6 +4,7 @@
 //! them as `app` entities. Supports "open" and "open-page" actions to
 //! launch the application, optionally targeting a specific page.
 
+use std::sync::Arc;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -230,17 +231,14 @@ impl Plugin for InternalAppsPlugin {
     }
 }
 
-/// Bundle entry: identity + async constructor for the bundle runner.
-pub fn entry() -> waft_plugin::BundlePluginEntry {
-    waft_plugin::BundlePluginEntry {
-        manifest: waft_plugin::BundlePluginManifestEntry {
-            name: "internal-apps".to_string(),
-            entity_types: vec![entity::app::ENTITY_TYPE.to_string()],
-            description: "Provides launchable application entities for internal waft apps"
-                .to_string(),
-            exclusive_actions: vec![],
-        },
-        build: Box::new(|_notifier| Box::pin(async move {
+/// Built-in entry: identity + async constructor for in-process hosting.
+pub fn entry() -> crate::BuiltinEntry {
+    crate::BuiltinEntry {
+        name: "internal-apps".to_string(),
+        entity_types: vec![entity::app::ENTITY_TYPE.to_string()],
+        description: "Provides launchable application entities for internal waft apps".to_string(),
+        exclusive_actions: vec![],
+        build: Arc::new(|_notifier| Box::pin(async move {
             Ok(Box::new(InternalAppsPlugin::new().await) as Box<dyn Plugin>)
         })),
     }

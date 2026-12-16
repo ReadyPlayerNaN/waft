@@ -4856,8 +4856,11 @@ dependencies = [
 name = "waft"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
  "clap",
  "env_logger",
+ "futures-util",
  "log",
  "serde",
  "serde_json",
@@ -4866,6 +4869,8 @@ dependencies = [
  "tokio",
  "uuid",
  "waft-config",
+ "waft-plugin",
+ "waft-plugin-basics",
  "waft-protocol",
  "waft-test-harness",
  "zbus",

@@ -1,7 +1,5 @@
 use std::collections::{HashSet, VecDeque};
 
-use waft_protocol::CAP_DERIVED_ENTITY_TYPE;
-
 use log::{debug, trace};
 use serde::Serialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -9,6 +7,7 @@ use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 use uuid::Uuid;
+use waft_protocol::{CAP_DERIVED_ENTITY_TYPE, PluginCommand};
 
 /// Maximum allowed message size (10 MB), matching waft_protocol::transport.
 const MAX_FRAME_SIZE: usize = 10 * 1024 * 1024;
@@ -55,6 +54,10 @@ pub struct Connection {
     // A snapshot is one ordered batch, not one queue slot per entity.
     tx: mpsc::Sender<VecDeque<Vec<u8>>>,
     control_tx: mpsc::Sender<Vec<u8>>,
+    /// For in-process hosted plugins: direct command channel into the
+    /// hosted runtime. `tx`/`control_tx` and the socket write pump are
+    /// unused for these connections.
+    in_process_tx: Option<mpsc::Sender<PluginCommand>>,
 }
 
 impl Connection {
@@ -73,6 +76,7 @@ impl Connection {
             protocol: ProtocolState::default(),
             tx,
             control_tx,
+            in_process_tx: None,
         };
 
         (
@@ -82,6 +86,22 @@ impl Connection {
                 reader: read_half,
             },
         )
+    }
+
+    /// A connection to an in-process hosted plugin: messages travel over
+    /// an in-memory command channel instead of a socket. Identified as a
+    /// legacy plugin (its first message is the initial entity snapshot).
+    pub fn in_process(id: Uuid, kind: ClientKind, cmd_tx: mpsc::Sender<PluginCommand>) -> Self {
+        let (tx, _unused_rx) = mpsc::channel(1);
+        let (control_tx, _unused_control_rx) = mpsc::channel(1);
+        Connection {
+            id,
+            kind,
+            protocol: ProtocolState::legacy(),
+            tx,
+            control_tx,
+            in_process_tx: Some(cmd_tx),
+        }
     }
 
     /// Queue a serialized message to send to this client.
@@ -96,6 +116,12 @@ impl Connection {
         &self,
         messages: impl IntoIterator<Item = T>,
     ) -> Result<(), ConnectionError> {
+        if let Some(cmd_tx) = &self.in_process_tx {
+            for msg in messages {
+                forward_in_process(&msg, cmd_tx)?;
+            }
+            return Ok(());
+        }
         let frames = messages
             .into_iter()
             .map(encode_frame)
@@ -111,10 +137,23 @@ impl Connection {
     /// Send a control-plane command through the priority queue. Cancellation
     /// and shutdown commands must not wait behind bulk entity updates.
     pub async fn send_control<T: Serialize>(&self, msg: &T) -> Result<(), ConnectionError> {
+        if let Some(cmd_tx) = &self.in_process_tx {
+            return forward_in_process(msg, cmd_tx);
+        }
         self.control_tx
             .try_send(encode_frame(msg)?)
             .map_err(|error| queue_error(&error))
     }
+}
+
+/// Deliver one daemon-to-plugin command to an in-process hosted runtime.
+fn forward_in_process<T: Serialize>(
+    msg: &T,
+    cmd_tx: &mpsc::Sender<PluginCommand>,
+) -> Result<(), ConnectionError> {
+    let payload = serde_json::to_vec(msg)?;
+    let cmd: PluginCommand = serde_json::from_slice(&payload)?;
+    cmd_tx.try_send(cmd).map_err(|error| queue_error(&error))
 }
 
 fn encode_frame(msg: impl Serialize) -> Result<Vec<u8>, ConnectionError> {

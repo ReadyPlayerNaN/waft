@@ -65,8 +65,7 @@ pub use action_error::PluginActionError;
 pub use notifier::EntityNotifier;
 pub use plugin::{Entity, Plugin};
 pub use poison_recovery::lock_or_recover;
-pub use runner::{BundlePluginEntry, BundlePluginManifestEntry, BundleRunner, PluginRunner, spawn_monitored};
-pub use manifest::BundledPluginManifest;
+pub use runner::{PluginRunner, spawn_monitored};
 pub use runtime::{PluginRuntime, daemon_socket_path};
 pub use state_locker::StateLocker;
 

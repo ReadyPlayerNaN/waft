@@ -133,7 +133,7 @@ All plugins are standalone daemon binaries implementing the `Plugin` trait from 
 
 | Plugin | Binary | Entity Types | Description |
 |--------|--------|--------------|-------------|
-| basics | waft-basics-daemon | `clock`, `sleep-inhibitor`, `app` | Bundled process hosting clock, caffeine (sleep inhibition via Portal), internal-apps and xdg-apps (launchable entries) — one binary, one connection per hosted plugin |
+| basics | *(built into the waft daemon)* | `clock`, `sleep-inhibitor`, `app` | Bundled process hosting clock, caffeine (sleep inhibition via Portal), internal-apps and xdg-apps (launchable entries) — one binary, one connection per hosted plugin |
 | darkman | waft-darkman-daemon | `dark-mode` | Dark mode toggle via darkman D-Bus |
 | power | waft-power-daemon | `battery`, `power-profile` | Battery status via UPower and power profile management via power-profiles-daemon |
 | brightness | waft-brightness-daemon | `display` | Display brightness via brightnessctl/ddcutil |

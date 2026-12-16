@@ -108,3 +108,35 @@ pub trait Plugin: Send + Sync {
     ) {
     }
 }
+
+#[async_trait::async_trait]
+impl Plugin for Box<dyn Plugin> {
+    fn get_entities(&self) -> Vec<Entity> {
+        (**self).get_entities()
+    }
+
+    async fn handle_action(
+        &self,
+        urn: Urn,
+        action: String,
+        params: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        (**self).handle_action(urn, action, params).await
+    }
+
+    fn can_stop(&self) -> bool {
+        (**self).can_stop()
+    }
+
+    fn describe(&self) -> Option<PluginDescription> {
+        (**self).describe()
+    }
+
+    async fn handle_subscriber_count_changed(&self, entity_type: String, count: usize) {
+        (**self).handle_subscriber_count_changed(entity_type, count).await;
+    }
+
+    async fn handle_action_cancelled(&self, urn: &Urn, action: &str, params: &serde_json::Value) {
+        (**self).handle_action_cancelled(urn, action, params).await;
+    }
+}

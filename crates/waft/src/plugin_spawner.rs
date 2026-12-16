@@ -2,7 +2,10 @@
 //!
 //! When an app subscribes to an entity type and no plugin currently provides it,
 //! `PluginSpawner` looks up the binary from the discovery cache and spawns it.
-//! Child processes are tracked and properly reaped.
+//! Child processes are tracked and properly reaped. Built-in plugins hosted
+//! in-process by the daemon (see `crate::plugin_host`) are described here so
+//! manifests, descriptions and exclusive actions behave identically, but they
+//! are started by the daemon itself, never spawned as processes.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -12,29 +15,40 @@ use waft_protocol::PluginDescription;
 
 use crate::plugin_discovery::PluginDiscoveryCache;
 
+/// Static description of one built-in plugin hosted in-process.
+#[derive(Debug, Clone)]
+pub struct HostedSpec {
+    pub name: String,
+    pub entity_types: Vec<String>,
+    pub description: String,
+    pub exclusive_actions: Vec<String>,
+}
+
+/// A spawned plugin binary process.
+struct SpawnedBinary {
+    child: Option<std::process::Child>,
+}
+
 /// Manages on-demand spawning of plugin binaries.
 pub struct PluginSpawner {
     discovery_cache: PluginDiscoveryCache,
-    /// binary_path -> spawned binary (bundled binaries host several plugin
-    /// identities under one process).
+    /// binary_path -> spawned binary (one process serves one plugin identity).
     spawned: HashMap<PathBuf, SpawnedBinary>,
     /// entity types for which we have already attempted spawning
     spawn_attempted: HashSet<String>,
-}
-
-struct SpawnedBinary {
-    child: Option<std::process::Child>,
-    /// plugin identities served by this binary
-    names: HashSet<String>,
+    /// Built-in plugins hosted in-process by the daemon.
+    hosted: Vec<HostedSpec>,
 }
 
 impl PluginSpawner {
-    /// Create a new spawner from a pre-built discovery cache.
-    pub fn new(discovery_cache: PluginDiscoveryCache) -> Self {
+    /// Create a new spawner from a pre-built discovery cache and the static
+    /// list of built-in plugins hosted in-process.
+    pub fn new(discovery_cache: PluginDiscoveryCache, hosted: Vec<HostedSpec>) -> Self {
         Self {
             discovery_cache,
             spawned: HashMap::new(),
             spawn_attempted: HashSet::new(),
+            hosted,
         }
     }
 
@@ -42,7 +56,8 @@ impl PluginSpawner {
     ///
     /// If a plugin is already spawned (or no binary is known for this type),
     /// this is a no-op. The daemon should call this when an app subscribes
-    /// to an entity type.
+    /// to an entity type. In-process hosted plugins are started by the
+    /// daemon directly and never appear here.
     pub fn ensure_plugin_for_entity_type(&mut self, entity_type: &str) {
         // Already attempted spawning for this entity type
         if self.spawn_attempted.contains(entity_type) {
@@ -60,14 +75,11 @@ impl PluginSpawner {
             return;
         }
 
-        for (plugin_name, binary_path) in &providers {
-            // Bundled binaries host several identities under one process:
-            // record the identity, spawn only when the binary is new.
-            if let Some(spawned) = self.spawned.get_mut(binary_path) {
-                spawned.names.insert(plugin_name.clone());
+        for (plugin_name, binary_path) in providers {
+            if self.spawned.contains_key(&binary_path) {
                 continue;
             }
-            self.spawn_plugin(plugin_name, binary_path);
+            self.spawn_plugin(&plugin_name, &binary_path);
         }
 
         self.spawn_attempted.insert(entity_type.to_string());
@@ -91,7 +103,6 @@ impl PluginSpawner {
 
                 let mut spawned = SpawnedBinary {
                     child: Some(child),
-                    names: HashSet::from([plugin_name.to_string()]),
                 };
 
                 // Spawn a reaper thread so we don't create zombie processes
@@ -127,69 +138,69 @@ impl PluginSpawner {
 
     /// Mark a plugin as disconnected, allowing it to be re-spawned.
     ///
-    /// Called when a plugin process exits (gracefully or via crash). Clears the
-    /// spawn tracking so `ensure_plugin_for_entity_type` will spawn it again.
-    ///
-    /// Bundled binaries host several identities under one process: a single
-    /// identity's connection EOF may mean that identity crashed while the
-    /// bundle process lives (its in-bundle supervisor reconnects it). Drop
-    /// only that identity and tear the binary down (allowing a daemon-side
-    /// respawn) only once no identity remains.
+    /// Called when a plugin process exits (gracefully or via crash). Clears
+    /// the spawn tracking so `ensure_plugin_for_entity_type` will spawn it
+    /// again. In-process hosted identities have no spawn bookkeeping; the
+    /// daemon restarts them through its own backoff scheduler.
     pub fn mark_disconnected(&mut self, plugin_name: &str) {
-        match self.discovery_cache.binary_for_plugin(plugin_name).cloned() {
-            Some(binary) => {
-                if let Some(entry) = self.spawned.get_mut(&binary) {
-                    entry.names.remove(plugin_name);
-                }
-                if self
-                    .spawned
-                    .get(&binary)
-                    .is_none_or(|entry| entry.names.is_empty())
-                {
-                    self.spawned.remove(&binary);
-                    self.spawn_attempted.retain(|et| {
-                        !self
-                            .discovery_cache
-                            .binaries_for_entity_type(et)
-                            .iter()
-                            .any(|(_, p)| p == &binary)
-                    });
-                }
-            }
-            None => {
-                self.spawned.retain(|_, sp| !sp.names.contains(plugin_name));
-            }
+        let Some(binary) = self.discovery_cache.binary_for_plugin(plugin_name).cloned() else {
+            return;
+        };
+        if self.spawned.remove(&binary).is_some() {
+            self.spawn_attempted.retain(|et| {
+                !self
+                    .discovery_cache
+                    .binaries_for_entity_type(et)
+                    .iter()
+                    .any(|(_, p)| p == &binary)
+            });
         }
     }
 
-    /// Record that a plugin identity (re)connected, keeping bundled-binary
-    /// accounting truthful after a supervised in-bundle reconnect.
-    pub fn mark_connected(&mut self, plugin_name: &str) {
-        if let Some(binary) = self.discovery_cache.binary_for_plugin(plugin_name).cloned()
-            && let Some(entry) = self.spawned.get_mut(&binary)
-        {
-            entry.names.insert(plugin_name.to_string());
+    /// Description of a plugin: built-in hosted specs take precedence over
+    /// discovery (they describe the in-process identity).
+    pub fn get_description(&self, plugin_name: &str) -> Option<PluginDescription> {
+        if let Some(spec) = self.hosted.iter().find(|s| s.name == plugin_name) {
+            return Some(hosted_description(spec));
         }
-    }
-
-    /// Get the cached description for a specific plugin.
-    pub fn get_description(&self, plugin_name: &str) -> Option<&PluginDescription> {
-        self.discovery_cache.get_description(plugin_name)
+        self.discovery_cache
+            .get_description(plugin_name)
+            .cloned()
     }
 
     /// Actions the plugin declared exclusive in its manifest.
-    pub fn exclusive_actions(&self, plugin_name: &str) -> &[String] {
-        self.discovery_cache.exclusive_actions(plugin_name)
+    pub fn exclusive_actions(&self, plugin_name: &str) -> Vec<String> {
+        if let Some(spec) = self.hosted.iter().find(|s| s.name == plugin_name) {
+            return spec.exclusive_actions.clone();
+        }
+        self.discovery_cache
+            .exclusive_actions(plugin_name)
+            .to_vec()
     }
 
-    /// Get all cached plugin descriptions.
-    pub fn all_descriptions(&self) -> Vec<&PluginDescription> {
-        self.discovery_cache.all_descriptions()
+    /// Get all cached plugin descriptions (discovered binaries plus built-in
+    /// hosted plugins).
+    pub fn all_descriptions(&self) -> Vec<PluginDescription> {
+        let mut all: Vec<PluginDescription> = self
+            .discovery_cache
+            .all_descriptions()
+            .into_iter()
+            .cloned()
+            .collect();
+        all.extend(self.hosted.iter().map(hosted_description));
+        all
     }
 
-    /// Return all discovered plugin names with their entity types.
+    /// Return all discovered plugin names with their entity types, including
+    /// built-in hosted plugins.
     pub fn all_plugins(&self) -> Vec<(String, Vec<String>)> {
-        self.discovery_cache.all_plugins()
+        let mut all = self.discovery_cache.all_plugins();
+        for spec in &self.hosted {
+            if !all.iter().any(|(name, _)| name == &spec.name) {
+                all.push((spec.name.clone(), spec.entity_types.clone()));
+            }
+        }
+        all
     }
 
     /// Check if the binary hosting this plugin identity is spawned.
@@ -201,6 +212,29 @@ impl PluginSpawner {
     }
 }
 
+/// Build a minimal [`PluginDescription`] from a hosted spec. Per-entity-type
+/// schema detail lives in the static protocol registry; the hosted spec only
+/// carries the plugin-level summary.
+fn hosted_description(spec: &HostedSpec) -> PluginDescription {
+    PluginDescription {
+        name: spec.name.clone(),
+        display_name: crate::plugin_discovery::title_case(&spec.name),
+        description: spec.description.clone(),
+        entity_types: spec
+            .entity_types
+            .iter()
+            .map(|et| waft_protocol::description::EntityTypeDescription {
+                entity_type: et.clone(),
+                display_name: crate::plugin_discovery::title_case(et),
+                description: String::new(),
+                properties: Vec::new(),
+                actions: Vec::new(),
+                data_schema: None,
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,7 +242,7 @@ mod tests {
     #[test]
     fn ensure_unknown_entity_type_is_noop() {
         let cache = PluginDiscoveryCache::build();
-        let mut spawner = PluginSpawner::new(cache);
+        let mut spawner = PluginSpawner::new(cache, Vec::new());
 
         // This entity type doesn't exist in any plugin
         spawner.ensure_plugin_for_entity_type("nonexistent-entity-type-12345");
@@ -220,7 +254,7 @@ mod tests {
     #[test]
     fn repeated_ensure_is_idempotent() {
         let cache = PluginDiscoveryCache::build();
-        let mut spawner = PluginSpawner::new(cache);
+        let mut spawner = PluginSpawner::new(cache, Vec::new());
 
         // Call twice for the same unknown type
         spawner.ensure_plugin_for_entity_type("nonexistent-entity-type-12345");
@@ -229,94 +263,53 @@ mod tests {
         // Should not panic
     }
 
-    /// Set up a bundled binary hosting three identities without actually
-    /// spawning a process (inject the spawned entry the way spawn_plugin
-    /// would after a successful spawn).
-    fn bundled_spawner() -> PluginSpawner {
-        let cache = PluginDiscoveryCache::for_tests(&[
-            ("alpha", "alpha-type", "/bin/bundle"),
-            ("beta", "beta-type", "/bin/bundle"),
-            ("gamma", "gamma-type", "/bin/bundle"),
-        ]);
-        let mut spawner = PluginSpawner::new(cache);
-        spawner.spawned.insert(
-            PathBuf::from("/bin/bundle"),
-            SpawnedBinary {
-                child: None,
-                names: HashSet::from([
-                    "alpha".to_string(),
-                    "beta".to_string(),
-                    "gamma".to_string(),
-                ]),
-            },
+    fn spawner_with_hosted() -> PluginSpawner {
+        let cache = PluginDiscoveryCache::build();
+        PluginSpawner::new(
+            cache,
+            vec![HostedSpec {
+                name: "clock".to_string(),
+                entity_types: vec!["clock".to_string()],
+                description: "Clock".to_string(),
+                exclusive_actions: vec![],
+            }],
+        )
+    }
+
+    #[test]
+    fn hosted_specs_appear_in_all_plugins() {
+        let spawner = spawner_with_hosted();
+        let names: Vec<String> = spawner.all_plugins().into_iter().map(|(n, _)| n).collect();
+        assert!(names.contains(&"clock".to_string()));
+    }
+
+    #[test]
+    fn hosted_exclusive_actions_take_precedence() {
+        let cache = PluginDiscoveryCache::build();
+        let mut spawner = PluginSpawner::new(
+            cache,
+            vec![HostedSpec {
+                name: "caffeine".to_string(),
+                entity_types: vec!["sleep-inhibitor".to_string()],
+                description: "Caffeine".to_string(),
+                exclusive_actions: vec!["toggle".to_string()],
+            }],
         );
-        spawner
+        assert_eq!(spawner.exclusive_actions("caffeine"), vec!["toggle".to_string()]);
+        // Overwrite with an empty-spec lookup still returns empty, not stale data.
+        spawner = spawner_with_hosted();
+        assert!(spawner.exclusive_actions("nonexistent").is_empty());
     }
 
     #[test]
-    fn bundled_partial_disconnect_keeps_binary_tracked() {
-        let mut spawner = bundled_spawner();
+    fn hosted_descriptions_are_served() {
+        let spawner = spawner_with_hosted();
+        let desc = spawner.get_description("clock").expect("hosted description");
+        assert_eq!(desc.name, "clock");
+        assert_eq!(desc.entity_types.len(), 1);
+        assert_eq!(desc.entity_types[0].entity_type, "clock");
 
-        spawner.mark_disconnected("alpha");
-
-        // Identity gone, but the binary entry must survive (the bundle
-        // process lives; its supervisor reconnects the identity).
-        let entry = spawner
-            .spawned
-            .get(&PathBuf::from("/bin/bundle"))
-            .expect("binary entry kept");
-        assert!(!entry.names.contains("alpha"));
-        assert!(entry.names.contains("beta"));
-        assert!(entry.names.contains("gamma"));
-        // Demand for a disconnected identity must NOT spawn a duplicate
-        // binary while the bundle lives.
-        spawner.spawn_attempted.clear();
-        spawner.ensure_plugin_for_entity_type("alpha-type");
-        assert_eq!(spawner.spawned.len(), 1);
-    }
-
-    #[test]
-    fn bundled_full_disconnect_reenables_respawn() {
-        let mut spawner = bundled_spawner();
-
-        for name in ["alpha", "beta", "gamma"] {
-            spawner.mark_disconnected(name);
-        }
-
-        // All identities gone — the process is dead; binary entry cleared
-        // and entity types eligible for a daemon-side respawn again.
-        assert!(spawner.spawned.is_empty());
-        spawner.ensure_plugin_for_entity_type("beta-type");
-        // /bin/bundle does not exist, so spawn fails, but the attempt must
-        // have been made (entry inserted via failed spawn path: no entry).
-        assert!(spawner.spawned.is_empty());
-    }
-
-    #[test]
-    fn bundled_reconnect_restores_identity() {
-        let mut spawner = bundled_spawner();
-
-        spawner.mark_disconnected("beta");
-        spawner.mark_connected("beta");
-
-        let entry = spawner
-            .spawned
-            .get(&PathBuf::from("/bin/bundle"))
-            .expect("binary entry kept");
-        assert_eq!(entry.names.len(), 3);
-        assert!(entry.names.contains("beta"));
-    }
-
-    #[test]
-    fn bundled_reconnect_without_binary_entry_is_noop() {
-        let mut spawner = bundled_spawner();
-        for name in ["alpha", "beta", "gamma"] {
-            spawner.mark_disconnected(name);
-        }
-
-        // Registration from a process the daemon no longer tracks (e.g.
-        // externally spawned) must not resurrect the entry.
-        spawner.mark_connected("beta");
-        assert!(spawner.spawned.is_empty());
+        let all = spawner.all_descriptions();
+        assert!(all.iter().any(|d| d.name == "clock"));
     }
 }

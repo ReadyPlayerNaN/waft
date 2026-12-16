@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::Path;
 
 use log::{debug, error, info, warn};
@@ -19,8 +20,33 @@ use crate::action_tracker::ActionTracker;
 use crate::connection::{ClientKind, Connection, ConnectionError, ReadHalf};
 use crate::crash_tracker::{CrashOutcome, CrashTracker};
 use crate::plugin_discovery::PluginDiscoveryCache;
+use crate::plugin_host::HostedBackoff;
 use crate::plugin_spawner::PluginSpawner;
 use crate::registry::{AppRegistry, PluginRegistry};
+
+/// Run one unit of main-loop work, containing panics instead of letting
+/// them kill the daemon. A panic can leave partial state behind (e.g. a
+/// half-updated map), which is logged with the panic payload; the loop
+/// itself keeps serving.
+async fn run_protected(work: impl Future<Output = ()>) {
+    use futures_util::FutureExt;
+    let outcome = std::panic::AssertUnwindSafe(work).catch_unwind().await;
+    if let Err(panic) = outcome {
+        let payload = panic_payload(&panic);
+        error!("main-loop handler panicked, daemon continues: {payload}");
+    }
+}
+
+/// Extract a printable message from a panic payload.
+fn panic_payload(panic: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = panic.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = panic.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
+}
 
 /// Cached entity data: (urn, entity_type, data).
 struct CachedEntity {
@@ -30,11 +56,19 @@ struct CachedEntity {
 }
 
 /// Event from a connection reader.
-enum Event {
+pub(crate) enum Event {
     /// A message was received from a connection.
     Message(Uuid, Vec<u8>),
     /// A connection disconnected or errored.
     Disconnected(Uuid, Option<ConnectionError>),
+    /// An in-process hosted runtime ended (see `crate::plugin_host`).
+    /// `reason` is `None` for a clean exit, `Some` for a failure.
+    HostedExited {
+        name: String,
+        conn_id: Uuid,
+        lived: std::time::Duration,
+        reason: Option<String>,
+    },
 }
 
 /// Pending CanStop request awaiting a plugin response.
@@ -59,19 +93,43 @@ pub struct WaftDaemon {
     graceful_stops: HashSet<String>,
     /// Plugins that were stopped gracefully and remain stopped until respawned.
     stopped_plugins: HashSet<String>,
+    /// Built-in plugins hosted in-process: name -> definition.
+    hosted: HashMap<String, waft_plugin_basics::BuiltinEntry>,
+    /// Scheduled in-process restarts: name -> retry at.
+    pending_hosted_restarts: HashMap<String, tokio::time::Instant>,
+    /// Restart backoff state per hosted identity.
+    hosted_backoff: HashMap<String, HostedBackoff>,
     event_rx: mpsc::Receiver<Event>,
     event_tx: mpsc::Sender<Event>,
 }
 
 impl WaftDaemon {
     pub fn new(socket_path: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::with_hosted_entries(socket_path, waft_plugin_basics::entries())
+    }
+
+    /// Like [`new`](Self::new), but with an explicit list of built-in
+    /// plugins to host in-process (used by tests).
+    pub fn with_hosted_entries(
+        socket_path: &Path,
+        hosted: Vec<waft_plugin_basics::BuiltinEntry>,
+    ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let listener = UnixListener::bind(socket_path)?;
         let (event_tx, event_rx) = mpsc::channel(256);
 
         // Build the discovery cache on a blocking thread so we don't block the
         // tokio runtime during process spawning and I/O.
         let discovery_cache = PluginDiscoveryCache::build();
-        let plugin_spawner = PluginSpawner::new(discovery_cache);
+        let hosted_specs = hosted
+            .iter()
+            .map(|e| crate::plugin_spawner::HostedSpec {
+                name: e.name.clone(),
+                entity_types: e.entity_types.clone(),
+                description: e.description.clone(),
+                exclusive_actions: e.exclusive_actions.clone(),
+            })
+            .collect();
+        let plugin_spawner = PluginSpawner::new(discovery_cache, hosted_specs);
 
         Ok(WaftDaemon {
             listener,
@@ -85,12 +143,16 @@ impl WaftDaemon {
             crash_tracker: CrashTracker::new(),
             graceful_stops: HashSet::new(),
             stopped_plugins: HashSet::new(),
+            hosted: hosted.into_iter().map(|e| (e.name.clone(), e)).collect(),
+            pending_hosted_restarts: HashMap::new(),
+            hosted_backoff: HashMap::new(),
             event_rx,
             event_tx,
         })
     }
 
-    /// Compute the next wakeup time: the earliest of action timeout or CanStop retry.
+    /// Compute the next wakeup time: the earliest of action timeout, CanStop
+    /// retry, or hosted restart.
     fn next_wakeup(&self) -> Option<tokio::time::Instant> {
         let action_deadline = self
             .action_tracker
@@ -99,7 +161,9 @@ impl WaftDaemon {
 
         let can_stop_deadline = self.pending_can_stops.values().map(|p| p.retry_at).min();
 
-        [action_deadline, can_stop_deadline]
+        let hosted_deadline = self.pending_hosted_restarts.values().copied().min();
+
+        [action_deadline, can_stop_deadline, hosted_deadline]
             .into_iter()
             .flatten()
             .min()
@@ -107,8 +171,8 @@ impl WaftDaemon {
 
     pub async fn run(mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         loop {
-            // Sleep until the next deadline (action timeout or CanStop retry),
-            // or wait indefinitely if nothing is pending.
+            // Sleep until the next deadline (action timeout, CanStop retry,
+            // hosted restart), or wait indefinitely if nothing is pending.
             let wakeup = self.next_wakeup();
             let timeout_sleep = match wakeup {
                 Some(deadline) => tokio::time::sleep_until(deadline),
@@ -138,30 +202,177 @@ impl WaftDaemon {
                 }
 
                 Some(event) = self.event_rx.recv() => {
-                    match event {
-                        Event::Message(conn_id, bytes) => {
-                            if let Err(e) = self.handle_message(conn_id, &bytes).await {
-                                warn!("error handling message from {conn_id}: {e}");
-                                self.remove_connection(conn_id).await;
-                            }
-                        }
-                        Event::Disconnected(conn_id, err) => {
-                            if let Some(e) = err {
-                                debug!("connection {conn_id} error: {e}");
-                            } else {
-                                debug!("connection {conn_id} disconnected");
-                            }
-                            self.remove_connection(conn_id).await;
-                        }
-                    }
+                    run_protected(async {
+                        self.process_event(event).await;
+                    })
+                    .await;
                 }
 
                 _ = &mut timeout_sleep => {
-                    self.handle_timeouts().await;
-                    self.handle_can_stop_retries().await;
+                    run_protected(async {
+                        self.handle_timeouts().await;
+                        self.handle_can_stop_retries().await;
+                        self.handle_hosted_restarts();
+                    })
+                    .await;
                 }
             }
         }
+    }
+
+
+    /// Process one queued event (message, disconnect, hosted-runtime exit).
+    async fn process_event(&mut self, event: Event) {
+        match event {
+            Event::Message(conn_id, bytes) => {
+                // Drop messages for connections that are already gone (e.g.
+                // a hosted runtime's outbound pump racing its own teardown).
+                if !self.connections.contains_key(&conn_id) {
+                    debug!("dropping message for removed connection {conn_id}");
+                    return;
+                }
+                if let Err(e) = self.handle_message(conn_id, &bytes).await {
+                    warn!("error handling message from {conn_id}: {e}");
+                    self.remove_connection(conn_id).await;
+                }
+            }
+            Event::Disconnected(conn_id, err) => {
+                if let Some(e) = err {
+                    debug!("connection {conn_id} error: {e}");
+                } else {
+                    debug!("connection {conn_id} disconnected");
+                }
+                self.remove_connection(conn_id).await;
+            }
+            Event::HostedExited {
+                name,
+                conn_id,
+                lived,
+                reason,
+            } => {
+                self.handle_hosted_exited(&name, conn_id, lived, reason).await;
+            }
+        }
+    }
+
+    /// Restart hosted runtimes whose backoff has elapsed.
+    fn handle_hosted_restarts(&mut self) {
+        let now = tokio::time::Instant::now();
+        let due: Vec<String> = self
+            .pending_hosted_restarts
+            .iter()
+            .filter(|(_, at)| **at <= now)
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in due {
+            self.pending_hosted_restarts.remove(&name);
+            if self.plugin_registry.connection_for_plugin(&name).is_some() {
+                debug!("hosted plugin {name} already running, skipping restart");
+                continue;
+            }
+            if !self.plugin_has_subscribers(&name) {
+                info!("hosted plugin {name} has no subscribers anymore, not restarting");
+                continue;
+            }
+            self.start_hosted_plugin(&name);
+        }
+    }
+
+    /// Schedule an in-process restart after the backoff delay.
+    fn schedule_hosted_restart(&mut self, name: &str, lived: std::time::Duration) {
+        let delay = self
+            .hosted_backoff
+            .entry(name.to_string())
+            .or_default()
+            .next(lived);
+        let at = tokio::time::Instant::now() + delay;
+        info!("[{name}] restarting hosted plugin in {delay:?}");
+        self.pending_hosted_restarts.insert(name.to_string(), at);
+    }
+
+    /// Tear a failed hosted identity down and schedule its rebuild.
+    async fn handle_hosted_exited(
+        &mut self,
+        name: &str,
+        conn_id: Uuid,
+        lived: std::time::Duration,
+        reason: Option<String>,
+    ) {
+        match reason {
+            None => {
+                info!("[{name}] hosted runtime ended cleanly, not restarting");
+                self.remove_connection(conn_id).await;
+            }
+            Some(reason) => {
+                warn!("[{name}] hosted runtime failed after {lived:?}: {reason}");
+                // Full disconnect semantics (entity cache clear, registry
+                // removal, crash tracking, EntityStale to subscribers) with
+                // the restart going through the backoff scheduler instead of
+                // the immediate process-respawn path.
+                self.remove_connection(conn_id).await;
+                if self.crash_tracker.circuit_broken(name) {
+                    warn!("[{name}] circuit breaker tripped, hosted plugin stays down until demanded");
+                } else if self.plugin_has_subscribers(name) {
+                    self.schedule_hosted_restart(name, lived);
+                } else {
+                    info!("[{name}] hosted plugin failed but has no subscribers, not restarting");
+                }
+            }
+        }
+    }
+
+    /// Start in-process hosted plugins and spawn process plugins covering
+    /// an entity type, on demand.
+    fn ensure_plugins_for_entity_type(&mut self, entity_type: &str) {
+        self.ensure_hosted_for_entity_type(entity_type);
+        self.plugin_spawner.ensure_plugin_for_entity_type(entity_type);
+    }
+
+    /// Start (or ensure) in-process hosted plugins covering an entity type.
+    pub(crate) fn ensure_hosted_for_entity_type(&mut self, entity_type: &str) {
+        let names: Vec<String> = self
+            .hosted
+            .iter()
+            .filter(|(_, entry)| entry.entity_types.iter().any(|et| et == entity_type))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in names {
+            if self.plugin_registry.connection_for_plugin(&name).is_some() {
+                continue;
+            }
+            self.start_hosted_plugin(&name);
+        }
+    }
+
+    /// Start one in-process hosted plugin: virtual connection + supervised
+    /// runtime monitor.
+    fn start_hosted_plugin(&mut self, name: &str) {
+        let Some(entry) = self.hosted.get(name) else {
+            return;
+        };
+        let conn_id = Uuid::new_v4();
+        let (cmd_tx, cmd_rx) = mpsc::channel(64);
+        let conn = Connection::in_process(
+            conn_id,
+            ClientKind::Plugin {
+                name: name.to_string(),
+            },
+            cmd_tx,
+        );
+        self.connections.insert(conn_id, conn);
+        // In-process connections are born identified (kind = Plugin), so the
+        // legacy identify path never runs for them — register the identity
+        // here, exactly as identify would.
+        self.plugin_registry.register(name.to_string(), conn_id);
+        let monitor = crate::plugin_host::host_monitor(
+            name.to_string(),
+            conn_id,
+            entry.clone(),
+            cmd_rx,
+            self.event_tx.clone(),
+        );
+        tokio::spawn(monitor);
+        info!("started hosted plugin '{name}' (conn {conn_id})");
     }
 
     /// Background task that reads messages from a connection and forwards them as events.
@@ -308,7 +519,6 @@ impl WaftDaemon {
         if hello.role == PeerRole::Plugin {
             let plugin_name = hello.plugin_name.expect("checked above");
             self.plugin_registry.register(plugin_name.clone(), conn_id);
-            self.plugin_spawner.mark_connected(&plugin_name);
             self.stopped_plugins.remove(&plugin_name);
             self.send_initial_subscriber_counts_to_plugin(&plugin_name, conn_id)
                 .await;
@@ -350,7 +560,6 @@ impl WaftDaemon {
                 };
             }
             self.plugin_registry.register(plugin_name.clone(), conn_id);
-            self.plugin_spawner.mark_connected(&plugin_name);
             // Clear stopped state since the plugin is now running
             self.stopped_plugins.remove(&plugin_name);
             self.send_initial_subscriber_counts_to_plugin(&plugin_name, conn_id)
@@ -667,9 +876,9 @@ impl WaftDaemon {
                 if entity_type == plugin_entity::ENTITY_TYPE {
                     self.emit_all_plugin_statuses_to(conn_id).await;
                 } else {
-                    // Spawn plugin on demand if none is connected for this entity type
-                    self.plugin_spawner
-                        .ensure_plugin_for_entity_type(&entity_type);
+                    // Start in-process hosted plugins and spawn process
+                    // plugins on demand if none is connected for this entity type
+                    self.ensure_plugins_for_entity_type(&entity_type);
                 }
             }
 
@@ -721,8 +930,7 @@ impl WaftDaemon {
                     .values()
                     .any(|c| c.entity_type == entity_type)
                 {
-                    self.plugin_spawner
-                        .ensure_plugin_for_entity_type(&entity_type);
+                    self.ensure_plugins_for_entity_type(&entity_type);
                 }
 
                 let omit_entity_type = self.connection_supports_derived_entity_type(conn_id);
@@ -784,8 +992,7 @@ impl WaftDaemon {
                     // action must not block the daemon event loop waiting for
                     // a provider to appear; callers should subscribe/request
                     // status first and retry after activation.
-                    self.plugin_spawner
-                        .ensure_plugin_for_entity_type(&entity_type);
+                    self.ensure_plugins_for_entity_type(&entity_type);
                 }
 
                 if let Some(plugin_conn_id) = plugin_conn_id {
@@ -876,17 +1083,9 @@ impl WaftDaemon {
 
             AppMessage::Describe { plugin_name } => {
                 let plugins: Vec<_> = if let Some(ref name) = plugin_name {
-                    self.plugin_spawner
-                        .get_description(name)
-                        .into_iter()
-                        .cloned()
-                        .collect()
+                    self.plugin_spawner.get_description(name).into_iter().collect()
                 } else {
-                    self.plugin_spawner
-                        .all_descriptions()
-                        .into_iter()
-                        .cloned()
-                        .collect()
+                    self.plugin_spawner.all_descriptions()
                 };
 
                 debug!(
@@ -1159,9 +1358,15 @@ impl WaftDaemon {
                             .any(|et| self.app_registry.has_subscribers(et));
 
                         if has_subscribers {
-                            info!("plugin {name} crashed, restarting");
-                            for et in &plugin_entity_types {
-                                self.plugin_spawner.ensure_plugin_for_entity_type(et);
+                            if self.hosted.contains_key(name.as_str()) {
+                                // In-process identities restart through the
+                                // hosted backoff scheduler (the HostedExited
+                                // event carries the runtime lifetime).
+                            } else {
+                                info!("plugin {name} crashed, restarting");
+                                for et in &plugin_entity_types {
+                                    self.plugin_spawner.ensure_plugin_for_entity_type(et);
+                                }
                             }
                         } else {
                             info!("plugin {name} crashed but has no subscribers, not restarting");

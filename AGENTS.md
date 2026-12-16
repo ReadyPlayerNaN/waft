@@ -17,8 +17,8 @@ cargo test notifications_store # Run specific test module
 # Run with daemon plugins from build output
 WAFT_DAEMON_DIR=./target/debug cargo run
 
-# Run a single daemon standalone (for development/debugging)
-cargo run --bin waft-basics-daemon
+# Built-in plugins (clock, caffeine, internal-apps, xdg-apps) are hosted
+# in-process by the daemon — there is no standalone binary for them.
 
 # CLI commands (waft daemon binary)
 waft                           # Start daemon (default)
@@ -66,7 +66,7 @@ All bundled plugins are standalone daemon binaries implementing the `Plugin` tra
 
 | Plugin              | Entity Types                                                                                                                | Purpose                                                             |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| **basics**           | `clock`, `sleep-inhibitor`, `app`                                                                                           | Bundled process hosting clock, caffeine (prevent sleep/screensaver via Portal/ScreenSaver), internal-apps (waft's own apps) and xdg-apps (XDG `.desktop` scan) — one binary, one daemon connection per hosted plugin, per-plugin supervised restarts on crash |
+| **basics**           | `clock`, `sleep-inhibitor`, `app`                                                                                           | Built-in plugins hosted in-process by the daemon: clock, caffeine (prevent sleep/screensaver via Portal/ScreenSaver), internal-apps (waft's own apps) and xdg-apps (XDG `.desktop` scan) — supervised per-identity restarts on panic, no separate process |
 | **darkman**         | `dark-mode`                                                                                                                 | Dark mode toggle via darkman D-Bus                                  |
 | **power**           | `battery`, `power-profile`                                                                                                  | Battery percentage, health, charging, and power profile management (UPower + power-profiles-daemon) |
 | **brightness**      | `display`                                                                                                                   | Display brightness with connector resolution, inotify monitoring (brightnessctl/ddcutil) |
@@ -173,7 +173,7 @@ crates/
             db.rs                 # Read-only queries: DayData, app totals, day bounds
             window.rs             # Day navigation, summary, timeline
 plugins/
-    basics/         bin/ src/     # Bundled: clock, caffeine, internal-apps, xdg-apps (one binary)
+    basics/         src/          # Built-in plugins hosted in-process by the daemon (clock, caffeine, internal-apps, xdg-apps)
     darkman/        bin/          # Entity types: dark-mode
         bin/          # Entity types: dark-mode
     power/          bin/          # Entity types: battery, power-profile
@@ -352,6 +352,7 @@ Non-goals: No `gio`/`GDesktopAppInfo` dependency for `.desktop` file resolution.
 ### Architecture Terms
 
 - **Plugin** - A standalone tokio binary implementing the `Plugin` trait (Send+Sync) from `waft-plugin`. Provides domain entities to the central daemon.
+- **Built-in plugin** - A plugin hosted in-process by the central daemon (`plugins/basics`): a supervised task with a virtual daemon connection instead of a separate process. Panic containment and per-identity restarts are handled by the daemon's host supervisor.
 - **Entity** - A typed piece of domain data (e.g. `DarkMode`, `AudioDevice`, `Battery`) defined in `waft-protocol`. Plugins produce entities; apps consume them.
 - **URN** - Hierarchical entity identifier: `{plugin}/{entity-type}/{id}[/{entity-type}/{id}]*`.
 - **Central Daemon (`waft`)** - Routes entities between plugins and apps, manages plugin lifecycle.

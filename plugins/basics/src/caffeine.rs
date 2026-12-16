@@ -10,6 +10,7 @@
 //! id = "caffeine"
 //! ```
 
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use anyhow::Result;
@@ -223,15 +224,13 @@ impl Plugin for CaffeinePlugin {
 }
 
 /// Bundle entry: identity + async constructor for the bundle runner.
-pub fn entry() -> waft_plugin::BundlePluginEntry {
-    waft_plugin::BundlePluginEntry {
-        manifest: waft_plugin::BundlePluginManifestEntry {
-            name: "caffeine".to_string(),
-            entity_types: vec![entity::session::SLEEP_INHIBITOR_ENTITY_TYPE.to_string()],
-            description: i18n().t("plugin-description"),
-            exclusive_actions: vec!["toggle".to_string()],
-        },
-        build: Box::new(|_notifier| Box::pin(async move {
+pub fn entry() -> crate::BuiltinEntry {
+    crate::BuiltinEntry {
+        name: "caffeine".to_string(),
+        entity_types: vec![entity::session::SLEEP_INHIBITOR_ENTITY_TYPE.to_string()],
+        description: i18n().t("plugin-description"),
+        exclusive_actions: vec!["toggle".to_string()],
+        build: Arc::new(|_notifier| Box::pin(async move {
             let plugin = CaffeinePlugin::new().await?;
             Ok(Box::new(plugin) as Box<dyn Plugin>)
         })),

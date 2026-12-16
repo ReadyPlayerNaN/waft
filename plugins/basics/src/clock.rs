@@ -10,6 +10,7 @@
 //! on_click = "gnome-calendar"  # Optional: command to run when clock is clicked
 //! ```
 
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -125,15 +126,13 @@ impl Plugin for ClockPlugin {
 }
 
 /// Bundle entry: identity + async constructor for the bundle runner.
-pub fn entry() -> waft_plugin::BundlePluginEntry {
-    waft_plugin::BundlePluginEntry {
-        manifest: waft_plugin::BundlePluginManifestEntry {
-            name: "clock".to_string(),
-            entity_types: vec![entity::clock::ENTITY_TYPE.to_string()],
-            description: i18n().t("plugin-description"),
-            exclusive_actions: vec![],
-        },
-        build: Box::new(|notifier| Box::pin(async move {
+pub fn entry() -> crate::BuiltinEntry {
+    crate::BuiltinEntry {
+        name: "clock".to_string(),
+        entity_types: vec![entity::clock::ENTITY_TYPE.to_string()],
+        description: i18n().t("plugin-description"),
+        exclusive_actions: vec![],
+        build: Arc::new(|notifier| Box::pin(async move {
             let plugin = ClockPlugin::new()?;
 
             // Clock updates on minute boundaries (display is HH:MM)

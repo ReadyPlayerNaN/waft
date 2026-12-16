@@ -13,6 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 waft-protocol = { path = "../protocol" }
+waft-plugin = { path = "../plugin" }
+waft-plugin-basics = { path = "../../plugins/basics" }
+futures-util = "0.3"
 waft-config = { path = "../config" }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
@@ -27,6 +30,8 @@ env_logger = "0.11"
 waft-test-harness = { path = "../test-harness" }
 serial_test = "3"
 tempfile = "3"
+async-trait = "0.1"
+anyhow = "1"
 
 [lints]
 workspace = true

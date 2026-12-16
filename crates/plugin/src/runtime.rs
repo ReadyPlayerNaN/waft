@@ -298,6 +298,162 @@ impl<P: Plugin + 'static> PluginRuntime<P> {
     }
 }
 
+/// Run a hosted plugin entirely inside the daemon process.
+///
+/// The same event loop as [`PluginRuntime::run`] minus the socket
+/// transport: commands arrive over `cmd_rx`, outbound [`PluginMessage`]s
+/// leave over `out_tx` (the daemon serializes them into its own event
+/// queue and routes them exactly like socket-plugin messages). The loop
+/// publishes an initial entity snapshot first, then reacts to the entity
+/// notifier and daemon commands.
+///
+/// Exits cleanly when every sender of `cmd_rx` is dropped — the daemon
+/// tears a hosted identity down by dropping its connection side. Panics
+/// from plugin code propagate out of this future; the daemon's host
+/// supervisor catches them and rebuilds the plugin.
+pub async fn run_in_process(
+    name: String,
+    plugin: Box<dyn Plugin>,
+    notifier_rx: watch::Receiver<u64>,
+    mut cmd_rx: mpsc::Receiver<PluginCommand>,
+    out_tx: mpsc::Sender<PluginMessage>,
+) -> anyhow::Result<()> {
+    let plugin = Arc::new(plugin);
+    let previous: Arc<Mutex<HashMap<String, serde_json::Value>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let publication_lock = Arc::new(Mutex::new(()));
+    let mut action_tasks: HashMap<Uuid, ActiveAction> = HashMap::new();
+    let (action_done_tx, mut action_done_rx) = mpsc::channel::<Uuid>(64);
+    let (subscriber_tx, subscriber_rx) = watch::channel(HashMap::new());
+
+    // Self-terminating: subscriber_tx drops when this fn returns, which
+    // ends the watch channel and the worker.
+    tokio::spawn(subscriber_count_loop(
+        ActionContext {
+            plugin: plugin.clone(),
+            tx: out_tx.clone(),
+            name: name.clone(),
+            previous: previous.clone(),
+            publication_lock: publication_lock.clone(),
+            omit_entity_type: false,
+        },
+        subscriber_rx,
+    ));
+
+    // Initial entity snapshot.
+    send_all_entities(&*plugin, &out_tx, &name, &previous, &publication_lock, false).await;
+
+    let mut notifier_rx = notifier_rx;
+    loop {
+        tokio::select! {
+            changed = notifier_rx.changed() => {
+                if changed.is_err() {
+                    // The supervisor holds the notifier keepalive for the
+                    // whole runtime lifetime, so this only fires during
+                    // teardown.
+                    break;
+                }
+                send_all_entities(
+                    &*plugin,
+                    &out_tx,
+                    &name,
+                    &previous,
+                    &publication_lock,
+                    false,
+                )
+                .await;
+            }
+
+            Some(action_id) = action_done_rx.recv() => {
+                action_tasks.remove(&action_id);
+            }
+
+            cmd = cmd_rx.recv() => {
+                let Some(cmd) = cmd else {
+                    log::info!("[{name}] command channel closed, hosted runtime exiting");
+                    break;
+                };
+                match cmd {
+                    PluginCommand::TriggerAction { urn, action, action_id, params } => {
+                        if action_tasks.contains_key(&action_id) {
+                            let _ = out_tx.send(PluginMessage::ActionError {
+                                action_id,
+                                error: "action already in progress".to_string(),
+                                error_details: Some(ProtocolError::action("action already in progress")),
+                            }).await;
+                            continue;
+                        }
+                        let active_urn = urn.clone();
+                        let active_action = action.clone();
+                        let active_params = params.clone();
+                        let ctx = ActionContext {
+                            plugin: plugin.clone(),
+                            tx: out_tx.clone(),
+                            name: name.clone(),
+                            previous: previous.clone(),
+                            publication_lock: publication_lock.clone(),
+                            omit_entity_type: false,
+                        };
+                        let done_tx = action_done_tx.clone();
+                        let task = tokio::spawn(async move {
+                            handle_action(ctx, urn, action, action_id, params).await;
+                            let _ = done_tx.send(action_id).await;
+                        });
+                        action_tasks.insert(
+                            action_id,
+                            ActiveAction {
+                                task,
+                                urn: active_urn,
+                                action: active_action,
+                                params: active_params,
+                            },
+                        );
+                    }
+                    PluginCommand::CancelAction { action_id } => {
+                        if let Some(active) = action_tasks.remove(&action_id) {
+                            active.task.abort();
+                            if tokio::time::timeout(Duration::from_secs(1), active.task)
+                                .await
+                                .is_err()
+                            {
+                                log::warn!(
+                                    "[{name}] action task did not stop promptly for {action_id}"
+                                );
+                            }
+                            let cleanup = plugin.handle_action_cancelled(
+                                &active.urn,
+                                &active.action,
+                                &active.params,
+                            );
+                            if tokio::time::timeout(Duration::from_secs(1), cleanup)
+                                .await
+                                .is_err()
+                            {
+                                log::warn!("[{name}] cancellation cleanup timed out for action {action_id}");
+                            }
+                            log::debug!("[{name}] cancelled action {action_id}");
+                        }
+                    }
+                    PluginCommand::CanStop => {
+                        let can_stop = plugin.can_stop();
+                        if let Err(e) = out_tx.send(PluginMessage::StopResponse { can_stop }).await {
+                            log::warn!("[{name}] failed to send StopResponse: {e}");
+                        }
+                    }
+                    PluginCommand::SubscriberCountChanged { entity_type, count } => {
+                        subscriber_tx.send_modify(|counts| {
+                            counts.insert(entity_type, count);
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    log::info!("[{name}] hosted runtime exiting");
+    Ok(())
+}
+
 /// Read each frame to completion in a task that is never cancelled between
 /// messages by state notifications or action completions.
 async fn read_loop<R: AsyncRead + Unpin>(

@@ -215,16 +215,14 @@ impl Plugin for XdgAppsPlugin {
     }
 }
 
-/// Bundle entry: identity + async constructor for the bundle runner.
-pub fn entry() -> waft_plugin::BundlePluginEntry {
-    waft_plugin::BundlePluginEntry {
-        manifest: waft_plugin::BundlePluginManifestEntry {
-            name: "xdg-apps".to_string(),
-            entity_types: vec![entity::app::ENTITY_TYPE.to_string()],
-            description: "Enumerates installed applications from XDG .desktop files".to_string(),
-            exclusive_actions: vec![],
-        },
-        build: Box::new(|notifier| Box::pin(async move {
+/// Built-in entry: identity + async constructor for in-process hosting.
+pub fn entry() -> crate::BuiltinEntry {
+    crate::BuiltinEntry {
+        name: "xdg-apps".to_string(),
+        entity_types: vec![entity::app::ENTITY_TYPE.to_string()],
+        description: "Enumerates installed applications from XDG .desktop files".to_string(),
+        exclusive_actions: vec![],
+        build: Arc::new(|notifier| Box::pin(async move {
             let plugin = XdgAppsPlugin::new();
             let apps_ref = plugin.apps.clone();
             let dirs = plugin.dirs.clone();
