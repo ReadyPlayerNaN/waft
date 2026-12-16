@@ -4,7 +4,6 @@
 //! them as `app` entities. Supports "open" and "open-page" actions to
 //! launch the application, optionally targeting a specific page.
 
-use anyhow::Result;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -153,7 +152,10 @@ impl Plugin for InternalAppsPlugin {
     }
 
     fn can_stop(&self) -> bool {
-        true
+        // Bundled plugin: the daemon must not disconnect individual
+        // identities (no mechanism to re-open one connection inside the
+        // running bundle).
+        false
     }
 
     fn describe(&self) -> Option<PluginDescription> {
@@ -228,19 +230,18 @@ impl Plugin for InternalAppsPlugin {
     }
 }
 
-fn describe_internal_apps() -> Option<PluginDescription> {
-    InternalAppsPlugin {
-        settings_path: None,
+/// Bundle entry: identity + async constructor for the bundle runner.
+pub fn entry() -> waft_plugin::BundlePluginEntry {
+    waft_plugin::BundlePluginEntry {
+        manifest: waft_plugin::BundlePluginManifestEntry {
+            name: "internal-apps".to_string(),
+            entity_types: vec![entity::app::ENTITY_TYPE.to_string()],
+            description: "Provides launchable application entities for internal waft apps"
+                .to_string(),
+            exclusive_actions: vec![],
+        },
+        build: Box::new(|_notifier| Box::pin(async move {
+            Ok(Box::new(InternalAppsPlugin::new().await) as Box<dyn Plugin>)
+        })),
     }
-    .describe()
-}
-
-fn main() -> Result<()> {
-    PluginRunner::new("internal-apps", &[entity::app::ENTITY_TYPE])
-        .meta(
-            "Internal Apps",
-            "Provides launchable application entities for internal waft apps",
-        )
-        .describe(describe_internal_apps)
-        .run(|_notifier| async move { Ok(InternalAppsPlugin::new().await) })
 }

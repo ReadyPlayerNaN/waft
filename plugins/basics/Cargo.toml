@@ -1,11 +1,11 @@
 [package]
-name = "waft-plugin-caffeine"
+name = "waft-plugin-basics"
 version = "0.1.0"
 edition = "2024"
 
 [[bin]]
-name = "waft-caffeine-daemon"
-path = "bin/waft-caffeine-daemon.rs"
+name = "waft-basics-daemon"
+path = "bin/waft-basics-daemon.rs"
 
 [dependencies]
 waft-plugin = { path = "../../crates/plugin" }
@@ -13,9 +13,17 @@ waft-i18n = { path = "../../crates/i18n" }
 waft-protocol = { path = "../../crates/protocol" }
 async-trait = "0.1"
 anyhow = "1"
+chrono = { version = "0.4", features = ["unstable-locales"] }
+dirs = "5"
 log = "0.4"
+notify = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

@@ -20,8 +20,8 @@ use waft_plugin::*;
 
 static I18N: LazyLock<waft_i18n::I18n> = LazyLock::new(|| {
     waft_i18n::I18n::new(&[
-        ("en-US", include_str!("../locales/en-US/clock.ftl")),
-        ("cs-CZ", include_str!("../locales/cs-CZ/clock.ftl")),
+        ("en-US", include_str!("../locales/clock/en-US/clock.ftl")),
+        ("cs-CZ", include_str!("../locales/clock/cs-CZ/clock.ftl")),
     ])
 });
 
@@ -73,6 +73,14 @@ impl ClockPlugin {
 
 #[async_trait::async_trait]
 impl Plugin for ClockPlugin {
+    fn can_stop(&self) -> bool {
+        // Bundled plugin: the daemon must not disconnect individual
+        // identities — there is no mechanism to re-open one connection
+        // inside the running bundle. The process exits only when the
+        // whole bundle stops.
+        false
+    }
+
     fn get_entities(&self) -> Vec<Entity> {
         let clock = entity::clock::Clock {
             time: Self::format_time(),
@@ -116,10 +124,16 @@ impl Plugin for ClockPlugin {
     }
 }
 
-fn main() -> Result<()> {
-    PluginRunner::new("clock", &[entity::clock::ENTITY_TYPE])
-        .i18n(i18n(), "plugin-name", "plugin-description")
-        .run(|notifier| async move {
+/// Bundle entry: identity + async constructor for the bundle runner.
+pub fn entry() -> waft_plugin::BundlePluginEntry {
+    waft_plugin::BundlePluginEntry {
+        manifest: waft_plugin::BundlePluginManifestEntry {
+            name: "clock".to_string(),
+            entity_types: vec![entity::clock::ENTITY_TYPE.to_string()],
+            description: i18n().t("plugin-description"),
+            exclusive_actions: vec![],
+        },
+        build: Box::new(|notifier| Box::pin(async move {
             let plugin = ClockPlugin::new()?;
 
             // Clock updates on minute boundaries (display is HH:MM)
@@ -132,6 +146,7 @@ fn main() -> Result<()> {
                 }
             });
 
-            Ok(plugin)
-        })
+            Ok(Box::new(plugin) as Box<dyn Plugin>)
+        })),
+    }
 }

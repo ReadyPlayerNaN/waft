@@ -22,6 +22,22 @@ struct PluginManifestDescribed {
     exclusive_actions: Vec<String>,
     #[serde(default)]
     plugin: Option<PluginDescription>,
+    /// Hosted plugin identities for bundled daemon binaries (see
+    /// `waft_plugin::manifest::BundledPluginManifest`). When non-empty,
+    /// discovery expands each into its own plugin identity pointing at
+    /// this binary and ignores the single-plugin fields.
+    #[serde(default)]
+    bundled: Vec<BundledManifestSpec>,
+}
+
+#[derive(Deserialize)]
+struct BundledManifestSpec {
+    name: String,
+    entity_types: Vec<String>,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    exclusive_actions: Vec<String>,
 }
 
 struct DiscoveredPlugin {
@@ -56,6 +72,8 @@ pub struct PluginDiscoveryCache {
     /// daemon derives admission control from this instead of a hardcoded
     /// name list. Undeclared actions are always admitted.
     exclusive_actions: HashMap<String, Vec<String>>,
+    /// plugin_name -> binary path (bundled binaries host several names).
+    binary_for_plugin: HashMap<String, PathBuf>,
 }
 
 impl PluginDiscoveryCache {
@@ -72,6 +90,7 @@ impl PluginDiscoveryCache {
         let mut type_to_binaries: HashMap<String, Vec<(String, PathBuf)>> = HashMap::new();
         let mut descriptions = HashMap::new();
         let mut exclusive_actions: HashMap<String, Vec<String>> = HashMap::new();
+        let mut binary_for_plugin: HashMap<String, PathBuf> = HashMap::new();
 
         for plugin in &plugins {
             for entity_type in &plugin.entity_types {
@@ -80,6 +99,7 @@ impl PluginDiscoveryCache {
                     .or_default()
                     .push((plugin.id.clone(), plugin.binary_path.clone()));
             }
+            binary_for_plugin.insert(plugin.id.clone(), plugin.binary_path.clone());
             if let Some(ref desc) = plugin.plugin_description {
                 descriptions.insert(plugin.id.clone(), desc.clone());
             }
@@ -99,6 +119,7 @@ impl PluginDiscoveryCache {
             type_to_binaries,
             descriptions,
             exclusive_actions,
+            binary_for_plugin,
         }
     }
 
@@ -125,6 +146,12 @@ impl PluginDiscoveryCache {
             .get(plugin_name)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// Binary hosting the given plugin identity (bundled binaries host
+    /// several identities under one path).
+    pub fn binary_for_plugin(&self, plugin_name: &str) -> Option<&PathBuf> {
+        self.binary_for_plugin.get(plugin_name)
     }
 
     /// Get all cached plugin descriptions.
@@ -483,14 +510,12 @@ fn detect_daemon_dir() -> PathBuf {
         return PathBuf::from(dir);
     }
 
-    let debug_dir = PathBuf::from("./target/debug");
-    if debug_dir.join("waft-clock-daemon").exists() {
-        return debug_dir;
-    }
-
-    let release_dir = PathBuf::from("./target/release");
-    if release_dir.join("waft-clock-daemon").exists() {
-        return release_dir;
+    // Probe any known binary — the misc bundle ships alongside the rest.
+    let probes = ["waft-misc-daemon", "waft-clock-daemon"];
+    for dir in [PathBuf::from("./target/debug"), PathBuf::from("./target/release")] {
+        if probes.iter().any(|p| dir.join(p).exists()) {
+            return dir;
+        }
     }
 
     PathBuf::from("/usr/bin")
@@ -524,12 +549,31 @@ fn discover_plugins(dir: &PathBuf) -> Vec<DiscoveredPlugin> {
         .map(|(id, path)| {
             std::thread::spawn(move || {
                 let manifest = query_manifest_described(&path)?;
+                if !manifest.bundled.is_empty() {
+                    // Bundled binary: expand every hosted identity into its
+                    // own plugin entry pointing at the same binary.
+                    return Some(
+                        manifest
+                            .bundled
+                            .into_iter()
+                            .map(|spec| DiscoveredPlugin {
+                                display_name: title_case(&spec.name),
+                                description: spec.description,
+                                plugin_description: None,
+                                id: spec.name,
+                                entity_types: spec.entity_types,
+                                binary_path: path.clone(),
+                                exclusive_actions: spec.exclusive_actions,
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                }
                 let display_name = if manifest.name.is_empty() {
                     title_case(&id)
                 } else {
                     manifest.name
                 };
-                Some(DiscoveredPlugin {
+                Some(vec![DiscoveredPlugin {
                     display_name,
                     description: manifest.description,
                     plugin_description: manifest.plugin,
@@ -537,13 +581,16 @@ fn discover_plugins(dir: &PathBuf) -> Vec<DiscoveredPlugin> {
                     entity_types: manifest.entity_types,
                     binary_path: path,
                     exclusive_actions: manifest.exclusive_actions,
-                })
+                }])
             })
+            .join()
+            .ok()
+            .flatten()
         })
         .collect();
 
-    let mut plugins: Vec<DiscoveredPlugin> =
-        handles.into_iter().filter_map(|h| h.join().ok()?).collect();
+    // handles: Vec<Option<Vec<DiscoveredPlugin>>> -> flatten Option, then Vec
+    let mut plugins: Vec<DiscoveredPlugin> = handles.into_iter().flatten().flatten().collect();
 
     plugins.sort_by(|a, b| a.id.cmp(&b.id));
     plugins
@@ -937,11 +984,31 @@ mod tests {
         assert!(manifest.exclusive_actions.is_empty());
     }
 
+
+    #[test]
+    fn bundled_manifest_expands_identities() {
+        let json = r#"{"entity_types":["clock","sleep-inhibitor"],"name":"misc",
+            "bundled":[
+                {"name":"clock","entity_types":["clock"],"description":"Time display"},
+                {"name":"caffeine","entity_types":["sleep-inhibitor"],"exclusive_actions":["toggle"]}
+            ]}"#;
+        let manifest: PluginManifestDescribed = serde_json::from_str(json).expect("expected value");
+        assert_eq!(manifest.bundled.len(), 2);
+        assert_eq!(manifest.bundled[0].name, "clock");
+        assert_eq!(manifest.bundled[1].entity_types, vec!["sleep-inhibitor"]);
+
+        // Regular manifests carry no bundled section.
+        let plain: PluginManifestDescribed =
+            serde_json::from_str(r#"{"entity_types":["clock"],"name":"Clock"}"#).expect("expected value");
+        assert!(plain.bundled.is_empty());
+    }
+
     #[test]
     fn discovery_cache_description_methods() {
         let cache = PluginDiscoveryCache {
             type_to_binaries: HashMap::new(),
             exclusive_actions: HashMap::new(),
+            binary_for_plugin: HashMap::new(),
             descriptions: {
                 let mut m = HashMap::new();
                 m.insert(

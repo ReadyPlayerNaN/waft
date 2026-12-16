@@ -10,17 +10,8 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use waft_i18n::system_locale;
 use waft_plugin::*;
 use waft_protocol::{JsonSchema, description::*};
-use waft_xdg_apps::desktop_file::strip_exec_field_codes;
-use waft_xdg_apps::scanner::{DiscoveredApp, scan_apps, xdg_app_dirs};
-
-fn describe_xdg_apps() -> Option<PluginDescription> {
-    XdgAppsPlugin {
-        apps: Arc::new(Mutex::new(HashMap::new())),
-        dirs: Vec::new(),
-        locale: String::new(),
-    }
-    .describe()
-}
+use crate::xdg::desktop_file::strip_exec_field_codes;
+use crate::xdg::scanner::{DiscoveredApp, scan_apps, xdg_app_dirs};
 
 /// Shared plugin state: current discovered apps indexed by stem.
 struct XdgAppsPlugin {
@@ -154,7 +145,10 @@ impl Plugin for XdgAppsPlugin {
     }
 
     fn can_stop(&self) -> bool {
-        true
+        // Bundled plugin: the daemon must not disconnect individual
+        // identities (no mechanism to re-open one connection inside the
+        // running bundle).
+        false
     }
 
     fn describe(&self) -> Option<PluginDescription> {
@@ -221,24 +215,27 @@ impl Plugin for XdgAppsPlugin {
     }
 }
 
-fn main() -> Result<()> {
-    PluginRunner::new("xdg-apps", &[entity::app::ENTITY_TYPE])
-        .meta(
-            "XDG Applications",
-            "Enumerates installed applications from XDG .desktop files",
-        )
-        .describe(describe_xdg_apps)
-        .run(|notifier| async move {
+/// Bundle entry: identity + async constructor for the bundle runner.
+pub fn entry() -> waft_plugin::BundlePluginEntry {
+    waft_plugin::BundlePluginEntry {
+        manifest: waft_plugin::BundlePluginManifestEntry {
+            name: "xdg-apps".to_string(),
+            entity_types: vec![entity::app::ENTITY_TYPE.to_string()],
+            description: "Enumerates installed applications from XDG .desktop files".to_string(),
+            exclusive_actions: vec![],
+        },
+        build: Box::new(|notifier| Box::pin(async move {
             let plugin = XdgAppsPlugin::new();
             let apps_ref = plugin.apps.clone();
             let dirs = plugin.dirs.clone();
 
-            spawn_monitored("xdg-apps/file-watcher", async move {
+            waft_plugin::spawn_monitored("xdg-apps/file-watcher", async move {
                 watch_dirs(dirs, apps_ref, notifier).await
             });
 
-            Ok(plugin)
-        })
+            Ok(Box::new(plugin) as Box<dyn Plugin>)
+        })),
+    }
 }
 
 async fn watch_dirs(

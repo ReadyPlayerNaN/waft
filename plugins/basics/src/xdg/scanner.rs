@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::desktop_file::{DesktopEntry, parse_desktop_entry};
+use super::desktop_file::{DesktopEntry, parse_desktop_entry};
 
 /// A discovered application: its desktop stem and parsed entry.
 #[derive(Debug, Clone)]

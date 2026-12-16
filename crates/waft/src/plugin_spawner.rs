@@ -6,26 +6,26 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::process::Child;
 
 use log::{debug, error, info, warn};
 use waft_protocol::PluginDescription;
 
 use crate::plugin_discovery::PluginDiscoveryCache;
 
-/// A spawned plugin process.
-struct SpawnedPlugin {
-    /// The child process, if still tracked. Taken by the reaper thread.
-    child: Option<Child>,
-}
-
 /// Manages on-demand spawning of plugin binaries.
 pub struct PluginSpawner {
     discovery_cache: PluginDiscoveryCache,
-    /// plugin_name -> SpawnedPlugin
-    spawned: HashMap<String, SpawnedPlugin>,
+    /// binary_path -> spawned binary (bundled binaries host several plugin
+    /// identities under one process).
+    spawned: HashMap<PathBuf, SpawnedBinary>,
     /// entity types for which we have already attempted spawning
     spawn_attempted: HashSet<String>,
+}
+
+struct SpawnedBinary {
+    child: Option<std::process::Child>,
+    /// plugin identities served by this binary
+    names: HashSet<String>,
 }
 
 impl PluginSpawner {
@@ -61,8 +61,10 @@ impl PluginSpawner {
         }
 
         for (plugin_name, binary_path) in &providers {
-            // Already spawned this plugin (it may provide multiple entity types)
-            if self.spawned.contains_key(plugin_name) {
+            // Bundled binaries host several identities under one process:
+            // record the identity, spawn only when the binary is new.
+            if let Some(spawned) = self.spawned.get_mut(binary_path) {
+                spawned.names.insert(plugin_name.clone());
                 continue;
             }
             self.spawn_plugin(plugin_name, binary_path);
@@ -87,7 +89,10 @@ impl PluginSpawner {
                     binary_path.display()
                 );
 
-                let mut spawned = SpawnedPlugin { child: Some(child) };
+                let mut spawned = SpawnedBinary {
+                    child: Some(child),
+                    names: HashSet::from([plugin_name.to_string()]),
+                };
 
                 // Spawn a reaper thread so we don't create zombie processes
                 if let Some(child) = spawned.child.take() {
@@ -112,7 +117,7 @@ impl PluginSpawner {
                         });
                 }
 
-                self.spawned.insert(plugin_name.to_string(), spawned);
+                self.spawned.insert(binary_path.clone(), spawned);
             }
             Err(e) => {
                 error!("failed to spawn plugin '{plugin_name}': {e}");
@@ -125,15 +130,23 @@ impl PluginSpawner {
     /// Called when a plugin process exits (gracefully or via crash). Clears the
     /// spawn tracking so `ensure_plugin_for_entity_type` will spawn it again.
     pub fn mark_disconnected(&mut self, plugin_name: &str) {
-        self.spawned.remove(plugin_name);
-        self.spawn_attempted.retain(|et| {
-            // Clear entity types that belong to this plugin (may have co-providers)
-            !self
-                .discovery_cache
-                .binaries_for_entity_type(et)
-                .iter()
-                .any(|(name, _)| name == plugin_name)
-        });
+        // Bundled binaries host several identities; one connection EOF means
+        // the whole process is gone — clear its binary entry.
+        match self.discovery_cache.binary_for_plugin(plugin_name).cloned() {
+            Some(binary) => {
+                self.spawned.remove(&binary);
+                self.spawn_attempted.retain(|et| {
+                    !self
+                        .discovery_cache
+                        .binaries_for_entity_type(et)
+                        .iter()
+                        .any(|(_, p)| p == &binary)
+                });
+            }
+            None => {
+                self.spawned.retain(|_, sp| !sp.names.contains(plugin_name));
+            }
+        }
     }
 
     /// Get the cached description for a specific plugin.
@@ -156,10 +169,12 @@ impl PluginSpawner {
         self.discovery_cache.all_plugins()
     }
 
-    /// Check if a plugin has been spawned for a given name.
+    /// Check if the binary hosting this plugin identity is spawned.
     #[cfg(test)]
     pub fn is_spawned(&self, plugin_name: &str) -> bool {
-        self.spawned.contains_key(plugin_name)
+        self.discovery_cache
+            .binary_for_plugin(plugin_name)
+            .is_some_and(|b| self.spawned.contains_key(b))
     }
 }
 

@@ -22,8 +22,8 @@ use zbus::zvariant::{OwnedObjectPath, Value};
 
 static I18N: LazyLock<waft_i18n::I18n> = LazyLock::new(|| {
     waft_i18n::I18n::new(&[
-        ("en-US", include_str!("../locales/en-US/caffeine.ftl")),
-        ("cs-CZ", include_str!("../locales/cs-CZ/caffeine.ftl")),
+        ("en-US", include_str!("../locales/caffeine/en-US/caffeine.ftl")),
+        ("cs-CZ", include_str!("../locales/caffeine/cs-CZ/caffeine.ftl")),
     ])
 });
 
@@ -215,14 +215,25 @@ impl Plugin for CaffeinePlugin {
     }
 
     fn can_stop(&self) -> bool {
-        // Cannot stop gracefully while actively inhibiting
-        !self.state.lock_or_recover().active
+        // Bundled plugin: the daemon must not disconnect individual
+        // identities (no mechanism to re-open one connection inside the
+        // running bundle), even while actively inhibiting.
+        false
     }
 }
 
-fn main() -> Result<()> {
-    PluginRunner::new("caffeine", &[entity::session::SLEEP_INHIBITOR_ENTITY_TYPE])
-        .exclusive(&["toggle"])
-        .i18n(i18n(), "plugin-name", "plugin-description")
-        .run(|_notifier| async { CaffeinePlugin::new().await })
+/// Bundle entry: identity + async constructor for the bundle runner.
+pub fn entry() -> waft_plugin::BundlePluginEntry {
+    waft_plugin::BundlePluginEntry {
+        manifest: waft_plugin::BundlePluginManifestEntry {
+            name: "caffeine".to_string(),
+            entity_types: vec![entity::session::SLEEP_INHIBITOR_ENTITY_TYPE.to_string()],
+            description: i18n().t("plugin-description"),
+            exclusive_actions: vec!["toggle".to_string()],
+        },
+        build: Box::new(|_notifier| Box::pin(async move {
+            let plugin = CaffeinePlugin::new().await?;
+            Ok(Box::new(plugin) as Box<dyn Plugin>)
+        })),
+    }
 }

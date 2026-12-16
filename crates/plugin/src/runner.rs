@@ -6,10 +6,14 @@
 //! [`PluginRunner`] to express that in a few lines.
 
 use std::future::Future;
+use std::pin::Pin;
 
 use anyhow::{Context, Result};
 
 use waft_protocol::PluginDescription;
+use waft_protocol::urn::Urn;
+
+use crate::plugin::Entity;
 
 use crate::manifest;
 use crate::notifier::EntityNotifier;
@@ -177,4 +181,169 @@ where
         }
         log::debug!("[{label}] task stopped");
     })
+}
+
+/// One plugin hosted inside a bundled daemon process.
+///
+/// The hosted plugin keeps its full identity: daemon connection name, URN
+/// prefix, manifest metadata, exclusive actions and runtime `describe()`.
+#[derive(Clone)]
+pub struct BundlePluginManifestEntry {
+    pub name: String,
+    pub entity_types: Vec<String>,
+    pub description: String,
+    pub exclusive_actions: Vec<String>,
+}
+
+/// Async constructor of a hosted plugin instance.
+pub type BuildPlugin = Box<
+    dyn FnOnce(EntityNotifier) -> Pin<Box<dyn Future<Output = Result<Box<dyn Plugin>>> + Send>>,
+>;
+
+/// Builder entry for a hosted plugin: manifest identity plus the async
+/// constructor of the plugin instance.
+pub struct BundlePluginEntry {
+    pub manifest: BundlePluginManifestEntry,
+    pub build: BuildPlugin,
+}
+
+/// Runner for a bundled daemon binary hosting several plugins.
+///
+/// One process, one tokio runtime — but one daemon connection per hosted
+/// plugin, so the daemon sees the same plugin identities as with separate
+/// processes (URN prefixes, manifests, per-plugin CanStop/crash tracking
+/// all unchanged). The process lives as long as every hosted plugin does;
+/// bundled plugins therefore answer `can_stop() == false` so the daemon
+/// never disconnects an individual identity (there is no mechanism to
+/// re-open a single connection inside the running bundle).
+///
+/// ```ignore
+/// BundleRunner::new("misc", "Bundled waft plugins")
+///     .push(clock::entry())
+///     .push(caffeine::entry())
+///     .run()?;
+/// ```
+pub struct BundleRunner {
+    bundle_name: String,
+    bundle_description: String,
+    entries: Vec<BundlePluginEntry>,
+}
+
+impl BundleRunner {
+    pub fn new(bundle_name: impl Into<String>, bundle_description: impl Into<String>) -> Self {
+        Self {
+            bundle_name: bundle_name.into(),
+            bundle_description: bundle_description.into(),
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn push(mut self, entry: BundlePluginEntry) -> Self {
+        self.entries.push(entry);
+        self
+    }
+
+    /// Handle the bundle manifest CLI, init logging, build one tokio
+    /// runtime and run every hosted plugin connection concurrently.
+    pub fn run(self) -> Result<()> {
+        crate::init_plugin_logger("info");
+
+        let manifests: Vec<manifest::BundledPluginManifest> = self
+            .entries
+            .iter()
+            .map(|e| manifest::BundledPluginManifest {
+                name: e.manifest.name.clone(),
+                entity_types: e.manifest.entity_types.clone(),
+                description: e.manifest.description.clone(),
+                exclusive_actions: e.manifest.exclusive_actions.clone(),
+            })
+            .collect();
+        if manifest::handle_bundle_manifest(&self.bundle_name, &self.bundle_description, &manifests)
+        {
+            return Ok(());
+        }
+
+        let names = self
+            .entries
+            .iter()
+            .map(|e| e.manifest.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        log::info!("Starting bundled plugins: {names}");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("failed to create tokio runtime")?;
+        let result: Result<()> = rt.block_on(async {
+            let mut handles = Vec::new();
+            // Per-entry keepalives held for the WHOLE block_on scope (same
+            // pattern as the single-plugin runner): a hosted plugin that
+            // ignores its notifier must not tear down its notifier_rx, which
+            // would end that runtime's event loop before the initial entity
+            // publication even leaves the write pump.
+            let mut keepalives = Vec::new();
+            for entry in self.entries {
+                let (notifier, notifier_rx) = EntityNotifier::new_pair();
+                keepalives.push(notifier.clone());
+                let name = entry.manifest.name.clone();
+                let plugin = (entry.build)(notifier).await?;
+                let runtime = PluginRuntime::from_parts(
+                    name,
+                    BoxedPlugin(std::sync::Arc::new(plugin)),
+                    notifier_rx,
+                );
+                handles.push(tokio::spawn(runtime.run()));
+            }
+            // Process lives until every hosted connection ends.
+            for handle in handles {
+                handle.await.context("bundled plugin runtime panicked")??;
+            }
+            drop(keepalives);
+            Ok(())
+        });
+        rt.shutdown_background();
+        result
+    }
+}
+
+/// `PluginRuntime<P: Plugin>` needs a concrete `P`; hosted plugins are kept
+/// as trait objects, so forward every trait method through the box.
+struct BoxedPlugin(std::sync::Arc<Box<dyn Plugin>>);
+
+#[async_trait::async_trait]
+impl Plugin for BoxedPlugin {
+    fn get_entities(&self) -> Vec<Entity> {
+        self.0.get_entities()
+    }
+
+    async fn handle_action(
+        &self,
+        urn: Urn,
+        action: String,
+        params: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        self.0.handle_action(urn, action, params).await
+    }
+
+    fn can_stop(&self) -> bool {
+        self.0.can_stop()
+    }
+
+    fn describe(&self) -> Option<PluginDescription> {
+        self.0.describe()
+    }
+
+    async fn handle_subscriber_count_changed(&self, entity_type: String, count: usize) {
+        self.0.handle_subscriber_count_changed(entity_type, count).await;
+    }
+
+    async fn handle_action_cancelled(
+        &self,
+        urn: &Urn,
+        action: &str,
+        params: &serde_json::Value,
+    ) {
+        self.0.handle_action_cancelled(urn, action, params).await;
+    }
 }

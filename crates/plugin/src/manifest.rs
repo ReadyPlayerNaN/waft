@@ -27,6 +27,11 @@ pub struct PluginManifest {
     /// its actions are non-reentrant; the daemon holds no hardcoded list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclusive_actions: Vec<String>,
+    /// Hosted plugin identities, printed by bundled daemon binaries.
+    /// Discovery expands each into its own plugin identity pointing at the
+    /// same binary. Empty for regular single-plugin binaries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundled: Vec<BundledPluginManifest>,
 }
 
 /// Extended manifest with full plugin description, returned by `provides --describe`.
@@ -43,6 +48,21 @@ pub struct PluginManifestDescribed {
     /// Full plugin description with per-entity-type detail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginDescription>,
+}
+
+/// One hosted plugin inside a bundled daemon process.
+///
+/// A bundled binary hosts several plugins under one tokio runtime but keeps
+/// one daemon connection per hosted plugin, so every plugin keeps its
+/// identity (name, URN prefix, manifest, CanStop semantics).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundledPluginManifest {
+    pub name: String,
+    pub entity_types: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusive_actions: Vec<String>,
 }
 
 /// Check CLI args for a `provides` command, resolve translations via i18n,
@@ -102,6 +122,7 @@ pub fn handle_provides_full(
             name: name.to_string(),
             description: description.to_string(),
             exclusive_actions: exclusive_actions.iter().map(ToString::to_string).collect(),
+            bundled: Vec::new(),
         };
         match serde_json::to_string_pretty(&manifest) {
             Ok(json) => println!("{json}"),
@@ -165,11 +186,52 @@ fn print_basic_manifest(
         name: name.to_string(),
         description: description.to_string(),
         exclusive_actions: exclusive_actions.to_vec(),
+        bundled: Vec::new(),
     };
     match serde_json::to_string_pretty(&manifest) {
         Ok(json) => println!("{json}"),
         Err(e) => log::error!("failed to serialize manifest: {e}"),
     }
+}
+
+/// Manifest handler for bundled daemon binaries (see [`BundleRunner`]).
+///
+/// Prints one manifest whose `bundled` array lists every hosted plugin
+/// identity (name, entity types, description, exclusive actions). Discovery
+/// expands each entry into its own plugin identity pointing at this binary.
+pub fn handle_bundle_manifest(
+    bundle_name: &str,
+    bundle_description: &str,
+    entries: &[BundledPluginManifest],
+) -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 && args[1] == "provides" {
+        let mut entity_types: Vec<String> = entries
+            .iter()
+            .flat_map(|e| e.entity_types.iter().cloned())
+            .collect();
+        entity_types.sort();
+        entity_types.dedup();
+        let mut exclusive_actions: Vec<String> = entries
+            .iter()
+            .flat_map(|e| e.exclusive_actions.iter().cloned())
+            .collect();
+        exclusive_actions.sort();
+        exclusive_actions.dedup();
+        let manifest = PluginManifest {
+            entity_types,
+            name: bundle_name.to_string(),
+            description: bundle_description.to_string(),
+            exclusive_actions,
+            bundled: entries.to_vec(),
+        };
+        match serde_json::to_string_pretty(&manifest) {
+            Ok(json) => println!("{json}"),
+            Err(e) => log::error!("failed to serialize bundle manifest: {e}"),
+        }
+        return true;
+    }
+    false
 }
 
 /// Like [`handle_provides_full`], but when `provides --describe` is requested,
@@ -233,6 +295,7 @@ pub fn handle_provides_described<P: Plugin>(
                 name: name.to_string(),
                 description: description.to_string(),
                 exclusive_actions: exclusive_actions.iter().map(ToString::to_string).collect(),
+                bundled: Vec::new(),
             };
             match serde_json::to_string_pretty(&manifest) {
                 Ok(json) => println!("{json}"),
@@ -256,6 +319,7 @@ mod tests {
             name: "Clock".to_string(),
             description: "Time display".to_string(),
             exclusive_actions: vec!["toggle".to_string()],
+            bundled: Vec::new(),
         };
         let json = serde_json::to_string(&manifest).expect("expected value");
         let decoded: PluginManifest = serde_json::from_str(&json).expect("expected value");
@@ -263,6 +327,7 @@ mod tests {
         assert_eq!(decoded.name, "Clock");
         assert_eq!(decoded.description, "Time display");
         assert_eq!(decoded.exclusive_actions, manifest.exclusive_actions);
+        assert!(decoded.bundled.is_empty());
     }
 
     #[test]
@@ -278,6 +343,7 @@ mod tests {
             name: String::new(),
             description: String::new(),
             exclusive_actions: Vec::new(),
+            bundled: Vec::new(),
         };
         let json = serde_json::to_string(&manifest).expect("expected value");
         assert!(!json.contains("exclusive_actions"));
@@ -290,6 +356,7 @@ mod tests {
             name: "Sunsetr".to_string(),
             description: "Night light control via sunsetr".to_string(),
             exclusive_actions: Vec::new(),
+            bundled: Vec::new(),
         };
         let json = serde_json::to_string(&manifest).expect("expected value");
         let decoded: PluginManifest = serde_json::from_str(&json).expect("expected value");
@@ -363,5 +430,30 @@ mod tests {
         assert_eq!(decoded.entity_types, vec!["clock".to_string()]);
         assert_eq!(decoded.name, "Clock");
         assert!(decoded.plugin.is_none());
+    }
+    #[test]
+    fn bundle_manifest_roundtrip() {
+        let manifest = PluginManifest {
+            entity_types: vec!["app".to_string(), "clock".to_string()],
+            name: "misc".to_string(),
+            description: "Bundled waft plugins".to_string(),
+            exclusive_actions: vec!["toggle".to_string()],
+            bundled: vec![BundledPluginManifest {
+                name: "clock".to_string(),
+                entity_types: vec!["clock".to_string()],
+                description: "Time display".to_string(),
+                exclusive_actions: Vec::new(),
+            }],
+        };
+        let json = serde_json::to_string(&manifest).expect("expected value");
+        assert!(json.contains("\"bundled\""));
+        let decoded: PluginManifest = serde_json::from_str(&json).expect("expected value");
+        assert_eq!(decoded.bundled.len(), 1);
+        assert_eq!(decoded.bundled[0].name, "clock");
+
+        // Manifests from plugins built before the field existed.
+        let legacy: PluginManifest =
+            serde_json::from_str(r#"{"entity_types":["clock"],"name":"Clock"}"#).expect("expected value");
+        assert!(legacy.bundled.is_empty());
     }
 }

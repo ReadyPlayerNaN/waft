@@ -66,9 +66,8 @@ All bundled plugins are standalone daemon binaries implementing the `Plugin` tra
 
 | Plugin              | Entity Types                                                                                                                | Purpose                                                             |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| **clock**           | `clock`                                                                                                                     | Current time and date with locale support                           |
+| **basics**           | `clock`, `sleep-inhibitor`, `app`                                                                                           | Bundled process hosting clock, caffeine (prevent sleep/screensaver via Portal/ScreenSaver), internal-apps (waft's own apps) and xdg-apps (XDG `.desktop` scan) — one binary, one daemon connection per hosted plugin |
 | **darkman**         | `dark-mode`                                                                                                                 | Dark mode toggle via darkman D-Bus                                  |
-| **caffeine**        | `sleep-inhibitor`                                                                                                           | Prevent sleep/screensaver (Portal/ScreenSaver)                      |
 | **power**           | `battery`, `power-profile`                                                                                                  | Battery percentage, health, charging, and power profile management (UPower + power-profiles-daemon) |
 | **brightness**      | `display`                                                                                                                   | Display brightness with connector resolution, inotify monitoring (brightnessctl/ddcutil) |
 | **keyboard-layout** | `keyboard-layout`                                                                                                           | Input method display/switch (Niri/Sway/Hyprland/localed)            |
@@ -86,9 +85,7 @@ All bundled plugins are standalone daemon binaries implementing the `Plugin` tra
 | **syncthing**       | `backup-method`                                                                                                             | Syncthing service toggle                                            |
 | **awww**            | `wallpaper-manager`                                                                                                         | Per-output wallpaper management (static / day-tracking / style-tracking) via awww or swww CLI |
 | **providers**       | `provider-usage`                                                                                                           | Usage quota windows for configured AI providers via the `quotas` crate |
-| **internal-apps**   | `app`                                                                                                                       | Launchable entries for waft's own apps (e.g. `waft-settings`)       |
 | **activity**        | `activity-status`                                                                                                           | Opt-in activity tracker: focused-window sessions (title changes segment), idle (ext-idle-notify), lock boundaries (logind) into `~/.local/state/waft/activity.db`. Opt-in via `waft-settings` or the overview tile; `waft-activity-viewer` browses the log |
-| **xdg-apps**        | `app`                                                                                                                       | Launchable entries discovered from XDG `.desktop` files             |
 
 Additionally, _session lock detection_ is an internal feature in `crates/overview/src/features/session/`.
 
@@ -176,9 +173,9 @@ crates/
             db.rs                 # Read-only queries: DayData, app totals, day bounds
             window.rs             # Day navigation, summary, timeline
 plugins/
-    clock/          bin/          # Entity types: clock
+    basics/         bin/ src/     # Bundled: clock, caffeine, internal-apps, xdg-apps (one binary)
     darkman/        bin/          # Entity types: dark-mode
-    caffeine/       bin/          # Entity types: sleep-inhibitor
+        bin/          # Entity types: dark-mode
     power/          bin/          # Entity types: battery, power-profile
     brightness/     bin/          # Entity types: display
     keyboard-layout/ bin/         # Entity types: keyboard-layout
@@ -196,8 +193,6 @@ plugins/
     syncthing/      bin/          # Entity types: backup-method
     awww/           bin/          # Entity types: wallpaper-manager
     providers/      bin/          # Entity types: provider-usage
-    internal-apps/  bin/          # Entity types: app
-    xdg-apps/       bin/          # Entity types: app
     activity/       bin/          # Entity types: activity-status
 crates/
     settings/                     # waft-settings: standalone settings application

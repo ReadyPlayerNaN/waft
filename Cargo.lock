@@ -5101,6 +5101,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "waft-plugin-basics"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "dirs 5.0.1",
+ "log",
+ "notify",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "waft-i18n",
+ "waft-plugin",
+ "waft-protocol",
+ "zbus",
+]
+
+[[package]]
 name = "waft-plugin-bluetooth"
 version = "0.1.0"
 dependencies = [
@@ -5125,35 +5145,6 @@ dependencies = [
  "async-trait",
  "log",
  "serde_json",
- "tokio",
- "waft-i18n",
- "waft-plugin",
- "waft-protocol",
-]
-
-[[package]]
-name = "waft-plugin-caffeine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "log",
- "tokio",
- "waft-i18n",
- "waft-plugin",
- "waft-protocol",
- "zbus",
-]
-
-[[package]]
-name = "waft-plugin-clock"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "log",
- "serde",
  "tokio",
  "waft-i18n",
  "waft-plugin",
@@ -5233,20 +5224,6 @@ dependencies = [
  "waft-plugin",
  "waft-protocol",
  "zbus",
-]
-
-[[package]]
-name = "waft-plugin-internal-apps"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "log",
- "serde",
- "serde_json",
- "tokio",
- "waft-plugin",
- "waft-protocol",
 ]
 
 [[package]]
@@ -5427,24 +5404,6 @@ dependencies = [
  "serde",
  "tokio",
  "toml 0.8.23",
- "waft-i18n",
- "waft-plugin",
- "waft-protocol",
-]
-
-[[package]]
-name = "waft-plugin-xdg-apps"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "dirs 5.0.1",
- "log",
- "notify",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
  "waft-i18n",
  "waft-plugin",
  "waft-protocol",
