@@ -5,6 +5,14 @@ use uuid::Uuid;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Upper bound for app-provided action timeouts.
+///
+/// `timeout_ms` arrives over the socket from any connected app; the deadline
+/// arithmetic (`Instant::now() + Duration`) PANICS on overflow, and this runs
+/// inside the daemon's main event loop — a single huge value must not kill
+/// the process. 1 h is far above every legitimate in-tree caller (5–30 s).
+const MAX_TIMEOUT: Duration = Duration::from_secs(3600);
+
 /// A pending action awaiting a response from a plugin.
 #[derive(Clone)]
 pub struct PendingAction {
@@ -59,6 +67,7 @@ impl ActionTracker {
         }
         let timeout = timeout_ms
             .map(Duration::from_millis)
+            .map(|t| t.min(MAX_TIMEOUT))
             .unwrap_or(DEFAULT_TIMEOUT);
         let deadline = Instant::now() + timeout;
 
@@ -238,5 +247,20 @@ mod tests {
             timed_out[0].app_conn_id, first_app,
             "a repeated daemon call must not orphan the original request"
         );
+    }
+
+    #[test]
+    fn huge_app_timeout_is_clamped_not_fatal() {
+        let mut tracker = ActionTracker::new();
+        let app = Uuid::new_v4();
+        let plugin = Uuid::new_v4();
+
+        // A hostile or buggy app can send any u64; u64::MAX ms would
+        // overflow `Instant + Duration` (panic) in the daemon's main loop
+        // without the clamp.
+        tracker.track(Uuid::new_v4(), app, plugin, Some(u64::MAX));
+        let deadline = tracker.next_deadline().expect("action tracked");
+        assert!(deadline <= Instant::now() + MAX_TIMEOUT);
+        assert!(deadline > Instant::now());
     }
 }
