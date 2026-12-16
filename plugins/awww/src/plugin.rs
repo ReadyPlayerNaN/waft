@@ -707,7 +707,7 @@ async fn socket_watch_task(
             // The socket may already exist (watch installed after the
             // daemon started) or be gone (daemon exited before install).
             let _ = tx.send(socket_path_for_thread.exists());
-            let mut buffer = [0u8; 4096];
+            let mut buffer = [0u8; 64 * 1024];
             let mut rebuild = false;
             while !rebuild {
                 match ino.read_events_blocking(&mut buffer) {
@@ -715,6 +715,12 @@ async fn socket_watch_task(
                         for event in events {
                             if event.mask.contains(inotify::EventMask::IGNORED) {
                                 rebuild = true;
+                                continue;
+                            }
+                            if event.mask.contains(inotify::EventMask::Q_OVERFLOW) {
+                                // kernel dropped events (busy runtime dir,
+                                // e.g. a GUI restart burst) — recheck truth
+                                let _ = tx.send(socket_path_for_thread.exists());
                                 continue;
                             }
                             if event.name.as_ref().is_some_and(|n| *n == socket_name_os) {
@@ -747,7 +753,12 @@ async fn socket_watch_task(
 
 async fn start_backend_daemon(backend: &str) -> Result<HashMap<String, Option<String>>> {
     if run_query(backend).await.is_ok() {
-        return run_query(backend).await;
+        // Re-verify instead of trusting the first hit: a start racing a
+        // daemon that is still exiting answers the query, returns success
+        // without spawning, and the daemon dies right after — leaving the
+        // entity up while nothing runs. verify re-queries; a dying daemon
+        // fails within the deadline and the action errors out.
+        return verify_backend_state(backend, true).await;
     }
 
     let daemon_bin = backend_daemon_binary(backend);
