@@ -535,8 +535,9 @@ fn detect_daemon_dir() -> PathBuf {
         return PathBuf::from(dir);
     }
 
-    // Probe any known binary — the misc bundle ships alongside the rest.
-    let probes = ["waft-misc-daemon", "waft-clock-daemon"];
+    // Probe any known binary — any plugin generation locates the dev tree
+    // (current bundle name first, then stale names from older builds).
+    let probes = ["waft-basics-daemon", "waft-misc-daemon", "waft-clock-daemon"];
     for dir in [PathBuf::from("./target/debug"), PathBuf::from("./target/release")] {
         if probes.iter().any(|p| dir.join(p).exists()) {
             return dir;

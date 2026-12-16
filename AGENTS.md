@@ -18,7 +18,7 @@ cargo test notifications_store # Run specific test module
 WAFT_DAEMON_DIR=./target/debug cargo run
 
 # Run a single daemon standalone (for development/debugging)
-cargo run --bin waft-clock-daemon
+cargo run --bin waft-basics-daemon
 
 # CLI commands (waft daemon binary)
 waft                           # Start daemon (default)

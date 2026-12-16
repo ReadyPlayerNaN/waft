@@ -488,7 +488,7 @@ Returns `T::default()` if the config file doesn't exist or has no matching plugi
 
 ## 14. Example: Complete Plugin Implementation
 
-The clock plugin (`plugins/clock/bin/waft-clock-daemon.rs`) demonstrates the full pattern:
+The bundled clock plugin (`plugins/basics/src/clock.rs`) demonstrates the full pattern:
 
 ```rust
 use waft_plugin::*;
