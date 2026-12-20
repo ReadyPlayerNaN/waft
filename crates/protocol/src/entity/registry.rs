@@ -1130,7 +1130,7 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
         EntityTypeInfo {
             entity_type: super::network::VPN_ENTITY_TYPE,
             domain: "network",
-            description: "A VPN connection",
+            description: "A VPN connection. Direct NetBird rows use networkmanager/vpn/netbird/vpn/{profile-id}, where profile-id does not change on rename.",
             urn_pattern: "{plugin}/vpn/{id}",
             properties: &[
                 prop("name", "string", "VPN connection name"),
@@ -1144,6 +1144,7 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                     "enum(vpn, wireguard)",
                     "Connection technology type",
                 ),
+                prop("netbird", "object", "NetBird management URL and profile capabilities (optional)"),
                 prop("autoconnect", "bool", "Autoconnect when available (optional)"),
                 prop(
                     "wg_address",
@@ -1175,11 +1176,15 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
             actions: &[
                 action("connect", "Connect to the VPN"),
                 action("disconnect", "Disconnect from the VPN"),
+                action("switch", "Explicitly switch to this NetBird profile"),
+                action("cancel-sign-in", "Cancel a Waft-supervised NetBird sign-in without disconnecting a tunnel"),
+                action("remove", "Remove this NetBird profile by its stable entity ID"),
                 action_p(
                     "update-settings",
-                    "Update VPN profile settings (wireguard-only fields ignored for other types)",
+                    "Update settings supported by the VPN backend",
                     &[
                         param("name", "string", "New profile name (rename)"),
+                        param("management_url", "string", "NetBird management server URL"),
                         param("autoconnect", "bool", "Autoconnect when available"),
                         param(
                             "address",
@@ -1212,12 +1217,19 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
             domain: "network",
             description: "VPN profile management singleton (import and remove saved profiles)",
             urn_pattern: "{plugin}/vpn-manager/host",
-            properties: &[prop(
-                "profile_count",
-                "u32",
-                "Number of saved VPN profiles",
-            )],
+            properties: &[
+                prop("profile_count", "u32", "Number of saved VPN profiles"),
+                prop("netbird_add", "bool", "New NetBird profiles can be created (optional)"),
+            ],
             actions: &[
+                action_p(
+                    "add-netbird",
+                    "Create a NetBird profile without connecting it",
+                    &[
+                        req_param("name", "string", "Profile name"),
+                        param("management_url", "string", "NetBird management server URL"),
+                    ],
+                ),
                 action_p(
                     "import",
                     "Import a VPN configuration file (OpenVPN .ovpn or WireGuard .conf)",

@@ -7,9 +7,12 @@ use anyhow::{Context, Result};
 #[cfg(test)]
 use nmrs::models::DeviceState as NmDeviceState;
 use zbus::Connection;
-use zbus::zvariant::{ObjectPath, OwnedObjectPath};
+use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue};
 
-use crate::dbus_property::{NM_INTERFACE, NM_PATH, NM_SERVICE, NM_VPN_CONNECTION_INTERFACE};
+use crate::dbus_property::{
+    NM_CONNECTION_ACTIVE_INTERFACE, NM_INTERFACE, NM_PATH, NM_SERVICE,
+    NM_SETTINGS_CONNECTION_INTERFACE, NM_VPN_CONNECTION_INTERFACE,
+};
 
 use crate::state::{NmState, VpnConnectionInfo, VpnState};
 
@@ -26,6 +29,9 @@ pub struct VpnProfileInfo {
     pub name: String,
     /// NM connection type: "vpn" or "wireguard".
     pub conn_type: String,
+    pub service_type: Option<String>,
+    pub interface_name: Option<String>,
+    pub generated: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -382,18 +388,37 @@ pub fn build_wg_settings_overlay(
 }
 
 /// List all saved VPN connection profiles from NetworkManager.
-pub async fn get_vpn_profiles(nm: &nmrs::NetworkManager) -> Result<Vec<VpnProfileInfo>> {
+pub async fn get_vpn_profiles(conn: &Connection, nm: &nmrs::NetworkManager) -> Result<Vec<VpnProfileInfo>> {
     let saved = nm.list_saved_connections().await?;
-    Ok(saved
-        .into_iter()
-        .filter(|conn| is_vpn_type(&conn.connection_type))
-        .map(|conn| VpnProfileInfo {
-            path: conn.path.to_string(),
-            uuid: conn.uuid,
-            name: conn.id,
-            conn_type: conn.connection_type,
-        })
-        .collect())
+    let mut profiles = Vec::new();
+    for saved in saved.into_iter().filter(|saved| is_vpn_type(&saved.connection_type)) {
+        let generated = if saved.unsaved && saved.connection_type == "wireguard" {
+            // NM_SETTINGS_CONNECTION_FLAG_NM_GENERATED. An unsaved user-created
+            // profile is not equivalent to a profile synthesized for a device.
+            match crate::dbus_property::get_property::<u32>(conn, saved.path.as_str(), crate::dbus_property::NM_SETTINGS_CONNECTION_INTERFACE, "Flags").await {
+                Ok(flags) => flags & 0x02 != 0,
+                Err(error) => {
+                    log::debug!("[nm] Unable to identify generated VPN profile {}: {error:#}", saved.uuid);
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        profiles.push(VpnProfileInfo {
+            path: saved.path.to_string(),
+            uuid: saved.uuid,
+            name: saved.id,
+            conn_type: saved.connection_type,
+            service_type: match saved.summary {
+                nmrs::SettingsSummary::Vpn { service_type, .. } => Some(service_type),
+                _ => None,
+            },
+            interface_name: saved.interface_name,
+            generated,
+        });
+    }
+    Ok(profiles)
 }
 
 #[cfg(test)]
@@ -415,6 +440,56 @@ fn nmrs_vpn_state_to_plugin_state(state: &NmDeviceState, active: bool) -> VpnSta
         _ if active => VpnState::Connected,
         _ => VpnState::Disconnected,
     }
+}
+
+/// Refuse direct NetBird actions while NetworkManager controls NetBird.
+pub(crate) async fn check_netbird_controller() -> Result<()> {
+    let conn = Connection::system().await?;
+    if let Some(name) = active_nm_netbird(&conn)
+        .await
+        .context("Could not check for a competing NetworkManager VPN")?
+    {
+        anyhow::bail!(
+            "Disconnect the NetworkManager VPN '{name}' in your NetworkManager client before using Waft's direct NetBird controls"
+        );
+    }
+    Ok(())
+}
+
+/// Find a competing NetworkManager NetBird controller, including one still activating.
+/// Read active settings directly rather than relying on the saved VPN inventory.
+pub(crate) async fn active_nm_netbird(conn: &Connection) -> Result<Option<String>> {
+    let nm = zbus::Proxy::new(conn, NM_SERVICE, NM_PATH, NM_INTERFACE).await?;
+    let paths: Vec<OwnedObjectPath> = nm.get_property("ActiveConnections").await?;
+    for path in paths {
+        let active = zbus::Proxy::new(conn, NM_SERVICE, path, NM_CONNECTION_ACTIVE_INTERFACE).await?;
+        let kind: String = active.get_property("Type").await?;
+        if kind != "vpn" {
+            continue;
+        }
+        let name: String = active.get_property("Id").await?;
+        let settings_path: OwnedObjectPath = active.get_property("Connection").await?;
+        let settings_proxy = zbus::Proxy::new(
+            conn,
+            NM_SERVICE,
+            settings_path,
+            NM_SETTINGS_CONNECTION_INTERFACE,
+        ).await?;
+        let settings: HashMap<String, HashMap<String, OwnedValue>> = settings_proxy
+            .call("GetSettings", &())
+            .await
+            .with_context(|| format!("Could not identify the provider of active VPN '{name}'"))?;
+        if vpn_service_type(&settings)? == crate::netbird::NM_NETBIRD_SERVICE {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+fn vpn_service_type(settings: &HashMap<String, HashMap<String, OwnedValue>>) -> Result<&str> {
+    let value = settings.get("vpn").and_then(|vpn| vpn.get("service-type"))
+        .context("Active NetworkManager VPN did not report its service type")?;
+    <&str>::try_from(value).context("Active NetworkManager VPN reported an invalid service type")
 }
 
 /// Get active VPN states from NetworkManager keyed by UUID.
@@ -593,7 +668,7 @@ pub async fn refresh_vpn_states(
             };
             st.vpn_revision
         };
-        let profiles = get_vpn_profiles(nm).await?;
+        let profiles = get_vpn_profiles(conn, nm).await?;
         let active_vpns = get_active_vpn_connections(conn).await?;
 
         let mut new_connections = Vec::new();
@@ -618,6 +693,9 @@ pub async fn refresh_vpn_states(
                 uuid: profile.uuid,
                 name: profile.name,
                 conn_type: profile.conn_type,
+                service_type: profile.service_type,
+                interface_name: profile.interface_name,
+                generated: profile.generated,
                 active_path: None,
                 wg_details,
             });

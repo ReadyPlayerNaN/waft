@@ -9,6 +9,8 @@ pub mod dbus_property;
 pub mod device_discovery;
 pub mod ethernet;
 pub mod ip_config;
+mod netbird;
+mod netbird_rpc;
 pub mod nmrs_adapter;
 pub mod plugin;
 pub mod settings_update;

@@ -116,6 +116,9 @@ pub struct VpnConnectionInfo {
     pub name: String,
     /// NM connection type: "vpn" or "wireguard".
     pub conn_type: String,
+    pub service_type: Option<String>,
+    pub interface_name: Option<String>,
+    pub generated: bool,
     pub state: VpnState,
     /// Active connection D-Bus path when connected/connecting.
     pub active_path: Option<String>,

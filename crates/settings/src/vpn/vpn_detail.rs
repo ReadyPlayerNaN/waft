@@ -22,6 +22,8 @@ type OutputCallback = Rc<RefCell<Option<Box<dyn Fn(VpnDetailOutput)>>>>;
 pub struct VpnDetailProps {
     pub name: String,
     pub vpn_type: VpnType,
+    pub netbird: Option<waft_protocol::entity::network::NetBirdVpn>,
+    pub state: waft_protocol::entity::network::VpnState,
     pub autoconnect: Option<bool>,
     pub wg_address: Option<String>,
     pub wg_dns: Option<String>,
@@ -36,6 +38,8 @@ impl From<&Vpn> for VpnDetailProps {
         Self {
             name: vpn.name.clone(),
             vpn_type: vpn.vpn_type,
+            netbird: vpn.netbird.clone(),
+            state: vpn.state,
             autoconnect: vpn.autoconnect,
             wg_address: vpn.wg_address.clone(),
             wg_dns: vpn.wg_dns.clone(),
@@ -51,7 +55,9 @@ impl From<&Vpn> for VpnDetailProps {
 #[derive(Debug, Clone)]
 pub enum VpnDetailOutput {
     UpdateSettings { settings: serde_json::Value },
-    Remove,
+    Remove { current_name: String },
+    Switch,
+    CancelSignIn,
 }
 
 /// Stateful detail page for a single VPN profile.
@@ -66,7 +72,13 @@ pub struct VpnDetailPage {
     allowed_ips_entry: adw::EntryRow,
     keepalive_row: adw::SpinRow,
     mtu_row: adw::SpinRow,
-    _delete_button: gtk::Button,
+    delete_button: gtk::Button,
+    netbird_group: adw::PreferencesGroup,
+    netbird_name: adw::EntryRow,
+    netbird_url: adw::EntryRow,
+    netbird_switch: gtk::Button,
+    netbird_cancel: gtk::Button,
+    netbird_values: Rc<RefCell<(String, Option<String>)>>,
     output_cb: OutputCallback,
 }
 
@@ -88,7 +100,9 @@ impl VpnDetailPage {
         let general_group = adw::PreferencesGroup::builder()
             .title(t("vpn-detail-general"))
             .build();
-        let autoconnect_row = adw::SwitchRow::builder().title(t("vpn-autoconnect")).build();
+        let autoconnect_row = adw::SwitchRow::builder()
+            .title(t("vpn-autoconnect"))
+            .build();
         general_group.add(&autoconnect_row);
         root.append(&general_group);
 
@@ -138,6 +152,22 @@ impl VpnDetailPage {
         wg_group.add(&apply_button);
         root.append(&wg_group);
 
+        let netbird_group = adw::PreferencesGroup::builder().title("NetBird").build();
+        let netbird_name = adw::EntryRow::builder()
+            .title(t("vpn-netbird-name"))
+            .build();
+        let netbird_url = adw::EntryRow::builder().title(t("vpn-netbird-url")).build();
+        let netbird_apply = gtk::Button::with_label(&t("vpn-apply"));
+        let netbird_switch = gtk::Button::with_label(&t("vpn-netbird-switch"));
+        let netbird_cancel = gtk::Button::with_label(&t("vpn-netbird-cancel"));
+        netbird_group.add(&netbird_name);
+        netbird_group.add(&netbird_url);
+        netbird_group.add(&netbird_apply);
+        netbird_group.add(&netbird_switch);
+        netbird_group.add(&netbird_cancel);
+        root.append(&netbird_group);
+        let netbird_values = Rc::new(RefCell::new((String::new(), None)));
+
         // -- Danger zone: delete profile (destructive) --
         let danger_group = adw::PreferencesGroup::builder().build();
         let delete_button = gtk::Button::builder()
@@ -151,9 +181,52 @@ impl VpnDetailPage {
 
         {
             let cb_ref = output_cb.clone();
+            let applied = netbird_values.clone();
             delete_button.connect_clicked(move |_| {
                 if let Some(ref cb) = *cb_ref.borrow() {
-                    cb(VpnDetailOutput::Remove);
+                    let current_name = applied.borrow().0.clone();
+                    cb(VpnDetailOutput::Remove { current_name });
+                }
+            });
+        }
+
+        {
+            let cb = output_cb.clone();
+            let applied = netbird_values.clone();
+            let name = netbird_name.clone();
+            let url = netbird_url.clone();
+            netbird_apply.connect_clicked(move |_| {
+                let current = applied.borrow();
+                let mut settings = serde_json::Map::new();
+                if name.is_sensitive() && name.text().as_str() != current.0 {
+                    settings.insert("name".into(), serde_json::json!(name.text().as_str()));
+                }
+                if url.is_sensitive() && Some(url.text().as_str()) != current.1.as_deref() {
+                    settings.insert(
+                        "management_url".into(),
+                        serde_json::json!(url.text().as_str()),
+                    );
+                }
+                if !settings.is_empty()
+                    && let Some(cb) = cb.borrow().as_ref()
+                {
+                    cb(VpnDetailOutput::UpdateSettings {
+                        settings: settings.into(),
+                    });
+                }
+            });
+        }
+        {
+            let cb = output_cb.clone();
+            netbird_switch.connect_clicked(move |_| {
+                if let Some(cb) = cb.borrow().as_ref() {
+                    cb(VpnDetailOutput::Switch);
+                }
+            });
+            let cb = output_cb.clone();
+            netbird_cancel.connect_clicked(move |_| {
+                if let Some(cb) = cb.borrow().as_ref() {
+                    cb(VpnDetailOutput::CancelSignIn);
                 }
             });
         }
@@ -202,7 +275,13 @@ impl VpnDetailPage {
             allowed_ips_entry,
             keepalive_row,
             mtu_row,
-            _delete_button: delete_button,
+            delete_button,
+            netbird_group,
+            netbird_name,
+            netbird_url,
+            netbird_switch,
+            netbird_cancel,
+            netbird_values,
             output_cb,
         };
         page.update(props);
@@ -210,10 +289,39 @@ impl VpnDetailPage {
     }
 
     pub fn update(&self, props: &VpnDetailProps) {
+        self.autoconnect_row.set_visible(props.netbird.is_none());
+        self.netbird_group.set_visible(props.netbird.is_some());
+        self.delete_button.set_sensitive(
+            props
+                .netbird
+                .as_ref()
+                .is_none_or(|netbird| netbird.profile_mutable),
+        );
+        if let Some(netbird) = &props.netbird {
+            let mut applied = self.netbird_values.borrow_mut();
+            if applied.0 != props.name {
+                self.netbird_name.set_text(&props.name);
+            }
+            if applied.1 != netbird.management_url {
+                self.netbird_url
+                    .set_text(netbird.management_url.as_deref().unwrap_or(""));
+            }
+            *applied = (props.name.clone(), netbird.management_url.clone());
+            let disconnected =
+                props.state == waft_protocol::entity::network::VpnState::Disconnected;
+            self.netbird_name.set_sensitive(netbird.profile_mutable);
+            self.netbird_url
+                .set_sensitive(disconnected && netbird.settings_editable);
+            self.netbird_switch
+                .set_sensitive(disconnected && netbird.unavailable_reason.is_none());
+            self.netbird_cancel.set_visible(netbird.sign_in_pending);
+        }
         // Block the autoconnect handler while restocking the switch.
         self.autoconnect_row.block_signal(&self.autoconnect_handler);
-        self.autoconnect_row.set_active(props.autoconnect.unwrap_or(true));
-        self.autoconnect_row.unblock_signal(&self.autoconnect_handler);
+        self.autoconnect_row
+            .set_active(props.autoconnect.unwrap_or(true));
+        self.autoconnect_row
+            .unblock_signal(&self.autoconnect_handler);
 
         let is_wireguard = props.vpn_type == VpnType::Wireguard;
         self.wg_group.set_visible(is_wireguard);
@@ -221,8 +329,10 @@ impl VpnDetailPage {
             return;
         }
 
-        self.address_entry.set_text(props.wg_address.as_deref().unwrap_or(""));
-        self.dns_entry.set_text(props.wg_dns.as_deref().unwrap_or(""));
+        self.address_entry
+            .set_text(props.wg_address.as_deref().unwrap_or(""));
+        self.dns_entry
+            .set_text(props.wg_dns.as_deref().unwrap_or(""));
         self.endpoint_entry
             .set_text(props.wg_endpoint.as_deref().unwrap_or(""));
         self.allowed_ips_entry
@@ -234,5 +344,89 @@ impl VpnDetailPage {
 
     pub fn connect_output<F: Fn(VpnDetailOutput) + 'static>(&self, callback: F) {
         *self.output_cb.borrow_mut() = Some(Box::new(callback));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use waft_protocol::entity::network::{NetBirdVpn, VpnState};
+
+    #[test]
+    #[ignore = "requires a GTK display; run this test alone"]
+    fn gtk_netbird_detail_reconciles_backend_controls() {
+        gtk::init().expect("GTK display");
+        adw::init().expect("Adwaita");
+        let mut props = VpnDetailProps {
+            name: "NetBird test profile".into(),
+            vpn_type: VpnType::Vpn,
+            netbird: Some(NetBirdVpn {
+                management_url: Some("https://management.example.test".into()),
+                settings_editable: true,
+                profile_mutable: true,
+                sign_in_pending: false,
+                unavailable_reason: None,
+            }),
+            state: VpnState::Disconnected,
+            autoconnect: None,
+            wg_address: None,
+            wg_dns: None,
+            wg_mtu: None,
+            wg_endpoint: None,
+            wg_allowed_ips: None,
+            wg_keepalive: None,
+        };
+        let page = VpnDetailPage::new(&props);
+        assert!(page.netbird_group.is_visible());
+        assert!(!page.autoconnect_row.is_visible());
+        assert!(!page.wg_group.is_visible());
+        assert_eq!(page.netbird_name.text().as_str(), props.name);
+        assert_eq!(
+            page.netbird_url.text().as_str(),
+            "https://management.example.test"
+        );
+        assert!(page.netbird_switch.is_sensitive());
+        let outputs = Rc::new(RefCell::new(Vec::new()));
+        page.connect_output({
+            let outputs = outputs.clone();
+            move |output| outputs.borrow_mut().push(output)
+        });
+        page.netbird_switch.emit_clicked();
+        props.state = VpnState::Connecting;
+        page.update(&props);
+        assert!(!page.netbird_url.is_sensitive());
+        assert!(!page.netbird_switch.is_sensitive());
+        assert!(
+            !page.netbird_cancel.is_visible(),
+            "external transitions cannot be cancelled"
+        );
+        props.netbird.as_mut().unwrap().sign_in_pending = true;
+        page.update(&props);
+        assert!(page.netbird_cancel.is_visible());
+        page.netbird_cancel.emit_clicked();
+        assert!(matches!(
+            outputs.borrow().as_slice(),
+            [VpnDetailOutput::Switch, VpnDetailOutput::CancelSignIn]
+        ));
+        props.state = VpnState::Disconnected;
+        props.name = "Renamed NetBird test profile".into();
+        props.netbird.as_mut().unwrap().sign_in_pending = false;
+        page.update(&props);
+        assert_eq!(page.netbird_name.text().as_str(), props.name);
+        page.delete_button.emit_clicked();
+        assert!(
+            matches!(outputs.borrow().last(), Some(VpnDetailOutput::Remove { current_name }) if current_name == &props.name)
+        );
+        props.netbird.as_mut().unwrap().profile_mutable = false;
+        page.update(&props);
+        assert!(!page.netbird_name.is_sensitive());
+        assert!(!page.delete_button.is_sensitive());
+        props.netbird = None;
+        props.vpn_type = VpnType::Wireguard;
+        page.update(&props);
+        assert!(!page.netbird_group.is_visible());
+        assert!(page.wg_group.is_visible());
+        assert!(page.autoconnect_row.is_visible());
+        assert!(page.delete_button.is_sensitive());
     }
 }

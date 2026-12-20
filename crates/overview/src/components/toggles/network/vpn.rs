@@ -444,6 +444,7 @@ mod tests {
                 name: name.to_string(),
                 state,
                 vpn_type: entity::network::VpnType::Wireguard,
+                netbird: None,
                 autoconnect: None,
                 wg_address: None,
                 wg_dns: None,

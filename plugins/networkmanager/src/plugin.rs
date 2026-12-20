@@ -45,8 +45,8 @@ use crate::tethering::{
     deactivate_tethering, get_active_tethering_connections, get_tethering_profiles,
 };
 use crate::vpn::{
-    activate_vpn_by_uuid, deactivate_vpn_by_uuid, get_active_vpn_connections, get_vpn_profiles,
-    import_vpn_config, refresh_vpn_states, remove_vpn_profile,
+    activate_vpn_by_uuid, check_netbird_controller, deactivate_vpn_by_uuid, get_active_vpn_connections,
+    get_vpn_profiles, import_vpn_config, refresh_vpn_states, remove_vpn_profile,
 };
 use crate::wifi::{
     activate_connection, add_and_activate_connection, build_wifi_qr_string, connect_wired_dbus,
@@ -60,6 +60,7 @@ struct NetworkManagerPlugin {
     nm: nmrs::NetworkManager,
     state: Arc<StdMutex<NmState>>,
     notifier: EntityNotifier,
+    netbird: Option<Arc<crate::netbird::Backend>>,
     /// Serializes VPN refreshes from D-Bus signals and action reconciliation.
     vpn_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     /// Prevents duplicate concurrent actions for the same VPN without
@@ -199,7 +200,7 @@ impl NetworkManagerPlugin {
         }
 
         // Discover VPN connections
-        match get_vpn_profiles(&nm).await {
+        match get_vpn_profiles(&conn, &nm).await {
             Ok(profiles) => {
                 info!("[nm] Found {} VPN profiles", profiles.len());
 
@@ -247,6 +248,9 @@ impl NetworkManagerPlugin {
                         uuid: profile.uuid.clone(),
                         name: profile.name.clone(),
                         conn_type: profile.conn_type.clone(),
+                        service_type: profile.service_type.clone(),
+                        interface_name: profile.interface_name.clone(),
+                        generated: profile.generated,
                         state: vpn_state,
                         active_path: None,
                         wg_details: if profile.conn_type == "wireguard" {
@@ -340,11 +344,21 @@ impl NetworkManagerPlugin {
             }
         }
 
+        let config: crate::netbird::Config = waft_plugin::config::load_plugin_config("networkmanager")
+            .unwrap_or_else(|error| {
+                warn!("[nm] NetBird configuration unavailable: {error:#}");
+                crate::netbird::Config::default()
+            });
+        let netbird = Some(crate::netbird::Backend::new(
+            config.netbird_socket.unwrap_or_else(|| "/run/netbird.sock".into()),
+            notifier.clone(),
+        ));
         let plugin = Self {
             conn,
             nm,
             state: Arc::new(StdMutex::new(state)),
             notifier,
+            netbird,
             vpn_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             vpn_action_locks: Arc::new(StdMutex::new(HashMap::new())),
             vpn_action_generations: Arc::new(StdMutex::new(HashMap::new())),
@@ -750,6 +764,7 @@ fn vpn_to_entity(vpn: &crate::state::VpnConnectionInfo) -> Entity {
         name: vpn.name.clone(),
         state: to_entity_vpn_state(&vpn.state),
         vpn_type,
+        netbird: None,
         autoconnect: wg.and_then(|wg| wg.autoconnect),
         wg_address: wg.and_then(|wg| wg.address.clone()),
         wg_dns: wg.and_then(|wg| wg.dns.clone()),
@@ -812,6 +827,10 @@ fn tethering_adapter_to_entities(
 
 #[async_trait::async_trait]
 impl Plugin for NetworkManagerPlugin {
+    fn can_stop(&self) -> bool {
+        self.netbird.as_ref().is_none_or(|backend| !backend.operation_pending())
+    }
+
     fn get_entities(&self) -> Vec<Entity> {
         let state = self.lock_state();
         let mut entities = Vec::new();
@@ -824,8 +843,18 @@ impl Plugin for NetworkManagerPlugin {
             entities.extend(ethernet_adapter_to_entities(adapter, &state.public_ip));
         }
 
+        let netbird = self.netbird.as_ref().map(|backend| backend.displayed_snapshot());
+        let mut profile_count = 0;
         for vpn in &state.vpn_connections {
+            if netbird.as_ref().is_some_and(|snapshot| snapshot.hides_nm_vpn(vpn)) {
+                continue;
+            }
             entities.push(vpn_to_entity(vpn));
+            profile_count += 1;
+        }
+        if let Some(snapshot) = &netbird {
+            entities.extend(snapshot.entities());
+            profile_count += snapshot.profiles.len() as u32;
         }
 
         // VPN manager singleton: hosts import/remove actions and signals that
@@ -834,7 +863,8 @@ impl Plugin for NetworkManagerPlugin {
             Urn::new("networkmanager", VPN_MANAGER_ENTITY_TYPE, "host"),
             VPN_MANAGER_ENTITY_TYPE,
             &VpnManager {
-                profile_count: state.vpn_connections.len() as u32,
+                profile_count,
+                netbird_add: netbird.is_some_and(|snapshot| snapshot.profiles_mutable),
             },
         ));
 
@@ -879,6 +909,28 @@ impl Plugin for NetworkManagerPlugin {
             }
             "vpn" => {
                 let vpn_id = urn.id();
+                if urn.as_str().starts_with(crate::netbird::VPN_URN_PREFIX) {
+                    let backend = self.netbird.as_ref().context("NetBird daemon unavailable")?;
+                    // Cancelling Waft's child is safe even if a competing
+                    // NetworkManager VPN became active after sign-in started.
+                    if action == "cancel-sign-in" {
+                        anyhow::ensure!(backend.cancel_sign_in(vpn_id)?, "No Waft sign-in is pending for this NetBird profile");
+                        return Ok(serde_json::Value::Null);
+                    }
+                    if action == "disconnect" && backend.cancel_sign_in(vpn_id)? {
+                        return Ok(serde_json::Value::Null);
+                    }
+                    check_netbird_controller().await?;
+                    match action.as_str() {
+                        "update-settings" => backend.update(vpn_id, &params).await?,
+                        "remove" => backend.remove(vpn_id).await?,
+                        "connect" | "switch" => backend.connect_profile(vpn_id).await?,
+                        "disconnect" => backend.disconnect_profile(vpn_id).await?,
+                        _ => anyhow::bail!("Unsupported NetBird VPN action: {action}"),
+                    }
+                    return Ok(serde_json::Value::Null);
+                }
+                self.ensure_nm_vpn_visible(vpn_id)?;
                 if action == "update-settings" {
                     self.handle_vpn_update_settings(vpn_id, &params).await?;
                 } else {
@@ -886,6 +938,12 @@ impl Plugin for NetworkManagerPlugin {
                 }
             }
             "vpn-manager" => match action.as_str() {
+                "add-netbird" => {
+                    let backend = self.netbird.as_ref().context("NetBird daemon unavailable")?;
+                    check_netbird_controller().await?;
+                    let id = backend.add(&params).await?;
+                    return Ok(serde_json::json!({"id": id}));
+                }
                 "import" => {
                     let path = params
                         .get("path")
@@ -909,6 +967,7 @@ impl Plugin for NetworkManagerPlugin {
                         .and_then(|v| v.as_str())
                         .context("remove requires a 'name' parameter")?
                         .to_string();
+                    self.ensure_nm_vpn_visible(&name)?;
                     info!("[nm] Removing VPN profile {name}");
                     remove_vpn_profile(&self.nm, &name).await?;
                     refresh_vpn_states(
@@ -948,6 +1007,14 @@ impl Plugin for NetworkManagerPlugin {
     }
 
     async fn handle_action_cancelled(&self, urn: &Urn, action: &str, _params: &serde_json::Value) {
+        if urn.as_str().starts_with(crate::netbird::VPN_URN_PREFIX)
+            || (urn.entity_type() == VPN_MANAGER_ENTITY_TYPE && action == "add-netbird")
+        {
+            if let Some(backend) = &self.netbird {
+                backend.schedule_refresh();
+            }
+            return;
+        }
         if matches!(
             (urn.entity_type(), action),
             ("vpn", "connect") | ("vpn", "disconnect")
@@ -1401,6 +1468,17 @@ impl NetworkManagerPlugin {
         )
         .await?;
         self.notifier.notify();
+        Ok(())
+    }
+
+    fn ensure_nm_vpn_visible(&self, name: &str) -> Result<()> {
+        if let Some(backend) = &self.netbird {
+            let snapshot = backend.snapshot.borrow().clone();
+            anyhow::ensure!(
+                !self.lock_state().vpn_connections.iter().any(|vpn| vpn.name == name && snapshot.hides_nm_vpn(vpn)),
+                "This VPN is managed directly by NetBird"
+            );
+        }
         Ok(())
     }
 

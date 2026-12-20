@@ -708,7 +708,18 @@ vpn-disconnecting = Odpojování…
 
 # VPN page
 settings-vpn = VPN
+vpn-add = Přidat
 vpn-import = Importovat VPN…
+vpn-netbird-add = Přidat NetBird…
+vpn-netbird-default = Netbird default
+vpn-netbird-create = Přidat profil
+vpn-netbird-name = Název profilu
+vpn-netbird-url = Adresa serveru správy
+vpn-netbird-switch = Přepnout na tento profil
+vpn-netbird-cancel = Zrušit přihlášení
+vpn-netbird-action-failed = Akce NetBird se nezdařila
+vpn-netbird-close = Zavřít
+vpn-netbird-remove-confirm = Profil NetBird bude odstraněn z tohoto počítače. NetBird může také zrušit registraci zařízení, ale úspěšné odstranění profilu nepotvrzuje zrušení registrace. Pokud je tento profil vybraný, Waft ho v případě potřeby odpojí a vybere výchozí profil, aniž by ho připojil.
 vpn-import-cancel = Zrušit
 vpn-config-filter = Konfigurační soubory VPN
 vpn-remove = Odstranit profil

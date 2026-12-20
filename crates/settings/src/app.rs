@@ -97,6 +97,7 @@ pub async fn setup(
 
     // 8. Connect startup signal (fires only in the primary instance)
     app.connect_startup(move |app| {
+        crate::resources::register_icon_theme();
         // Load custom CSS for drag-and-drop styling
         load_css();
 
@@ -125,18 +126,16 @@ pub async fn setup(
         let client_for_writer = Arc::clone(&client_handle);
         std::thread::spawn(move || {
             while let Ok((action_id, urn, action, params)) = action_rx.recv() {
-                match client_for_writer.lock() {
-                    Ok(guard) => {
-                        if let Some(ref client) = *guard {
-                            client.trigger_action_with_id(urn, &action, params, action_id);
-                        }
-                    }
-                    Err(e) => {
-                        log::warn!("[settings] client handle poisoned during action: {e}");
-                        if let Some(ref client) = *e.into_inner() {
-                            client.trigger_action_with_id(urn, &action, params, action_id);
-                        }
-                    }
+                // Selected-profile removal may disconnect and switch locally
+                // before NetBird's remote deregistration and reconciliation.
+                let timeout_ms = crate::pages::vpn::is_netbird_action(&urn, &action)
+                    .then_some(if action == "remove" { 60_000 } else { 40_000 });
+                let guard = client_for_writer.lock().unwrap_or_else(|e| {
+                    log::warn!("[settings] client handle poisoned during action: {e}");
+                    e.into_inner()
+                });
+                if let Some(ref client) = *guard {
+                    client.trigger_action_with_timeout(urn, &action, params, action_id, timeout_ms);
                 }
             }
             log::debug!("[settings] action writer thread exiting");

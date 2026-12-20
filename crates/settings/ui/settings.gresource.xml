@@ -2,6 +2,8 @@
 <gresources>
   <gresource prefix="/com/waft/settings">
     <file>settings.css</file>
+    <file alias="icons/waft-netbird-symbolic.svg">icons/scalable/apps/waft-netbird-symbolic.svg</file>
+    <file alias="icons/waft-wireguard-symbolic.svg">icons/scalable/apps/waft-wireguard-symbolic.svg</file>
     <file preprocess="xml-stripblanks">page-root.ui</file>
     <file preprocess="xml-stripblanks">settings-shell.ui</file>
     <file preprocess="xml-stripblanks">sidebar.ui</file>

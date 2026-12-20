@@ -141,7 +141,17 @@ The `share` action retrieves the WiFi password via NM's `GetSecrets` D-Bus metho
 id = "networkmanager"
 ```
 
-No plugin-specific configuration options.
+### Direct NetBird support
+
+Waft automatically discovers the local NetBird daemon at `/run/netbird.sock`, including when the daemon starts after Waft. No enable setting is needed. Set `netbird_socket` in the `networkmanager` plugin entry only if your daemon uses a different absolute socket path. Restart the plugin after changing that path.
+
+The VPN list and Settings use the local NetBird daemon directly for profile and tunnel state. Add a profile with **Add → Add NetBird…**; use its detail page to rename it, change its management server while disconnected, switch to it, or remove it. To remove a selected non-default profile, Waft disconnects it if needed and selects `default` without connecting it before deleting the requested profile. NetBird also attempts to deregister the peer at the management server, but its API does not report that outcome. Successful local removal does not confirm remote deregistration. Waft supervises `netbird login --profile <id>` in the desktop user's session, where NetBird attempts to open the user's default browser for SSO. After login Waft sends a profile-targeted `Up` request. Unlike `netbird up --profile`, this path does not create a missing profile. Install NetBird v0.85.1 or later and use profiles owned by the desktop user. The NetBird daemon applies profile ownership and management policy; Waft does not elevate privileges.
+
+Connecting to a different NetBird profile replaces the current NetBird tunnel in both Overview and Settings. Disconnecting a profile during Waft-managed sign-in cancels the sign-in instead of stopping a tunnel. If sign-in fails, times out, or the tunnel cannot start after sign-in, Waft sends a desktop notification.
+
+Direct support is experimental. Do not change the selected profile or delete profiles in another NetBird client while Waft is connecting, switching, disconnecting, or removing a profile. NetBird 0.85.1 does not offer a profile-conditional disconnect, and simultaneous external actions can still race with Waft's checks.
+
+Do not activate a saved NetworkManager NetBird VPN while using direct support. Once Waft successfully discovers NetBird profiles, it hides saved profiles with service ID `org.freedesktop.NetworkManager.netbird` and refuses direct actions if such a connection is active. Without discovery, NetworkManager VPNs behave as before; after discovery, a daemon outage does not hand control back to NetworkManager. Keep NetBird's tunnel interfaces unmanaged in NetworkManager, including any custom interface names. Waft does not edit NetworkManager configuration or delete its saved NetBird profiles. Other NetworkManager VPNs keep their existing controls.
 
 ## Dependencies
 

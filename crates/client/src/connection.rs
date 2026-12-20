@@ -217,12 +217,24 @@ impl WaftClient {
         params: serde_json::Value,
         action_id: Uuid,
     ) -> Uuid {
+        self.trigger_action_with_timeout(urn, action, params, action_id, None)
+    }
+
+    /// Trigger an action with an explicit daemon-side deadline in milliseconds.
+    pub fn trigger_action_with_timeout(
+        &self,
+        urn: waft_protocol::Urn,
+        action: &str,
+        params: serde_json::Value,
+        action_id: Uuid,
+        timeout_ms: Option<u64>,
+    ) -> Uuid {
         let msg = AppMessage::TriggerAction {
             urn,
             action: action.to_string(),
             action_id,
             params,
-            timeout_ms: None,
+            timeout_ms,
         };
         if let Err(e) = self.write_tx.send(msg) {
             log::warn!("[waft-client] failed to send TriggerAction: {e}");

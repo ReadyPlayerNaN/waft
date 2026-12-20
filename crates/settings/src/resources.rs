@@ -20,6 +20,13 @@ pub fn register() {
     });
 }
 
+/// Make the bundled symbolic icons available to IconWidget on this display.
+pub(crate) fn register_icon_theme() {
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::IconTheme::for_display(&display).add_resource_path("/com/waft/settings/icons");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

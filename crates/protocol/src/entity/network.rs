@@ -163,6 +163,8 @@ pub struct Vpn {
     pub state: VpnState,
     #[serde(default)]
     pub vpn_type: VpnType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netbird: Option<NetBirdVpn>,
     /// Autoconnect this profile when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoconnect: Option<bool>,
@@ -184,6 +186,20 @@ pub struct Vpn {
     /// First peer persistent keepalive interval in seconds (0 = off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wg_keepalive: Option<u32>,
+}
+
+/// NetBird-specific settings and operations supported for this profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetBirdVpn {
+    /// None means the daemon did not expose settings for this profile.
+    pub management_url: Option<String>,
+    pub settings_editable: bool,
+    pub profile_mutable: bool,
+    /// Waft is supervising a sign-in for this profile that can be cancelled.
+    #[serde(default)]
+    pub sign_in_pending: bool,
+    /// Human-readable reason why a connection action cannot be offered.
+    pub unavailable_reason: Option<String>,
 }
 
 /// VPN technology type.
@@ -211,6 +227,8 @@ pub enum VpnState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VpnManager {
     pub profile_count: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub netbird_add: bool,
 }
 
 /// A tethering connection profile (child entity of tethering adapter).
@@ -382,6 +400,7 @@ mod tests {
             name: "Work VPN".to_string(),
             state: VpnState::Connected,
             vpn_type: VpnType::Vpn,
+            netbird: None,
             autoconnect: None,
             wg_address: None,
             wg_dns: None,
@@ -401,6 +420,7 @@ mod tests {
             name: "WG Tunnel".to_string(),
             state: VpnState::Disconnected,
             vpn_type: VpnType::Wireguard,
+            netbird: None,
             autoconnect: Some(true),
             wg_address: Some("10.99.99.2/32".to_string()),
             wg_dns: Some("10.99.99.1".to_string()),

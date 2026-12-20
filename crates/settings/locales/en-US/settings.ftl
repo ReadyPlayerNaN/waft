@@ -713,7 +713,18 @@ vpn-disconnecting = Disconnecting…
 
 # VPN page
 settings-vpn = VPN
+vpn-add = Add
 vpn-import = Import VPN…
+vpn-netbird-add = Add NetBird…
+vpn-netbird-default = Netbird default
+vpn-netbird-create = Add Profile
+vpn-netbird-name = Profile Name
+vpn-netbird-url = Management Server URL
+vpn-netbird-switch = Switch to This Profile
+vpn-netbird-cancel = Cancel Sign-In
+vpn-netbird-action-failed = NetBird Action Failed
+vpn-netbird-close = Close
+vpn-netbird-remove-confirm = This removes the NetBird profile from this computer. NetBird may also deregister the device, but successful removal does not confirm that the device was deregistered. If this profile is selected, Waft disconnects it if needed and selects the default profile without connecting it.
 vpn-import-cancel = Cancel
 vpn-config-filter = VPN configuration files
 vpn-remove = Delete profile
