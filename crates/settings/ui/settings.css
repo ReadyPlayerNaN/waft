@@ -69,6 +69,12 @@
     border-radius: 6px;
     padding: 4px;
 }
+.navigation-sidebar row.active-category {
+    background-color: alpha(@accent_bg_color, 0.18);
+    box-shadow: inset 3px 0 @accent_color;
+    font-weight: bold;
+}
+
 .wallpaper-thumbnail.selected {
     border-color: @accent_bg_color;
 }

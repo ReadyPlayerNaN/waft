@@ -90,6 +90,39 @@ impl ActionInfo {
 }
 
 fn schema_from_type_description(type_description: &str) -> JsonSchema {
+    let integer = || JsonSchema {
+        schema_type: Some("integer".into()),
+        ..Default::default()
+    };
+    let pair = |a, b| {
+        JsonSchema::array(JsonSchema {
+            schema_type: Some("array".into()),
+            prefix_items: vec![a, b],
+            min_items: Some(2),
+            max_items: Some(2),
+            ..Default::default()
+        })
+    };
+    let nullable = |s| JsonSchema {
+        any_of: vec![
+            s,
+            JsonSchema {
+                schema_type: Some("null".into()),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    match type_description {
+        "pairs(string,integer)" => return pair(JsonSchema::string(), integer()),
+        "pairs(integer,string)" => return pair(integer(), JsonSchema::string()),
+        "pairs(integer,integer)" => return pair(integer(), integer()),
+        "nullable integer" => return nullable(integer()),
+        "nullable string" => return nullable(JsonSchema::string()),
+        "array of objects" => return JsonSchema::array(JsonSchema::object()),
+        "integer" => return integer(),
+        _ => {}
+    }
     let lower = type_description.to_ascii_lowercase();
     if lower.contains("bool") {
         JsonSchema::boolean()
@@ -182,6 +215,11 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
         }
     }
 
+    const CABLE_PARAMS: &[ParamInfo] = &[
+        req_param("output", "integer", "Output port serial"),
+        req_param("input", "integer", "Input port serial"),
+    ];
+    const PRESET_NAME: &[ParamInfo] = &[req_param("name", "string", "Preset name")];
     static REGISTRY: &[EntityTypeInfo] = &[
         // ── accounts ──
         EntityTypeInfo {
@@ -328,21 +366,57 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                 prop("current_title", "string", "Title of the focused window"),
                 prop("idle", "bool", "Whether the session is currently idle"),
                 prop("locked", "bool", "Whether the session is currently locked"),
-                prop("today_active_seconds", "u64", "Active time today in seconds"),
-                prop("today_work_seconds", "u64", "Work-categorized active time today in seconds"),
+                prop(
+                    "today_active_seconds",
+                    "u64",
+                    "Active time today in seconds",
+                ),
+                prop(
+                    "today_work_seconds",
+                    "u64",
+                    "Work-categorized active time today in seconds",
+                ),
                 prop("idle_threshold_s", "u64", "Idle threshold in seconds"),
-                prop("log_titles", "bool", "Whether title changes segment the log"),
+                prop(
+                    "log_titles",
+                    "bool",
+                    "Whether title changes segment the log",
+                ),
                 prop("retention_days", "u64", "Log retention period in days"),
                 prop("work_apps", "array", "app_ids classified as work"),
             ],
             actions: &[
                 action("toggle", "Toggle tracking on/off"),
-                action_p("add-work-app", "Classify an app as work", &[param("app_id", "string", "app_id to classify")]),
-                action_p("remove-work-app", "Remove the work classification of an app", &[param("app_id", "string", "app_id to reclassify")]),
-                action_p("set-enabled", "Enable or disable tracking", &[param("enabled", "bool", "New state")]),
-                action_p("set-idle-threshold", "Set the idle threshold", &[param("seconds", "u64", "Idle threshold in seconds")]),
-                action_p("set-log-titles", "Toggle title segmentation", &[param("log_titles", "bool", "New state")]),
-                action_p("set-retention-days", "Set log retention", &[param("days", "u64", "Retention in days")]),
+                action_p(
+                    "add-work-app",
+                    "Classify an app as work",
+                    &[param("app_id", "string", "app_id to classify")],
+                ),
+                action_p(
+                    "remove-work-app",
+                    "Remove the work classification of an app",
+                    &[param("app_id", "string", "app_id to reclassify")],
+                ),
+                action_p(
+                    "set-enabled",
+                    "Enable or disable tracking",
+                    &[param("enabled", "bool", "New state")],
+                ),
+                action_p(
+                    "set-idle-threshold",
+                    "Set the idle threshold",
+                    &[param("seconds", "u64", "Idle threshold in seconds")],
+                ),
+                action_p(
+                    "set-log-titles",
+                    "Toggle title segmentation",
+                    &[param("log_titles", "bool", "New state")],
+                ),
+                action_p(
+                    "set-retention-days",
+                    "Set log retention",
+                    &[param("days", "u64", "Retention in days")],
+                ),
             ],
         },
         EntityTypeInfo {
@@ -350,9 +424,11 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
             domain: "activity",
             description: "Project containers from [[projects]] config (watched live)",
             urn_pattern: "{plugin}/project-config/{id}",
-            properties: &[
-                prop("projects", "array", "Project container entries (name, workspace, browser, env)"),
-            ],
+            properties: &[prop(
+                "projects",
+                "array",
+                "Project container entries (name, workspace, browser, env)",
+            )],
             actions: &[],
         },
         // ── ai ──
@@ -622,7 +698,85 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                 ),
             ],
         },
-        // ── bluetooth ──
+        EntityTypeInfo {
+            entity_type: super::audio::GRAPH_ENTITY_TYPE,
+            domain: "audio",
+            description: "Live audio ports, cables and routing presets",
+            urn_pattern: "{plugin}/audio-graph/live",
+            properties: &[
+                prop(
+                    "ports",
+                    "array of objects",
+                    "Node and channel sockets keyed by object serial",
+                ),
+                prop(
+                    "cables",
+                    "pairs(integer,integer)",
+                    "Output/input port serial pairs",
+                ),
+                prop("presets", "array", "Saved preset names"),
+                opt_prop("active", "nullable string", "Active preset"),
+            ],
+            actions: &[
+                action_p("connect", "Connect ports", CABLE_PARAMS),
+                action_p("disconnect", "Disconnect ports", CABLE_PARAMS),
+                action_p(
+                    "save-preset",
+                    "Save named endpoint routes",
+                    &[
+                        req_param("name", "string", "Preset name"),
+                        param("connections", "array", "Pinned connections"),
+                        param("cables", "bool", "Capture exact cables"),
+                        param("auto", "bool", "Recall automatically"),
+                    ],
+                ),
+                action_p("apply-preset", "Recall a named preset", PRESET_NAME),
+                action_p("delete-preset", "Remove a named preset", PRESET_NAME),
+            ],
+        },
+        EntityTypeInfo {
+            entity_type: super::audio::MIXER_ENTITY_TYPE,
+            domain: "audio",
+            description: "Application stream or device channel mixer",
+            urn_pattern: "{plugin}/audio-mixer/{track}",
+            properties: &[
+                prop("kind", "string", "Pulse object type"),
+                prop("name", "string", "Display label"),
+                prop(
+                    "channels",
+                    "pairs(string,integer)",
+                    "Ordered channel names and raw gains; 65536 is unity",
+                ),
+                prop("muted", "bool", "Mute state"),
+                opt_prop("destination", "nullable integer", "Current device index"),
+                prop(
+                    "destinations",
+                    "pairs(integer,string)",
+                    "Compatible devices",
+                ),
+                prop("writable", "bool", "Volume is writable"),
+            ],
+            actions: &[
+                action_p(
+                    "set-channel",
+                    "Change one channel",
+                    &[
+                        req_param("channel", "string", "Channel name"),
+                        req_param("gain", "integer", "Pulse gain"),
+                    ],
+                ),
+                action_p(
+                    "move",
+                    "Move stream",
+                    &[req_param("destination", "integer", "Device index")],
+                ),
+                action_p(
+                    "set-muted",
+                    "Set mute state",
+                    &[req_param("muted", "bool", "Muted")],
+                ),
+            ],
+        },
         EntityTypeInfo {
             entity_type: super::bluetooth::BluetoothAdapter::ENTITY_TYPE,
             domain: "bluetooth",
@@ -1052,7 +1206,11 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
             description: "Aggregate airplane-mode state across all radios",
             urn_pattern: "{plugin}/airplane-mode/{id}",
             properties: &[
-                prop("enabled", "bool", "Every present radio is software-disabled"),
+                prop(
+                    "enabled",
+                    "bool",
+                    "Every present radio is software-disabled",
+                ),
                 prop(
                     "any_hardware_killed",
                     "bool",
@@ -1076,7 +1234,10 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
             ],
             actions: &[
                 action("enable", "Enable all present radios (leave airplane mode)"),
-                action("disable", "Disable all present radios (enter airplane mode)"),
+                action(
+                    "disable",
+                    "Disable all present radios (enter airplane mode)",
+                ),
             ],
         },
         EntityTypeInfo {
@@ -1144,8 +1305,16 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                     "enum(vpn, wireguard)",
                     "Connection technology type",
                 ),
-                prop("netbird", "object", "NetBird management URL and profile capabilities (optional)"),
-                prop("autoconnect", "bool", "Autoconnect when available (optional)"),
+                prop(
+                    "netbird",
+                    "object",
+                    "NetBird management URL and profile capabilities (optional)",
+                ),
+                prop(
+                    "autoconnect",
+                    "bool",
+                    "Autoconnect when available (optional)",
+                ),
                 prop(
                     "wg_address",
                     "string",
@@ -1156,11 +1325,15 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                     "string",
                     "WireGuard DNS servers, whitespace separated (optional)",
                 ),
-                prop("wg_mtu", "u32", "WireGuard interface MTU, 0 = auto (optional)"),
+                prop(
+                    "wg_mtu",
+                    "u32",
+                    "WireGuard interface MTU, 0 = auto (optional)",
+                ),
                 prop(
                     "wg_endpoint",
                     "string",
-                    "WireGuard peer endpoint, host:port (optional)"
+                    "WireGuard peer endpoint, host:port (optional)",
                 ),
                 prop(
                     "wg_allowed_ips",
@@ -1177,8 +1350,14 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                 action("connect", "Connect to the VPN"),
                 action("disconnect", "Disconnect from the VPN"),
                 action("switch", "Explicitly switch to this NetBird profile"),
-                action("cancel-sign-in", "Cancel a Waft-supervised NetBird sign-in without disconnecting a tunnel"),
-                action("remove", "Remove this NetBird profile by its stable entity ID"),
+                action(
+                    "cancel-sign-in",
+                    "Cancel a Waft-supervised NetBird sign-in without disconnecting a tunnel",
+                ),
+                action(
+                    "remove",
+                    "Remove this NetBird profile by its stable entity ID",
+                ),
                 action_p(
                     "update-settings",
                     "Update settings supported by the VPN backend",
@@ -1198,16 +1377,8 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
                         ),
                         param("mtu", "u32", "Interface MTU, 0 = auto"),
                         param("endpoint", "string", "Peer endpoint, host:port"),
-                        param(
-                            "allowed_ips",
-                            "string",
-                            "Peer allowed IPs, comma separated",
-                        ),
-                        param(
-                            "keepalive",
-                            "u32",
-                            "Persistent keepalive seconds, 0 = off",
-                        ),
+                        param("allowed_ips", "string", "Peer allowed IPs, comma separated"),
+                        param("keepalive", "u32", "Persistent keepalive seconds, 0 = off"),
                     ],
                 ),
             ],
@@ -1219,7 +1390,11 @@ pub fn all_entity_types() -> &'static [EntityTypeInfo] {
             urn_pattern: "{plugin}/vpn-manager/host",
             properties: &[
                 prop("profile_count", "u32", "Number of saved VPN profiles"),
-                prop("netbird_add", "bool", "New NetBird profiles can be created (optional)"),
+                prop(
+                    "netbird_add",
+                    "bool",
+                    "New NetBird profiles can be created (optional)",
+                ),
             ],
             actions: &[
                 action_p(
@@ -1786,6 +1961,8 @@ mod tests {
             super::super::app::ENTITY_TYPE,
             super::super::audio::CARD_ENTITY_TYPE,
             super::super::audio::ENTITY_TYPE,
+            super::super::audio::GRAPH_ENTITY_TYPE,
+            super::super::audio::MIXER_ENTITY_TYPE,
             super::super::bluetooth::BluetoothAdapter::ENTITY_TYPE,
             super::super::bluetooth::BluetoothDevice::ENTITY_TYPE,
             super::super::calendar::ENTITY_TYPE,

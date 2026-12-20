@@ -54,15 +54,17 @@ struct SidebarItem {
 }
 
 /// A group of sidebar items under a category header.
-struct SidebarCategory {
-    label: String,
+pub(crate) struct SidebarCategory {
+    pub id: &'static str,
+    pub label: String,
     items: Vec<SidebarItem>,
 }
 
 /// Returns the category layout for the sidebar.
-fn categories() -> Vec<SidebarCategory> {
+pub(crate) fn categories() -> Vec<SidebarCategory> {
     vec![
         SidebarCategory {
+            id: "connectivity",
             label: t("sidebar-connectivity"),
             items: vec![
                 SidebarItem {
@@ -98,6 +100,7 @@ fn categories() -> Vec<SidebarCategory> {
             ],
         },
         SidebarCategory {
+            id: "visual",
             label: t("sidebar-visual"),
             items: vec![
                 SidebarItem {
@@ -127,14 +130,39 @@ fn categories() -> Vec<SidebarCategory> {
             ],
         },
         SidebarCategory {
-            label: t("sidebar-feedback"),
+            id: "audio",
+            label: t("settings-audio"),
             items: vec![
                 SidebarItem {
-                    page_id: "audio",
-                    title: t("settings-audio"),
-                    icon: "audio-volume-high-symbolic",
+                    page_id: "audio-output",
+                    title: t("audio-output-devices"),
+                    icon: "audio-speakers-symbolic",
                     visible: true,
                 },
+                SidebarItem {
+                    page_id: "audio-input",
+                    title: t("audio-input-devices"),
+                    icon: "audio-input-microphone-symbolic",
+                    visible: true,
+                },
+                SidebarItem {
+                    page_id: "audio-streams",
+                    title: t("audio-streams"),
+                    icon: "multimedia-volume-control-symbolic",
+                    visible: true,
+                },
+                SidebarItem {
+                    page_id: "audio-patchbay",
+                    title: t("patchbay-title"),
+                    icon: "preferences-system-symbolic",
+                    visible: true,
+                },
+            ],
+        },
+        SidebarCategory {
+            id: "feedback",
+            label: t("sidebar-feedback"),
+            items: vec![
                 SidebarItem {
                     page_id: "notifications",
                     title: t("settings-notifications"),
@@ -150,6 +178,7 @@ fn categories() -> Vec<SidebarCategory> {
             ],
         },
         SidebarCategory {
+            id: "inputs",
             label: t("sidebar-inputs"),
             items: vec![
                 SidebarItem {
@@ -167,6 +196,7 @@ fn categories() -> Vec<SidebarCategory> {
             ],
         },
         SidebarCategory {
+            id: "info",
             label: t("sidebar-info"),
             items: vec![SidebarItem {
                 page_id: "weather",
@@ -176,6 +206,7 @@ fn categories() -> Vec<SidebarCategory> {
             }],
         },
         SidebarCategory {
+            id: "system",
             label: t("sidebar-system"),
             items: vec![
                 SidebarItem {
@@ -223,6 +254,7 @@ fn categories() -> Vec<SidebarCategory> {
             ],
         },
         SidebarCategory {
+            id: "automation",
             label: t("sidebar-automation"),
             items: vec![SidebarItem {
                 page_id: "scheduled-tasks",
@@ -234,6 +266,241 @@ fn categories() -> Vec<SidebarCategory> {
     ]
 }
 
+pub(crate) fn navigation_row(id: &str, title: &str, icon: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .activatable(true)
+        .action_name("app.navigate-to")
+        .action_target(&id.to_variant())
+        .build();
+    row.add_prefix(IconWidget::from_name(icon, 18).widget());
+    row.add_suffix(IconWidget::from_name("go-next-symbolic", 16).widget());
+    row
+}
+
+/// Current state, reconciled in place when a provider changes or disappears.
+pub(crate) fn category_overview(
+    id: &str,
+    store: &Rc<waft_client::EntityStore>,
+    cb: &waft_client::EntityActionCallback,
+) -> gtk::Box {
+    // Detail pages own search targets; overview instances must not replace them.
+    let index = Rc::new(RefCell::new(SearchIndex::new()));
+    use waft_protocol::entity::{
+        bluetooth, display, keyboard, notification, power, session, weather,
+    };
+    let root = crate::page_layout::page_root();
+    let group = adw::PreferencesGroup::new();
+    root.append(&group);
+    macro_rules! summary {
+        ($label:expr, $entity:ty, $kind:expr, $format:expr) => {{
+            let row = adw::ActionRow::builder()
+                .title(t($label))
+                .subtitle(t("providers-unavailable"))
+                .use_markup(false)
+                .build();
+            group.add(&row);
+            crate::subscription::subscribe_entities::<$entity, _>(store, $kind, move |entities| {
+                let mut values: Vec<String> =
+                    entities.into_iter().map(|(_, v)| v).map($format).collect();
+                values.sort();
+                values.dedup();
+                row.set_subtitle(&if values.is_empty() {
+                    t("providers-unavailable")
+                } else {
+                    values.join(" · ")
+                });
+            });
+        }};
+    }
+    let state = |on| {
+        t(if on {
+            "windows-enabled"
+        } else {
+            "wifi-ip-disabled"
+        })
+    };
+    match id {
+        "connectivity" => {
+            use waft_protocol::entity::network;
+            summary!(
+                "sidebar-connectivity",
+                network::NetworkAdapter,
+                network::ADAPTER_ENTITY_TYPE,
+                |v| format!(
+                    "{} — {}",
+                    v.name,
+                    t(if v.connected {
+                        "bt-connected"
+                    } else {
+                        "bt-disconnected"
+                    })
+                )
+            );
+        }
+        "visual" => {
+            summary!(
+                "settings-display",
+                display::DisplayOutput,
+                display::DISPLAY_OUTPUT_ENTITY_TYPE,
+                move |v| format!("{} — {}", v.name, state(v.enabled))
+            );
+        }
+        "feedback" => summary!(
+            "notif-dnd",
+            notification::Dnd,
+            notification::DND_ENTITY_TYPE,
+            move |v| state(v.active)
+        ),
+        "inputs" => {}
+        "info" => summary!(
+            "settings-weather",
+            weather::Weather,
+            weather::ENTITY_TYPE,
+            |v| format!("{:.1} °C", v.temperature)
+        ),
+        "system" => {
+            summary!(
+                "power-battery-section",
+                power::Battery,
+                power::ENTITY_TYPE,
+                |v| format!("{:.0} %", v.percentage)
+            );
+            summary!(
+                "settings-power",
+                power::PowerProfile,
+                power::POWER_PROFILE_ENTITY_TYPE,
+                |v| v.active_profile
+            );
+        }
+        "automation" => summary!(
+            "settings-scheduled-tasks",
+            session::UserTimer,
+            session::USER_TIMER_ENTITY_TYPE,
+            move |v| format!("{} — {}", v.name, state(v.active))
+        ),
+        _ => unreachable!("unknown settings category"),
+    }
+    match id {
+        "feedback" => {
+            root.remove(&group);
+            root.append(
+                &crate::notifications::dnd_section::DndSection::new(store, cb, &index).root,
+            );
+            root.append(
+                &crate::notifications::active_profile_section::ActiveProfileSection::new(
+                    store, cb, &index,
+                )
+                .root,
+            );
+            root.append(
+                &crate::sounds::defaults_section::DefaultsSection::new(store, cb, &index).root,
+            );
+        }
+        "visual" => root.append(
+            &crate::display::dark_mode_section::DarkModeSection::new(store, cb, &index, None).root,
+        ),
+        "system" => {
+            root.remove(&group);
+            root.append(&crate::pages::power::PowerPage::new(store, cb, &index).root);
+        }
+        "info" => {
+            root.remove(&group);
+            root.append(&crate::pages::weather::WeatherPage::new(store, cb, &index).root);
+        }
+        "automation" => {
+            root.remove(&group);
+            root.append(&crate::pages::scheduler::SchedulerPage::new(store, cb, &index).root);
+        }
+        "inputs" | "connectivity" => {
+            let keyboard = id == "inputs";
+            let actions = adw::PreferencesGroup::builder()
+                .title(t("category-quick-settings"))
+                .build();
+            root.append(&actions);
+            let tracked = Rc::new(RefCell::new(std::collections::HashMap::new()));
+            let cb = cb.clone();
+            let refresh = move |targets: Vec<(waft_protocol::Urn, String, bool)>| {
+                let mut rows = tracked.borrow_mut();
+                rows.retain(|urn, row| {
+                    if targets.iter().any(|(u, _, _)| u == urn) {
+                        true
+                    } else {
+                        actions.remove(row);
+                        false
+                    }
+                });
+                for (urn, label, enabled) in targets {
+                    let row = rows.entry(urn.clone()).or_insert_with(|| {
+                        let row = adw::ActionRow::builder()
+                            .use_markup(false)
+                            .activatable(true)
+                            .build();
+                        let button = gtk::Button::builder()
+                            .label(t(if keyboard {
+                                "category-next-layout"
+                            } else {
+                                "category-toggle-power"
+                            }))
+                            .valign(gtk::Align::Center)
+                            .build();
+                        row.add_suffix(&button);
+                        row.set_activatable_widget(Some(&button));
+                        let cb = cb.clone();
+                        button.connect_clicked(move |_| {
+                            cb(
+                                urn.clone(),
+                                if keyboard { "cycle" } else { "toggle-power" }.into(),
+                                serde_json::Value::Null,
+                            );
+                        });
+                        actions.add(&row);
+                        row
+                    });
+                    row.set_title(&t(if keyboard {
+                        "kb-active-layout"
+                    } else {
+                        "settings-bluetooth"
+                    }));
+                    row.set_subtitle(&label);
+                    row.set_sensitive(enabled);
+                }
+                actions.set_visible(!rows.is_empty());
+            };
+            refresh(vec![]);
+            if keyboard {
+                crate::subscription::subscribe_entities::<keyboard::KeyboardLayout, _>(
+                    store,
+                    keyboard::ENTITY_TYPE,
+                    move |v| {
+                        refresh(
+                            v.into_iter()
+                                .map(|(u, l)| (u, l.current, l.available.len() > 1))
+                                .collect(),
+                        )
+                    },
+                );
+            } else {
+                crate::subscription::subscribe_entities::<bluetooth::BluetoothAdapter, _>(
+                    store,
+                    bluetooth::BluetoothAdapter::ENTITY_TYPE,
+                    move |v| {
+                        refresh(
+                            v.into_iter()
+                                .map(|(u, a)| {
+                                    (u, format!("{} · {}", a.name, state(a.powered)), true)
+                                })
+                                .collect(),
+                        )
+                    },
+                );
+            }
+        }
+        _ => {}
+    }
+    root
+}
+
 /// Category sidebar widget with integrated search.
 pub struct Sidebar {
     pub root: gtk::Box,
@@ -242,6 +509,7 @@ pub struct Sidebar {
     wifi_row: adw::ActionRow,
     wired_row: adw::ActionRow,
     vpn_row: adw::ActionRow,
+    headers: Vec<adw::ActionRow>,
     list_boxes: Vec<gtk::ListBox>,
     search_index: Rc<RefCell<SearchIndex>>,
 }
@@ -280,19 +548,22 @@ impl Sidebar {
         let mut wired_row_slot: Option<adw::ActionRow> = None;
         let mut vpn_row_slot: Option<adw::ActionRow> = None;
 
-        for (cat_idx, category) in categories().into_iter().enumerate() {
-            // Category header label
-            let label = gtk::Label::builder()
-                .label(&category.label)
-                .css_classes(["heading"])
-                .halign(gtk::Align::Start)
-                .margin_start(12)
-                .margin_bottom(4)
+        let mut headers = Vec::new();
+        let sections = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["navigation-sidebar"])
+            .build();
+        categories_box.append(&sections);
+        for category in categories() {
+            let header = adw::ActionRow::builder()
+                .activatable(true)
+                .title(&category.label)
+                .action_name("app.navigate-to")
+                .action_target(&category.id.to_variant())
                 .build();
-            if cat_idx > 0 {
-                label.set_margin_top(12);
-            }
-            categories_box.append(&label);
+            header.add_prefix(IconWidget::from_name(category.items[0].icon, 18).widget());
+            header.set_widget_name(category.id);
+            sections.append(&header);
 
             // ListBox for this category's items
             let list_box = gtk::ListBox::builder()
@@ -325,13 +596,33 @@ impl Sidebar {
                 list_box.append(&row);
             }
 
-            categories_box.append(&list_box);
+            let nested = gtk::ListBoxRow::builder()
+                .activatable(false)
+                .selectable(false)
+                .visible(false)
+                .child(&list_box)
+                .build();
+            let chevron = IconWidget::from_name("go-next-symbolic", 16);
+            let expanded = IconWidget::from_name("pan-down-symbolic", 16);
+            header.add_suffix(chevron.widget());
+            header.add_suffix(expanded.widget());
+            nested
+                .bind_property("visible", expanded.widget(), "visible")
+                .sync_create()
+                .build();
+            nested
+                .bind_property("visible", chevron.widget(), "visible")
+                .invert_boolean()
+                .sync_create()
+                .build();
+            sections.append(&nested);
+            headers.push(header);
             list_boxes.push(list_box);
         }
 
         // Wire up cross-group selection for each ListBox
         for (i, list_box) in list_boxes.iter().enumerate() {
-            let all_boxes = list_boxes.clone();
+            let all_boxes: Vec<_> = list_boxes.iter().map(|b| b.downgrade()).collect();
             let selecting = selecting.clone();
             let cb = output_cb.clone();
 
@@ -342,7 +633,9 @@ impl Sidebar {
                 if let Some(row) = row {
                     selecting.set(true);
                     for (j, other) in all_boxes.iter().enumerate() {
-                        if i != j {
+                        if i != j
+                            && let Some(other) = other.upgrade()
+                        {
                             other.select_row(gtk::ListBoxRow::NONE);
                         }
                     }
@@ -357,13 +650,6 @@ impl Sidebar {
                     }
                 }
             });
-        }
-
-        // Select Bluetooth (first row of first category) by default
-        if let Some(first_box) = list_boxes.first()
-            && let Some(first_row) = first_box.row_at_index(0)
-        {
-            first_box.select_row(Some(&first_row));
         }
 
         // -- Wire search --
@@ -445,8 +731,8 @@ impl Sidebar {
 
             // Wire search result selection
             let cb_for_results = output_cb.clone();
-            let search_bar_ref = search_bar.clone();
-            let search_entry_ref = search_entry.clone();
+            let search_bar_ref = search_bar.downgrade();
+            let search_entry_ref = search_entry.downgrade();
             results_ref.connect_output(move |output| {
                 let SearchResultsOutput::Selected {
                     page_id,
@@ -456,8 +742,12 @@ impl Sidebar {
                 } = output;
 
                 // Clear search and dismiss
-                search_entry_ref.set_text("");
-                search_bar_ref.set_search_mode(false);
+                if let Some(entry) = search_entry_ref.upgrade() {
+                    entry.set_text("");
+                }
+                if let Some(bar) = search_bar_ref.upgrade() {
+                    bar.set_search_mode(false);
+                }
 
                 if let Some(ref callback) = *cb_for_results.borrow() {
                     callback(SidebarOutput::SearchSelected {
@@ -469,8 +759,7 @@ impl Sidebar {
                 }
             });
 
-            // Keep results_ref alive
-            std::mem::forget(results_ref);
+            // The search-entry callbacks own the results for their lifetime.
         }
 
         let wifi_row = wifi_row_slot.expect("WiFi row must exist in category definitions");
@@ -484,6 +773,7 @@ impl Sidebar {
             wifi_row,
             wired_row,
             vpn_row,
+            headers,
             list_boxes,
             search_index,
         }
@@ -552,13 +842,40 @@ impl Sidebar {
     /// callback fires and both the stack and the content header title update.
     /// If the row is already selected (e.g. "bluetooth" on first launch), GTK
     /// will not re-emit `row-selected`, making this effectively a no-op.
+    fn expand_only(&self, selected: &gtk::ListBox) {
+        for (header, list) in self.headers.iter().zip(&self.list_boxes) {
+            if list == selected {
+                header.add_css_class("active-category");
+            } else {
+                header.remove_css_class("active-category");
+            }
+            if let Some(row) = list.parent() {
+                row.set_visible(list == selected);
+            }
+        }
+    }
+
     pub fn navigate_to(&self, page_id: &str) {
-        for list_box in &self.list_boxes {
+        for (header, list_box) in self.headers.iter().zip(&self.list_boxes) {
+            if header.widget_name() == page_id {
+                self.expand_only(list_box);
+                for b in &self.list_boxes {
+                    b.unselect_all();
+                }
+                if let Some(cb) = self.output_cb.borrow().as_ref() {
+                    cb(SidebarOutput::Selected {
+                        page_id: page_id.into(),
+                        title: header.title().into(),
+                    });
+                }
+                return;
+            }
             let mut idx = 0;
             while let Some(row) = list_box.row_at_index(idx) {
                 if let Some(action_row) = row.downcast_ref::<adw::ActionRow>()
                     && action_row.widget_name() == page_id
                 {
+                    self.expand_only(list_box);
                     list_box.select_row(Some(&row));
                     return;
                 }

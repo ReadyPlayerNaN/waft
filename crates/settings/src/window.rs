@@ -14,6 +14,7 @@ use waft_protocol::Urn;
 use waft_protocol::entity::network::{ADAPTER_ENTITY_TYPE, AdapterKind, NetworkAdapter};
 
 use crate::i18n::t;
+use crate::pages::activity::ActivityPage;
 use crate::pages::appearance::AppearancePage;
 use crate::pages::audio::AudioPage;
 use crate::pages::bluetooth::BluetoothPage;
@@ -25,12 +26,11 @@ use crate::pages::notifications::NotificationsPage;
 use crate::pages::online_accounts::OnlineAccountsPage;
 use crate::pages::plugins::PluginsPage;
 use crate::pages::power::PowerPage;
-use crate::pages::activity::ActivityPage;
+use crate::pages::projects::ProjectsPage;
 use crate::pages::providers::ProvidersPage;
 use crate::pages::scheduler::SchedulerPage;
 use crate::pages::services::ServicesPage;
 use crate::pages::sounds::SoundsPage;
-use crate::pages::projects::ProjectsPage;
 use crate::pages::startup::StartupPage;
 use crate::pages::vpn::VpnPage;
 use crate::pages::wallpaper::WallpaperPage;
@@ -116,7 +116,7 @@ impl SettingsWindow {
             .expect("settings-shell.ui must contain content_slot");
 
         // -- Sidebar --
-        let sidebar = Sidebar::new(search_index.clone());
+        let sidebar = Rc::new(Sidebar::new(search_index.clone()));
         let sidebar_header = adw::HeaderBar::new();
 
         // Search toggle button in sidebar header
@@ -203,7 +203,19 @@ impl SettingsWindow {
         // Phase 1: Register section/input-level search entries (strings only, no widgets).
         {
             let mut idx = search_index.borrow_mut();
-            AudioPage::register_search(&mut idx);
+            for cat in crate::sidebar::categories() {
+                if cat.id != "audio" {
+                    idx.add_page(cat.id, &cat.label, cat.id);
+                }
+            }
+            for (id, key) in [
+                ("audio-input", "audio-input-devices"),
+                ("audio-output", "audio-output-devices"),
+                ("audio-patchbay", "patchbay-title"),
+                ("audio-streams", "audio-streams"),
+            ] {
+                idx.add_page(id, &t(key), key);
+            }
             BluetoothPage::register_search(&mut idx);
             WiFiPage::register_search(&mut idx);
             WiredPage::register_search(&mut idx);
@@ -257,7 +269,30 @@ impl SettingsWindow {
                 }};
             }
 
-            entity_page_factory!(f, "audio", AudioPage);
+            for cat in crate::sidebar::categories()
+                .into_iter()
+                .filter(|c| c.id != "audio")
+            {
+                let es = entity_store.clone();
+                f.insert(cat.id.into(), {
+                    let cb = action_callback.clone();
+                    Box::new(move || clamped(&crate::sidebar::category_overview(cat.id, &es, &cb)))
+                });
+            }
+            for id in [
+                "audio",
+                "audio-input",
+                "audio-output",
+                "audio-patchbay",
+                "audio-streams",
+            ] {
+                let es = entity_store.clone();
+                let ac = action_callback.clone();
+                f.insert(
+                    id.into(),
+                    Box::new(move || clamped(&AudioPage::page(id, &es, &ac))),
+                );
+            }
             entity_page_factory!(f, "bluetooth", BluetoothPage);
             entity_page_factory!(f, "wired", WiredPage);
             entity_page_factory!(f, "weather", WeatherPage);
@@ -390,7 +425,7 @@ impl SettingsWindow {
 
         // Deferred pages: construct eagerly if they are the initial page,
         // otherwise build on first navigation (sidebar callback or idle).
-        let default_page = initial_page.unwrap_or("bluetooth");
+        let default_page = initial_page.unwrap_or("connectivity");
         if stack.child_by_name(default_page).is_none() {
             if let Some(factory) = factories.borrow_mut().remove(default_page) {
                 let widget = factory();
@@ -458,7 +493,11 @@ impl SettingsWindow {
         let display_page_for_cb = display_page_ref.clone();
         let action_callback_for_cb = action_callback.clone();
         let search_index_ref = search_index.clone();
+        let split_for_selection = split_view.downgrade();
         sidebar.connect_output(move |output| {
+            if let Some(split) = split_for_selection.upgrade() {
+                split.set_show_content(true);
+            }
             let (new_page_id, new_title) = match output {
                 SidebarOutput::Selected { page_id, title } => {
                     log::debug!("[settings] sidebar selected: {page_id} ({title})");
@@ -524,7 +563,7 @@ impl SettingsWindow {
             content_page.set_title(&new_title);
             root_nav_page_ref.set_title(&new_title);
             stack_ref.set_visible_child_name(&new_page_id);
-            if new_page_id == "audio" {
+            if new_page_id == "audio" || new_page_id.starts_with("audio-") {
                 request_audio_refresh(&action_callback_for_cb);
             }
             *current_page_ref.borrow_mut() = new_page_id;
@@ -538,7 +577,7 @@ impl SettingsWindow {
 
         // Move sidebar into Rc for shared access across action handler and WiFi
         // visibility subscription.
-        let sidebar_ref = Rc::new(sidebar);
+        let sidebar_ref = sidebar;
 
         // Register navigate-to action on the app for single-instance page navigation.
         // When waft-settings is already running, a second invocation forwards --page
@@ -634,13 +673,17 @@ impl SettingsWindow {
             .expect("application-window.ui must contain window");
         window.set_application(Some(app));
         window.set_title(Some(&t("settings-window-title")));
+        let compact = adw::Breakpoint::new(
+            adw::BreakpointCondition::parse("max-width: 700sp").expect("valid breakpoint"),
+        );
+        compact.add_setter(&split_view, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(compact);
         window.set_content(Some(&split_view));
 
         // Set search bar key capture widget to window for type-to-search
         sidebar_ref.search_bar.set_key_capture_widget(Some(&window));
 
-        // Prevent sidebar from being dropped
-        std::mem::forget(sidebar_ref);
+        // The app navigation action retains the sidebar.
 
         Self { window }
     }

@@ -25,10 +25,12 @@ pub fn subscribe_entities<E, F>(
 {
     // 1. Future updates
     {
-        let store = entity_store.clone();
+        let store = Rc::downgrade(entity_store);
         let cb = callback.clone();
         entity_store.subscribe_type(entity_type, move || {
-            cb(store.get_entities_typed(entity_type));
+            if let Some(store) = store.upgrade() {
+                cb(store.get_entities_typed(entity_type));
+            }
         });
     }
 
@@ -58,9 +60,10 @@ pub fn subscribe_dual_entities<E1, E2, F>(
 {
     // Subscribe to first entity type
     {
-        let store = entity_store.clone();
+        let store = Rc::downgrade(entity_store);
         let cb = callback.clone();
         entity_store.subscribe_type(entity_type_1, move || {
+            let Some(store) = store.upgrade() else { return };
             let e1 = store.get_entities_typed(entity_type_1);
             let e2 = store.get_entities_typed(entity_type_2);
             cb(e1, e2);
@@ -69,9 +72,10 @@ pub fn subscribe_dual_entities<E1, E2, F>(
 
     // Subscribe to second entity type
     {
-        let store = entity_store.clone();
+        let store = Rc::downgrade(entity_store);
         let cb = callback.clone();
         entity_store.subscribe_type(entity_type_2, move || {
+            let Some(store) = store.upgrade() else { return };
             let e1 = store.get_entities_typed(entity_type_1);
             let e2 = store.get_entities_typed(entity_type_2);
             cb(e1, e2);

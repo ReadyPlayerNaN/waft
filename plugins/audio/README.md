@@ -88,6 +88,14 @@ Uses the `pactl` command-line tool to interact with PulseAudio or PipeWire-Pulse
 - `pactl load-module` / `pactl unload-module` -- virtual device module management
 - `pactl list modules short` -- list loaded modules for startup reconciliation
 
+### Native PipeWire patchbay (`audio-graph`)
+
+In **Settings → Audio**, select an output socket and then an input socket to toggle that cable. This edits the live graph, not the default playback or capture device. The native backend writes the configured WirePlumber default separately and observes the effective default from metadata.
+
+**Save routing preset** records endpoint routes. By default a hardware endpoint is matched using its available identity (Bluetooth address or serial, model, label and direction), not the PipeWire object ID, USB port or Bluetooth adapter. **Match this device’s connection** additionally requires its reported connection path. Enable exact connections to capture intermediate nodes and port names instead of reconstructing routes between endpoints. A preset can reconnect existing bus ports; it does not install or launch third-party bus software.
+
+Automatic recall is opt-in per hardware setup. An unrecognized setup does not by itself select a different preset. Missing endpoints can join later; live manual edits are not continually reversed. Presets are stored under `$XDG_CONFIG_HOME/waft/audio-patchbay.json` (normally `~/.config/waft/audio-patchbay.json`). Once started, the audio plugin stays active for background recall with Settings closed.
+
 ## Dependencies
 
 - **pactl** -- PulseAudio command-line tool (also works with PipeWire-Pulse); preferred backend

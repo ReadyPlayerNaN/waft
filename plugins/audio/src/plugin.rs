@@ -45,18 +45,22 @@ enum AudioBackend {
 
 #[derive(Clone, Default)]
 struct AudioState {
+    mixer: crate::mixer::Tracks,
     output_devices: Vec<pactl::AudioDevice>,
     default_output: Option<String>,
     input_devices: Vec<pactl::AudioDevice>,
     default_input: Option<String>,
     available: bool,
     backend: AudioBackend,
+    graph: entity::audio::AudioGraph,
+    presets: crate::routing_presets::Presets,
     /// Raw sink info for building card entities.
     sinks: Vec<SinkInfo>,
     /// Raw source info for building card entities.
     sources: Vec<SourceInfo>,
     /// Card info for building card entities.
     cards: Vec<CardInfo>,
+    native_cards: std::collections::BTreeMap<String, entity::audio::AudioCard>,
     /// Card port map for display labels.
     card_ports: CardPortMap,
     /// Waft-managed virtual devices.
@@ -91,6 +95,10 @@ impl AudioPlugin {
                     {
                         let mut s = lock_or_recover(&state);
                         s.available = true;
+                        s.presets = crate::routing_presets::Presets::load().unwrap_or_else(|e| {
+                            warn!("[patchbay] failed to read presets: {e}");
+                            Default::default()
+                        });
                         s.backend = AudioBackend::Native;
                         s.native = Some(Arc::new(native));
                     }
@@ -202,6 +210,22 @@ impl AudioPlugin {
 /// Reload all audio state from pactl into the shared state.
 /// Fire a command at the native backend; confirmation arrives through the
 /// param push -> change event -> notify path.
+async fn native_port(state: &Arc<StdMutex<AudioState>>, name: &str, port: &str) -> Result<()> {
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    send_native_device_action(
+        state,
+        pipewire_backend::NativeCommand::SetPort {
+            node_name: name.into(),
+            port: port.into(),
+            reply,
+        },
+    )?;
+    tokio::time::timeout(std::time::Duration::from_secs(3), rx)
+        .await
+        .context("PipeWire port dispatch timed out")?
+        .context("PipeWire port dispatch stopped")?
+        .map_err(anyhow::Error::msg)
+}
 fn send_native_device_action(
     state: &Arc<StdMutex<AudioState>>,
     command: pipewire_backend::NativeCommand,
@@ -213,6 +237,42 @@ fn send_native_device_action(
     native
         .send_command(command)
         .map_err(|e| anyhow::anyhow!("[audio] native command failed: {e}"))
+}
+
+async fn native_default(state: &Arc<StdMutex<AudioState>>, name: &str, output: bool) -> Result<()> {
+    anyhow::ensure!(
+        output
+            || !lock_or_recover(state)
+                .input_devices
+                .iter()
+                .any(|d| d.id == name && d.device_type == entity::audio::SYNTHETIC_MONITOR),
+        "A synthetic monitor is not a native capture default"
+    );
+    let (reply, rx) = tokio::sync::oneshot::channel();
+    send_native_device_action(
+        state,
+        pipewire_backend::NativeCommand::SetDefault {
+            node_name: name.into(),
+            is_output: output,
+            reply,
+        },
+    )?;
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut effective = rx.await??;
+        effective
+            .wait_for(|(sink, source)| {
+                if output {
+                    sink.as_deref() == Some(name)
+                } else {
+                    source.as_deref() == Some(name)
+                }
+            })
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    .context("WirePlumber did not confirm the requested default")??;
+    reload_all(state).await
 }
 
 async fn reload_all(state: &Arc<StdMutex<AudioState>>) -> Result<()> {
@@ -230,12 +290,24 @@ async fn reload_all(state: &Arc<StdMutex<AudioState>>) -> Result<()> {
             let Some(native) = lock_or_recover(state).native.clone() else {
                 anyhow::bail!("[audio] native backend selected but the handle is missing");
             };
-            let snapshot = native.snapshot();
             let mut s = lock_or_recover(state);
+            let snapshot = native.routing_snapshot();
+            s.presets.confirm_retirements(&snapshot.retired_links);
+            let mut graph = snapshot.graph;
+            if native.is_ready()
+                && !native.is_failed()
+                && let Some(edit) = s.presets.reconcile(&graph)
+            {
+                native.send_command(edit)?;
+            }
+            graph.presets = s.presets.names();
+            graph.active = s.presets.active.clone();
+            s.graph = graph;
             s.card_ports.clear();
             s.cards.clear();
             s.sinks.clear();
             s.sources.clear();
+            s.native_cards = snapshot.cards;
             s.default_output = snapshot.default_sink;
             s.default_input = snapshot.default_source;
             s.output_devices = snapshot.sinks;
@@ -271,7 +343,7 @@ async fn reload_all(state: &Arc<StdMutex<AudioState>>) -> Result<()> {
                 s.input_devices.push(pactl::AudioDevice {
                     id: monitor_id,
                     name: format!("Monitor of {label}"),
-                    device_type: "microphone".to_string(),
+                    device_type: entity::audio::SYNTHETIC_MONITOR.into(),
                     connection_type: None,
                     volume: sink.0,
                     muted: sink.1,
@@ -528,15 +600,34 @@ async fn reconcile_virtual_devices(state: &Arc<StdMutex<AudioState>>) {
 
 #[async_trait::async_trait]
 impl Plugin for AudioPlugin {
+    fn can_stop(&self) -> bool {
+        !lock_or_recover(&self.state).presets.background()
+    }
     fn get_entities(&self) -> Vec<Entity> {
         let state = self.get_state();
 
+        let mut entities: Vec<_> = state
+            .mixer
+            .iter()
+            .map(|(id, track)| {
+                Entity::new(
+                    Urn::new("audio", entity::audio::MIXER_ENTITY_TYPE, id),
+                    entity::audio::MIXER_ENTITY_TYPE,
+                    track,
+                )
+            })
+            .collect();
         if !state.available {
-            return vec![];
+            return entities;
         }
 
-        let mut entities = Vec::new();
-
+        if state.backend == AudioBackend::Native {
+            entities.push(Entity::new(
+                Urn::new("audio", entity::audio::GRAPH_ENTITY_TYPE, "live"),
+                entity::audio::GRAPH_ENTITY_TYPE,
+                &state.graph,
+            ));
+        }
         // Output devices (audio-device entities for overview)
         for device in &state.output_devices {
             let is_default = state.default_output.as_deref() == Some(&device.id);
@@ -591,6 +682,15 @@ impl Plugin for AudioPlugin {
             ));
         }
 
+        if state.backend == AudioBackend::Native {
+            for (name, card) in &state.native_cards {
+                entities.push(Entity::new(
+                    Urn::new("audio", entity::audio::CARD_ENTITY_TYPE, name),
+                    entity::audio::CARD_ENTITY_TYPE,
+                    card,
+                ));
+            }
+        }
         // Audio card entities (for settings)
         for card in &state.cards {
             let card_entity = build_card_entity(card, &state);
@@ -617,6 +717,54 @@ impl Plugin for AudioPlugin {
 
         let entity_type = urn.entity_type();
 
+        if entity_type == entity::audio::MIXER_ENTITY_TYPE {
+            // The subscription monitor is the only publisher of mixer snapshots.
+            crate::mixer::act(urn.id(), &action, &params).await?;
+            return Ok(serde_json::Value::Null);
+        }
+        if entity_type == entity::audio::GRAPH_ENTITY_TYPE {
+            {
+                let mut s = lock_or_recover(&self.state);
+                let native = s.native.clone().context("patchbay requires PipeWire")?;
+                let g = native.snapshot().graph;
+                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                match action.as_str() {
+                    "connect" | "disconnect" => {
+                        let output = params["output"].as_u64().context("missing output serial")?;
+                        let input = params["input"].as_u64().context("missing input serial")?;
+                        anyhow::ensure!(
+                            g.ports.iter().any(|p| p.serial == output && p.output)
+                                && g.ports.iter().any(|p| p.serial == input && !p.output),
+                            "ports no longer available"
+                        );
+                        s.presets
+                            .cable_action(output, input, action == "connect", |cmd| {
+                                native.send_command(cmd)
+                            })?;
+                    }
+                    "save-preset" => {
+                        let strict = serde_json::from_value(
+                            params
+                                .get("connections")
+                                .cloned()
+                                .unwrap_or_else(|| serde_json::json!([])),
+                        )?;
+                        s.presets.save(
+                            name,
+                            &g,
+                            &strict,
+                            params["cables"].as_bool().unwrap_or(false),
+                            params["auto"].as_bool().unwrap_or(false),
+                        )?;
+                    }
+                    "apply-preset" => s.presets.apply(name)?,
+                    "delete-preset" => s.presets.delete(name)?,
+                    _ => anyhow::bail!("unknown patchbay action"),
+                }
+            }
+            reload_all(&self.state).await?;
+            return Ok(serde_json::Value::Null);
+        }
         if entity_type == entity::audio::CARD_ENTITY_TYPE {
             self.handle_card_action(urn, action, params).await?;
             return Ok(serde_json::Value::Null);
@@ -732,38 +880,33 @@ impl Plugin for AudioPlugin {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_default_sink(&device_id).await,
                         AudioBackend::Wpctl => wpctl::set_default(&device_id).await,
-                        AudioBackend::Native => send_native_device_action(
-                            &self.state,
-                            pipewire_backend::NativeCommand::SetDefault {
-                                node_name: device_id.clone(),
-                                is_output: true,
-                            },
-                        ),
+                        AudioBackend::Native => native_default(&self.state, &device_id, true).await,
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to set default sink: {e}");
                         return Err(e);
                     }
-                    lock_or_recover(&self.state).default_output = Some(device_id.clone());
+                    // WirePlumber's effective-default event is authoritative.
+                    if backend != AudioBackend::Native {
+                        reload_all(&self.state).await?;
+                    }
                 } else if is_input {
                     let result = match backend {
                         AudioBackend::Pactl => pactl::set_default_source(&device_id).await,
                         AudioBackend::Wpctl => wpctl::set_default(&device_id).await,
-                        AudioBackend::Native => send_native_device_action(
-                            &self.state,
-                            pipewire_backend::NativeCommand::SetDefault {
-                                node_name: device_id.clone(),
-                                is_output: false,
-                            },
-                        ),
+                        AudioBackend::Native => {
+                            native_default(&self.state, &device_id, false).await
+                        }
                     };
                     if let Err(e) = result {
                         error!("[audio] Failed to set default source: {e}");
                         return Err(e);
                     }
-                    lock_or_recover(&self.state).default_input = Some(device_id.clone());
+                    if backend != AudioBackend::Native {
+                        reload_all(&self.state).await?;
+                    }
                 } else {
-                    debug!("[audio] Unknown device for set-default: {device_id}");
+                    anyhow::bail!("Audio device is no longer available: {device_id}");
                 }
             }
             "create-sink" => {
@@ -954,6 +1097,55 @@ impl AudioPlugin {
         action: String,
         params: serde_json::Value,
     ) -> anyhow::Result<()> {
+        if matches!(action.as_str(), "set-volume" | "toggle-mute")
+            && lock_or_recover(&self.state).backend == AudioBackend::Native
+        {
+            let state = lock_or_recover(&self.state);
+            let card = state
+                .native_cards
+                .get(_urn.id())
+                .context("unknown audio card")?;
+            let (name, muted) = if let Some(name) = params.get("sink").and_then(|v| v.as_str()) {
+                (
+                    name,
+                    card.sinks
+                        .iter()
+                        .find(|s| s.sink_name == name)
+                        .context("unknown card sink")?
+                        .muted,
+                )
+            } else {
+                let name = params
+                    .get("source")
+                    .and_then(|v| v.as_str())
+                    .context("missing card source")?;
+                (
+                    name,
+                    card.sources
+                        .iter()
+                        .find(|s| s.source_name == name)
+                        .context("unknown card source")?
+                        .muted,
+                )
+            };
+            let command = if action == "toggle-mute" {
+                pipewire_backend::NativeCommand::SetMute {
+                    node_name: name.into(),
+                    muted: !muted,
+                }
+            } else {
+                pipewire_backend::NativeCommand::SetVolume {
+                    node_name: name.into(),
+                    ui_volume: params
+                        .get("value")
+                        .and_then(|v| v.as_f64())
+                        .context("missing volume")?
+                        .clamp(0.0, 1.0),
+                }
+            };
+            drop(state);
+            return send_native_device_action(&self.state, command);
+        }
         match action.as_str() {
             "set-profile" => {
                 let card_name = _urn.id().to_string();
@@ -1023,20 +1215,20 @@ impl AudioPlugin {
                 }
             }
             "set-default" => {
-                if let Some(sink_name) = params.get("sink").and_then(|v| v.as_str()) {
-                    if let Err(e) = pactl::set_default_sink(sink_name).await {
-                        error!("[audio] Failed to set default sink: {e}");
-                        return Err(e);
+                let sink = params.get("sink").and_then(|v| v.as_str());
+                let source = params.get("source").and_then(|v| v.as_str());
+                let name = sink.or(source).context("missing sink or source")?;
+                let backend = lock_or_recover(&self.state).backend;
+                match backend {
+                    AudioBackend::Native => {
+                        native_default(&self.state, name, sink.is_some()).await?
                     }
-                    lock_or_recover(&self.state).default_output = Some(sink_name.to_string());
-                } else if let Some(source_name) = params.get("source").and_then(|v| v.as_str()) {
-                    if let Err(e) = pactl::set_default_source(source_name).await {
-                        error!("[audio] Failed to set default source: {e}");
-                        return Err(e);
-                    }
-                    lock_or_recover(&self.state).default_input = Some(source_name.to_string());
-                } else {
-                    debug!("[audio] set-default on card: missing 'sink' or 'source' param");
+                    AudioBackend::Wpctl => wpctl::set_default(name).await?,
+                    AudioBackend::Pactl if sink.is_some() => pactl::set_default_sink(name).await?,
+                    AudioBackend::Pactl => pactl::set_default_source(name).await?,
+                }
+                if backend != AudioBackend::Native {
+                    reload_all(&self.state).await?;
                 }
             }
             "set-sink-port" => {
@@ -1049,13 +1241,7 @@ impl AudioPlugin {
                     .and_then(|v| v.as_str())
                     .context("missing 'port' parameter")?;
                 if lock_or_recover(&self.state).backend == AudioBackend::Native {
-                    send_native_device_action(
-                        &self.state,
-                        pipewire_backend::NativeCommand::SetPort {
-                            node_name: sink.to_string(),
-                            port: port.to_string(),
-                        },
-                    )?;
+                    native_port(&self.state, sink, port).await?;
                 } else if let Err(e) = pactl::set_sink_port(sink, port).await {
                     error!("[audio] Failed to set sink port: {e}");
                     return Err(e);
@@ -1071,13 +1257,7 @@ impl AudioPlugin {
                     .and_then(|v| v.as_str())
                     .context("missing 'port' parameter")?;
                 if lock_or_recover(&self.state).backend == AudioBackend::Native {
-                    send_native_device_action(
-                        &self.state,
-                        pipewire_backend::NativeCommand::SetPort {
-                            node_name: source.to_string(),
-                            port: port.to_string(),
-                        },
-                    )?;
+                    native_port(&self.state, source, port).await?;
                 } else if let Err(e) = pactl::set_source_port(source, port).await {
                     error!("[audio] Failed to set source port: {e}");
                     return Err(e);
@@ -1302,12 +1482,57 @@ async fn monitor_native_events(
     state: Arc<StdMutex<AudioState>>,
     notifier: EntityNotifier,
 ) {
-    while rx.recv().await.is_some() {
+    let mut restore_virtuals = false;
+    loop {
+        let native = lock_or_recover(&state).native.clone();
+        if native.as_ref().is_some_and(|n| n.is_failed()) {
+            {
+                let mut s = lock_or_recover(&state);
+                restore_virtuals = true;
+                s.virtual_devices.clear();
+                s.presets.reset_session();
+                s.graph = Default::default();
+                s.input_devices.clear();
+                s.output_devices.clear();
+                s.available = false;
+            }
+            notifier.notify();
+            // Retry only after a failed connection, never poll a healthy registry.
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            match pipewire_backend::NativeBackend::start() {
+                Ok(next) => {
+                    match next.subscribe_changes() {
+                        Ok(events) => rx = events,
+                        Err(e) => {
+                            warn!("[audio] resubscribe failed: {e}");
+                            continue;
+                        }
+                    }
+                    let mut s = lock_or_recover(&state);
+                    s.native = Some(Arc::new(next));
+                    s.available = true;
+                }
+                Err(e) => warn!("[audio] reconnect failed: {e}"),
+            };
+            continue;
+        }
+        if rx.recv().await.is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         // Coalesce the rest of the burst. The native snapshot mirror is
         // already current when the event fires; this only re-reads it into
         // the plugin state, so coalescing costs nothing in freshness.
         while rx.try_recv().is_ok() {}
 
+        if restore_virtuals
+            && native
+                .as_ref()
+                .is_some_and(|n| n.is_ready() && !n.is_failed())
+        {
+            reconcile_virtual_devices_native(&state);
+            restore_virtuals = false;
+        }
         if let Err(e) = reload_all(&state).await {
             warn!("[audio] native snapshot after change failed: {e}");
             continue;
@@ -1342,7 +1567,7 @@ async fn monitor_wpctl_events(
 pub fn run() -> anyhow::Result<()> {
     PluginRunner::new(
         "audio",
-        &[entity::audio::ENTITY_TYPE, entity::audio::CARD_ENTITY_TYPE],
+        &[entity::audio::ENTITY_TYPE, entity::audio::CARD_ENTITY_TYPE,entity::audio::GRAPH_ENTITY_TYPE,entity::audio::MIXER_ENTITY_TYPE],
     )
     .exclusive(&["set-profile"])
     .i18n(i18n(), "plugin-name", "plugin-description")
@@ -1353,6 +1578,10 @@ pub fn run() -> anyhow::Result<()> {
             (state.available, state.backend)
         };
 
+        {
+            let mirror=shared_state.clone();let updates=notifier.clone();
+            spawn_monitored("pulse-mixer",async move { loop { let result=crate::mixer::monitor(|tracks|{let mut state=lock_or_recover(&mirror);if state.mixer!=tracks{state.mixer=tracks;drop(state);updates.notify();}}).await; if let Err(e)=result {debug!("[audio] mixer disconnected: {e}");} lock_or_recover(&mirror).mixer.clear();updates.notify();tokio::time::sleep(std::time::Duration::from_secs(5)).await; } });
+        }
         if is_available {
             match backend {
                 AudioBackend::Pactl => match pactl::subscribe_events() {
@@ -1367,7 +1596,7 @@ pub fn run() -> anyhow::Result<()> {
                 },
                 AudioBackend::Native => {
                     let native = lock_or_recover(&shared_state).native.clone();
-                    match native.filter(|native| native.is_ready()) {
+                    match native {
                         Some(native) => match native.subscribe_changes() {
                             Ok(rx) => {
                                 debug!("[audio] started native PipeWire change monitor");
@@ -1438,6 +1667,156 @@ mod tests {
 
     fn decode_audio_device(entity: &Entity) -> entity::audio::AudioDevice {
         serde_json::from_value(entity.data.clone()).expect("expected value")
+    }
+
+    #[tokio::test]
+    #[ignore = "requires private PipeWire server and waft_probe_mic"]
+    async fn private_microphone_mute_roundtrip() {
+        assert_eq!(
+            std::env::var("PIPEWIRE_REMOTE").as_deref(),
+            Ok("waft-test-pipewire")
+        );
+        let (plugin, state) = AudioPlugin::new().await.expect("audio plugin");
+        let microphone = "waft_probe_mic";
+        let muted = || {
+            lock_or_recover(&state)
+                .input_devices
+                .iter()
+                .find(|d| d.id == microphone)
+                .expect("test microphone")
+                .muted
+        };
+        let initial = muted();
+        for expected in [!initial, initial] {
+            plugin
+                .handle_action(
+                    Urn::new("audio", entity::audio::ENTITY_TYPE, microphone),
+                    "toggle-mute".into(),
+                    serde_json::Value::Null,
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    reload_all(&state).await.unwrap();
+                    if muted() == expected {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect("mute change observed from PipeWire");
+        }
+    }
+
+    /// Run only against an isolated server containing the dedicated test sinks.
+    #[tokio::test]
+    #[ignore = "requires isolated PipeWire + WirePlumber and waft_probe_a/b test sinks"]
+    async fn private_patchbay_routes_and_default() {
+        assert_eq!(
+            std::env::var("PIPEWIRE_REMOTE").as_deref(),
+            Ok("waft-test-pipewire")
+        );
+        let (plugin, state) = AudioPlugin::new().await.expect("plugin");
+        let graph = lock_or_recover(&state).graph.clone();
+        let port = |node: &str, output| {
+            graph
+                .ports
+                .iter()
+                .find(|p| p.node == node && p.output == output && p.channel == "FL")
+                .expect("fixture port")
+                .serial
+        };
+        let pair = (port("waft_probe_a", true), port("waft_probe_b", false));
+        let graph_urn = Urn::new("audio", entity::audio::GRAPH_ENTITY_TYPE, "live");
+        let edit = serde_json::json!({"output":pair.0,"input":pair.1});
+        for (action, connected) in [("connect", true), ("disconnect", false)] {
+            plugin
+                .handle_action(graph_urn.clone(), action.into(), edit.clone())
+                .await
+                .expect("edit");
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    reload_all(&state).await.unwrap();
+                    if lock_or_recover(&state).graph.cables.contains(&pair) == connected {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect("registry confirms cable edit");
+            if connected {
+                plugin
+                    .handle_action(
+                        graph_urn.clone(),
+                        "save-preset".into(),
+                        serde_json::json!({"name":"virtual endpoints"}),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        plugin
+            .handle_action(
+                graph_urn.clone(),
+                "apply-preset".into(),
+                serde_json::json!({"name":"virtual endpoints"}),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                reload_all(&state).await.unwrap();
+                if lock_or_recover(&state).graph.cables.contains(&pair) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("ordinary preset restored a virtual endpoint pair");
+        plugin
+            .handle_action(
+                graph_urn,
+                "delete-preset".into(),
+                serde_json::json!({"name":"virtual endpoints"}),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                reload_all(&state).await.unwrap();
+                if !lock_or_recover(&state).graph.cables.contains(&pair) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("deleting released managed cable");
+        for node in ["waft_probe_a", "waft_probe_b"] {
+            plugin
+                .handle_action(
+                    Urn::new("audio", entity::audio::ENTITY_TYPE, node),
+                    "set-default".into(),
+                    serde_json::json!({}),
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    reload_all(&state).await.unwrap();
+                    if lock_or_recover(&state).default_output.as_deref() == Some(node) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect("WirePlumber confirms effective default");
+        }
     }
 
     #[test]

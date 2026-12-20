@@ -1,216 +1,439 @@
-//! Audio settings page -- smart container.
-//!
-//! Subscribes to `EntityStore` for `audio-card` entity type. On entity
-//! changes, reconciles `AudioDeviceCard` widgets per physical audio card.
-//! Also subscribes to `audio-device` for backward compatibility (the overview
-//! still uses it), but the settings page UI is card-based.
-
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::rc::Rc;
-
-use gtk::prelude::*;
+//! Sound overview and direction-specific device pages.
+use crate::{
+    audio::{
+        device_card::{AudioDeviceCard, AudioDeviceCardOutput as Event},
+        patchbay,
+        virtual_devices_section::VirtualDevicesSection,
+    },
+    i18n::t,
+    sidebar::navigation_row,
+    subscription::subscribe_entities,
+};
+use adw::prelude::*;
+use serde_json::json;
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 use waft_client::{EntityActionCallback, EntityStore};
-use waft_protocol::Urn;
-use waft_protocol::entity::audio::{self, AudioCard, AudioDevice};
+use waft_protocol::{
+    Urn,
+    entity::audio::{self, AudioCard, AudioDevice, AudioDeviceKind as Kind},
+};
+use waft_ui_gtk::widgets::slider::{SliderRenderOutput, SliderRenderProps, SliderWidget};
 
-use crate::audio::device_card::{AudioDeviceCard, AudioDeviceCardOutput};
-use crate::audio::virtual_devices_section::VirtualDevicesSection;
-use crate::i18n::t;
-use crate::search_index::SearchIndex;
-
-/// Smart container for the Audio settings page.
-///
-/// Owns card widgets keyed by URN. Subscribes to EntityStore
-/// and updates widgets when entity data changes.
-pub struct AudioPage {
-    pub root: gtk::Box,
-}
-
-/// Internal mutable state for the Audio page.
-struct AudioPageState {
-    cards: HashMap<String, AudioDeviceCard>,
-    cards_box: gtk::Box,
-    empty_state: adw::StatusPage,
-    action_callback: EntityActionCallback,
-    search_index: Rc<RefCell<SearchIndex>>,
-}
-
+pub struct AudioPage;
 impl AudioPage {
-    /// Phase 1: Register static search entries without constructing widgets.
-    pub fn register_search(idx: &mut SearchIndex) {
-        let page_title = t("settings-audio");
-        idx.add_section_deferred(
-            "audio",
-            &page_title,
-            &t("audio-output-devices"),
-            "audio-output-devices",
-        );
-    }
-
-    pub fn new(
-        entity_store: &Rc<EntityStore>,
-        action_callback: &EntityActionCallback,
-        search_index: &Rc<RefCell<SearchIndex>>,
-    ) -> Self {
+    pub fn page(id: &str, store: &Rc<EntityStore>, cb: &EntityActionCallback) -> gtk::Box {
         let root = crate::page_layout::page_root();
-
-        let cards_box = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(24)
+        let error = gtk::Label::builder()
+            .visible(false)
+            .wrap(true)
+            .xalign(0.)
+            .css_classes(["error"])
             .build();
-        root.append(&cards_box);
-
-        // Virtual devices section
-        let virtual_section = VirtualDevicesSection::new(entity_store, action_callback);
-        root.append(&virtual_section.root);
-
-        // Empty state
-        let empty_state = adw::StatusPage::builder()
-            .icon_name("audio-speakers-symbolic")
-            .title(t("audio-no-devices"))
-            .description(t("audio-no-devices-desc"))
-            .build();
-        root.append(&empty_state);
-
-        // Backfill search entry widgets
-        {
-            let mut idx = search_index.borrow_mut();
-            idx.backfill_widget("audio", &t("audio-output-devices"), None, Some(&cards_box));
-        }
-
-        let state = Rc::new(RefCell::new(AudioPageState {
-            cards: HashMap::new(),
-            cards_box,
-            empty_state,
-            action_callback: action_callback.clone(),
-            search_index: search_index.clone(),
-        }));
-
-        // Subscribe to audio card changes (future updates + initial reconciliation)
-        crate::subscription::subscribe_entities::<AudioCard, _>(
-            entity_store,
-            audio::CARD_ENTITY_TYPE,
-            {
-                let state = state.clone();
-                move |cards| {
-                    log::debug!("[audio-page] Reconciling: {} cards", cards.len());
-                    Self::reconcile(&state, &cards);
+        root.append(&error);
+        let pending = Rc::new(RefCell::new(HashSet::new()));
+        store.on_action_error({
+            let pending = pending.clone();
+            let error = error.clone();
+            move |id, msg| {
+                if pending.borrow_mut().remove(&id) {
+                    error.set_text(&msg);
+                    error.set_visible(true);
                 }
-            },
-        );
-
-        // Subscribe to audio-device for virtual device updates
-        crate::subscription::subscribe_entities::<AudioDevice, _>(
-            entity_store,
-            audio::ENTITY_TYPE,
-            move |devices| {
-                virtual_section.reconcile(&devices);
-            },
-        );
-
-        Self { root }
+            }
+        });
+        store.on_action_success({
+            let p = pending.clone();
+            move |id, _| {
+                p.borrow_mut().remove(&id);
+            }
+        });
+        let dispatch: EntityActionCallback = Rc::new({
+            let cb = cb.clone();
+            move |urn, a, p| {
+                let id = cb(urn, a, p);
+                if let Some(id) = id {
+                    pending.borrow_mut().insert(id);
+                    error.set_visible(false);
+                } else {
+                    error.set_text(&t("audio-virtual-action-failed"));
+                    error.set_visible(true);
+                }
+                id
+            }
+        });
+        match id {
+            "audio" => {
+                for kind in [Kind::Output, Kind::Input] {
+                    root.append(&default_group(kind, store, &dispatch));
+                }
+                let group = patchbay::profiles(store, &dispatch, false);
+                group.add(&navigation_row(
+                    "audio-patchbay",
+                    &t("patchbay-open"),
+                    "preferences-system-symbolic",
+                ));
+                root.append(&group);
+            }
+            "audio-streams" => {
+                for kind in ["sink-input", "source-output"] {
+                    root.append(&crate::audio::mixer::section(kind, store, &dispatch));
+                }
+            }
+            "audio-patchbay" => {
+                root.append(&patchbay::profiles(store, &dispatch, true));
+                root.append(&patchbay::section(store, &dispatch));
+            }
+            _ => devices(
+                &root,
+                if id == "audio-output" {
+                    Kind::Output
+                } else {
+                    Kind::Input
+                },
+                store,
+                &dispatch,
+            ),
+        }
+        root
     }
-
-    /// Reconcile card widgets with current card data.
-    fn reconcile(state: &Rc<RefCell<AudioPageState>>, cards: &[(Urn, AudioCard)]) {
-        let mut state = state.borrow_mut();
-        let mut seen = std::collections::HashSet::new();
-
-        for (urn, card) in cards {
-            let urn_str = urn.as_str().to_string();
-            seen.insert(urn_str.clone());
-
-            if let Some(existing) = state.cards.get(&urn_str) {
-                existing.apply_props(card);
-            } else {
-                let widget = AudioDeviceCard::new(card);
-                let urn_clone = urn.clone();
-                let cb = state.action_callback.clone();
-                widget.connect_output(move |output| {
-                    let (action, params) = match output {
-                        AudioDeviceCardOutput::SetProfile(profile) => {
-                            ("set-profile", serde_json::json!({ "profile": profile }))
-                        }
-                        AudioDeviceCardOutput::SetSinkVolume { sink, volume } => (
-                            "set-volume",
-                            serde_json::json!({ "sink": sink, "value": volume }),
-                        ),
-                        AudioDeviceCardOutput::ToggleSinkMute { sink } => {
-                            ("toggle-mute", serde_json::json!({ "sink": sink }))
-                        }
-                        AudioDeviceCardOutput::SetSinkDefault { sink } => {
-                            ("set-default", serde_json::json!({ "sink": sink }))
-                        }
-                        AudioDeviceCardOutput::SetSinkPort { sink, port } => (
-                            "set-sink-port",
-                            serde_json::json!({ "sink": sink, "port": port }),
-                        ),
-                        AudioDeviceCardOutput::SetSourceVolume { source, volume } => (
-                            "set-volume",
-                            serde_json::json!({ "source": source, "value": volume }),
-                        ),
-                        AudioDeviceCardOutput::ToggleSourceMute { source } => {
-                            ("toggle-mute", serde_json::json!({ "source": source }))
-                        }
-                        AudioDeviceCardOutput::SetSourceDefault { source } => {
-                            ("set-default", serde_json::json!({ "source": source }))
-                        }
-                        AudioDeviceCardOutput::SetSourcePort { source, port } => (
-                            "set-source-port",
-                            serde_json::json!({ "source": source, "port": port }),
-                        ),
-                    };
-                    cb(urn_clone.clone(), action.to_string(), params);
-                });
-                state.cards_box.append(&widget.root);
-                state.cards.insert(urn_str, widget);
+}
+fn bind_volume(
+    slider: &SliderWidget,
+    cb: &EntityActionCallback,
+    target: impl Fn() -> Option<Urn> + 'static,
+) {
+    let last = RefCell::new(None::<(Urn, f64, std::time::Instant)>);
+    let cb = cb.clone();
+    slider.connect_output(move |event| {
+        let Some(urn) = target() else { return };
+        match event {
+            SliderRenderOutput::ValueChanged(v) => {
+                let now = std::time::Instant::now();
+                if last.borrow().as_ref().is_some_and(|(u, _, at)| {
+                    u == &urn && now.duration_since(*at) < std::time::Duration::from_millis(50)
+                }) {
+                    return;
+                }
+                *last.borrow_mut() = Some((urn.clone(), v, now));
+                cb(urn, "set-volume".into(), json!({"value":v}));
+            }
+            SliderRenderOutput::ValueCommit(v) => {
+                let previous = last.take();
+                if previous.is_none_or(|(u, value, _)| u == urn && value != v) {
+                    cb(urn, "set-volume".into(), json!({"value":v}));
+                }
+            }
+            SliderRenderOutput::IconClick => {
+                cb(urn, "toggle-mute".into(), json!({}));
+            }
+            _ => {}
+        }
+    });
+}
+fn default_group(
+    kind: Kind,
+    store: &Rc<EntityStore>,
+    cb: &EntityActionCallback,
+) -> adw::PreferencesGroup {
+    let output = kind == Kind::Output;
+    let icon = if output {
+        "audio-volume-high-symbolic"
+    } else {
+        "audio-input-microphone-symbolic"
+    };
+    let group = adw::PreferencesGroup::builder()
+        .title(t(if output {
+            "audio-default-output"
+        } else {
+            "audio-default-input"
+        }))
+        .build();
+    let model = gtk::StringList::new(&[]);
+    let select = adw::ComboRow::builder()
+        .title(t("audio-device-choice"))
+        .subtitle(t("audio-no-device"))
+        .sensitive(false)
+        .model(&model)
+        .build();
+    group.add(&select);
+    let props = |icon: &str, value, disabled| SliderRenderProps {
+        icon: icon.into(),
+        value,
+        disabled,
+        expandable: false,
+        expanded: false,
+    };
+    let slider = SliderWidget::build(&props(icon, 0., true));
+    let volume_row = gtk::ListBoxRow::builder()
+        .activatable(false)
+        .selectable(false)
+        .child(&slider.widget())
+        .build();
+    volume_row.set_visible(false);
+    group.add(&volume_row);
+    let current = Rc::new(RefCell::new(None::<Urn>));
+    bind_volume(&slider, cb, {
+        let current = current.clone();
+        move || current.borrow().clone()
+    });
+    let updating = Rc::new(Cell::new(false));
+    let choices = Rc::new(RefCell::new(Vec::<(Urn, String)>::new()));
+    let confirmed = Rc::new(Cell::new(gtk::INVALID_LIST_POSITION));
+    select.connect_selected_notify({
+        let updating = updating.clone();
+        let choices = choices.clone();
+        let confirmed = confirmed.clone();
+        let cb = cb.clone();
+        move |w| {
+            if updating.get() || w.selected() == confirmed.get() {
+                return;
+            }
+            let selected = w.selected();
+            updating.set(true);
+            w.set_selected(confirmed.get());
+            updating.set(false);
+            if let Some((urn, _)) = choices.borrow().get(selected as usize) {
+                cb(urn.clone(), "set-default".into(), json!({}));
             }
         }
-
-        // Remove cards no longer present
-        let to_remove: Vec<String> = state
-            .cards
-            .keys()
-            .filter(|k| !seen.contains(*k))
-            .cloned()
+    });
+    let slider = Rc::new(slider);
+    subscribe_entities::<AudioDevice, _>(store, audio::ENTITY_TYPE, move |mut devices| {
+        devices.retain(|(_, d)| d.kind == kind && d.supports_default());
+        devices.sort_by(|a, b| (&a.1.name, a.0.as_str()).cmp(&(&b.1.name, b.0.as_str())));
+        let next: Vec<_> = devices
+            .iter()
+            .map(|(u, d)| (u.clone(), d.name.clone()))
             .collect();
-
-        for key in to_remove {
-            if let Some(card) = state.cards.remove(&key) {
-                state.cards_box.remove(&card.root);
-            }
+        updating.set(true);
+        if *choices.borrow() != next {
+            let names: Vec<_> = next.iter().map(|(_, n)| n.as_str()).collect();
+            model.splice(0, model.n_items(), &names);
+            *choices.borrow_mut() = next;
         }
-
-        // Show empty state only when no cards
-        state.empty_state.set_visible(cards.is_empty());
-
-        // Update dynamic search entries
-        {
-            let mut idx = state.search_index.borrow_mut();
-            let page_title = t("settings-audio");
-            let section_title = t("audio-output-devices");
-            idx.remove_entries("audio", &section_title);
-            idx.add_section(
-                "audio",
-                &page_title,
-                &section_title,
-                "audio-output-devices",
-                &state.cards_box,
-            );
-            for (urn, card) in cards {
-                let urn_str = urn.as_str().to_string();
-                if let Some(widget) = state.cards.get(&urn_str) {
-                    idx.add_input(
-                        "audio",
-                        &page_title,
-                        &section_title,
-                        &card.name,
-                        &card.name,
-                        &widget.root,
-                    );
+        let idx = devices.iter().position(|(_, d)| d.default);
+        confirmed.set(idx.map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
+        select.set_selected(confirmed.get());
+        select.set_sensitive(!devices.is_empty());
+        select.set_subtitle(&if devices.is_empty() {
+            t("audio-no-device")
+        } else {
+            String::new()
+        });
+        volume_row.set_visible(idx.is_some());
+        updating.set(false);
+        *current.borrow_mut() = idx.map(|i| devices[i].0.clone());
+        slider.widget().set_sensitive(idx.is_some());
+        if let Some(i) = idx {
+            let d = &devices[i].1;
+            slider.update(&props(
+                if d.muted {
+                    if output {
+                        "audio-volume-muted-symbolic"
+                    } else {
+                        "microphone-sensitivity-muted-symbolic"
+                    }
+                } else {
+                    icon
+                },
+                d.volume,
+                d.muted,
+            ));
+        } else {
+            slider.update(&props(icon, 0., true));
+        }
+    });
+    group.add(&navigation_row(
+        if output {
+            "audio-output"
+        } else {
+            "audio-input"
+        },
+        &t(if output {
+            "audio-output-devices"
+        } else {
+            "audio-input-devices"
+        }),
+        icon,
+    ));
+    group
+}
+fn devices(root: &gtk::Box, kind: Kind, store: &Rc<EntityStore>, cb: &EntityActionCallback) {
+    let empty = adw::ActionRow::builder()
+        .title(t("audio-no-device"))
+        .build();
+    let physical = adw::PreferencesGroup::builder()
+        .title(t(if kind == Kind::Input {
+            "audio-input-devices"
+        } else {
+            "audio-output-devices"
+        }))
+        .build();
+    physical.add(&empty);
+    root.append(&physical);
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    root.append(&list);
+    // Native PipeWire and wpctl may publish endpoints without card entities.
+    let endpoints = physical.clone();
+    let refresh = {
+        let store = Rc::downgrade(store);
+        let cb = cb.clone();
+        let rows = Rc::new(RefCell::new(HashMap::<
+            String,
+            (adw::ActionRow, Rc<SliderWidget>),
+        >::new()));
+        move || {
+            let Some(store) = store.upgrade() else { return };
+            let cards = store.get_entities_typed::<AudioCard>(audio::CARD_ENTITY_TYPE);
+            let covered: HashSet<_> = cards
+                .iter()
+                .flat_map(|(_, c)| {
+                    c.sinks
+                        .iter()
+                        .map(|s| s.sink_name.as_str())
+                        .chain(c.sources.iter().map(|s| s.source_name.as_str()))
+                })
+                .collect();
+            let mut seen = HashSet::new();
+            let mut rows = rows.borrow_mut();
+            for (urn, d) in store.get_entities_typed::<AudioDevice>(audio::ENTITY_TYPE) {
+                if d.kind != kind || d.virtual_device || covered.contains(urn.id()) {
+                    continue;
                 }
+                let key = urn.as_str().to_string();
+                seen.insert(key.clone());
+                let icon = if kind == Kind::Input {
+                    "audio-input-microphone-symbolic"
+                } else {
+                    "audio-volume-high-symbolic"
+                };
+                let props = SliderRenderProps {
+                    icon: (match (kind, d.muted) {
+                        (Kind::Input, true) => "microphone-sensitivity-muted-symbolic",
+                        (Kind::Output, true) => "audio-volume-muted-symbolic",
+                        _ => icon,
+                    })
+                    .into(),
+                    value: d.volume,
+                    disabled: d.muted,
+                    expanded: false,
+                    expandable: false,
+                };
+                let (row, slider) = rows.entry(key).or_insert_with(|| {
+                    let row = adw::ActionRow::new();
+                    let slider = Rc::new(SliderWidget::build(&props));
+                    bind_volume(&slider, &cb, move || Some(urn.clone()));
+                    let control = slider.widget();
+                    control.set_size_request(155, -1);
+                    row.set_title_lines(2);
+                    row.add_suffix(&control);
+                    endpoints.add(&row);
+                    (row, slider)
+                });
+                row.set_title(&gtk::glib::markup_escape_text(&d.name));
+                row.set_subtitle(&if d.default {
+                    t("audio-default-device")
+                } else {
+                    String::new()
+                });
+                slider.update(&props);
             }
+            rows.retain(|key, (row, _)| {
+                if seen.contains(key) {
+                    true
+                } else {
+                    endpoints.remove(row);
+                    false
+                }
+            });
+            let has_cards = cards.iter().any(|(_, card)| {
+                if kind == Kind::Input {
+                    !card.sources.is_empty()
+                } else {
+                    !card.sinks.is_empty()
+                }
+            });
+            empty.set_visible(rows.is_empty() && !has_cards);
+            endpoints.set_visible(!rows.is_empty() || !has_cards);
         }
-    }
+    };
+    store.subscribe_type(audio::CARD_ENTITY_TYPE, refresh.clone());
+    store.subscribe_type(audio::ENTITY_TYPE, refresh.clone());
+    gtk::glib::idle_add_local_once(refresh);
+    root.append(&crate::audio::mixer::section(
+        if kind == Kind::Input {
+            "source"
+        } else {
+            "sink"
+        },
+        store,
+        cb,
+    ));
+    let virtuals = VirtualDevicesSection::new(cb, kind);
+    root.append(&virtuals.root);
+    subscribe_entities::<AudioDevice, _>(store, audio::ENTITY_TYPE, move |mut dev| {
+        dev.retain(|(_, d)| d.kind == kind);
+        virtuals.reconcile(&dev);
+    });
+    let rows = Rc::new(RefCell::new(HashMap::<String, AudioDeviceCard>::new()));
+    let cb = cb.clone();
+    subscribe_entities::<AudioCard, _>(store, audio::CARD_ENTITY_TYPE, move |cards| {
+        let mut seen = HashSet::new();
+        let mut rows = rows.borrow_mut();
+        for (urn, mut card) in cards {
+            let profile_only =
+                card.sinks.is_empty() && card.sources.is_empty() && !card.profiles.is_empty();
+            match kind {
+                Kind::Input => card.sinks.clear(),
+                Kind::Output => card.sources.clear(),
+            };
+            if card.sinks.is_empty() && card.sources.is_empty() && !profile_only {
+                continue;
+            }
+            let key = urn.as_str().to_string();
+            seen.insert(key.clone());
+            if let Some(w) = rows.get(&key) {
+                w.apply_props(&card);
+                continue;
+            }
+            let w = AudioDeviceCard::new(&card);
+            let cb = cb.clone();
+            w.connect_output(move |e| {
+                let (action, params) = match e {
+                    Event::SetProfile(profile) => ("set-profile", json!({"profile":profile})),
+                    Event::SetSinkVolume { sink, volume } => {
+                        ("set-volume", json!({"sink":sink,"value":volume}))
+                    }
+                    Event::ToggleSinkMute { sink } => ("toggle-mute", json!({"sink":sink})),
+                    Event::SetSinkDefault { sink } => ("set-default", json!({"sink":sink})),
+                    Event::SetSinkPort { sink, port } => {
+                        ("set-sink-port", json!({"sink":sink,"port":port}))
+                    }
+                    Event::SetSourceVolume { source, volume } => {
+                        ("set-volume", json!({"source":source,"value":volume}))
+                    }
+                    Event::ToggleSourceMute { source } => ("toggle-mute", json!({"source":source})),
+                    Event::SetSourceDefault { source } => ("set-default", json!({"source":source})),
+                    Event::SetSourcePort { source, port } => {
+                        ("set-source-port", json!({"source":source,"port":port}))
+                    }
+                };
+                cb(urn.clone(), action.into(), params);
+            });
+            list.append(&w.root);
+            rows.insert(key, w);
+        }
+        rows.retain(|k, w| {
+            if seen.contains(k) {
+                true
+            } else {
+                list.remove(&w.root);
+                false
+            }
+        });
+    });
 }

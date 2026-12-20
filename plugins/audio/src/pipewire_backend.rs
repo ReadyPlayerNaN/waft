@@ -39,10 +39,14 @@ use crate::pactl::{self, AudioDevice};
 /// so backend integration stays a one-to-one translation.
 #[derive(Debug, Clone, Default)]
 pub struct NativeSnapshot {
+    pub cards: std::collections::BTreeMap<String, waft_plugin::entity::audio::AudioCard>,
     pub sinks: Vec<AudioDevice>,
     pub sources: Vec<AudioDevice>,
     pub default_sink: Option<String>,
     pub default_source: Option<String>,
+    pub graph: waft_plugin::entity::audio::AudioGraph,
+    /// Registry-confirmed drops of preset-owned proxies; consumed with the graph.
+    pub(crate) retired_links: std::collections::BTreeSet<(u64, u64)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -281,6 +285,8 @@ pub fn parse_props_pod(pod: &Pod) -> PropsParam {
 /// `Route` (active) or `EnumRoute` (available) param pod.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct RouteSnapshot {
+    muted: Option<bool>,
+    device: Option<i32>,
     index: i32,
     direction_input: bool,
     name: String,
@@ -324,6 +330,10 @@ fn parse_route_pod(pod: &Pod) -> Option<RouteSnapshot> {
                     Some(2) => Some(true),  // SPA_PARAM_AVAILABILITY_yes
                     _ => None,
                 };
+            }
+            k if k == pw::spa::sys::SPA_PARAM_ROUTE_device => route.device = pod_i32(value),
+            k if k == pw::spa::sys::SPA_PARAM_ROUTE_props => {
+                route.muted = parse_props_pod(value).muted
             }
             k if k == pw::spa::sys::SPA_PARAM_ROUTE_devices => {
                 route.devices = pod_i32_array(value).unwrap_or_default();
@@ -401,6 +411,9 @@ pub fn pulse_port_type(route_name: &str, port_type: Option<&str>) -> Option<Stri
 /// Raw SPA pod bytes (object subtype `SPA_TYPE_OBJECT_ParamRoute`,
 /// param id `SPA_PARAM_Route`).
 fn build_route_pod(index: i32, devices: &[i32]) -> Vec<u8> {
+    build_route_with_props(index, devices, None)
+}
+fn build_route_with_props(index: i32, devices: &[i32], props: Option<&Pod>) -> Vec<u8> {
     use std::mem::MaybeUninit;
 
     let mut data = Vec::with_capacity(128);
@@ -441,6 +454,14 @@ fn build_route_pod(index: i32, devices: &[i32]) -> Vec<u8> {
                 devices_vec.as_ptr().cast(),
             )
             .expect("add route devices array");
+    }
+    if let Some(props) = props {
+        builder
+            .add_prop(pw::spa::sys::SPA_PARAM_ROUTE_props, 0)
+            .expect("add route props");
+        builder
+            .raw_padded(props.as_bytes())
+            .expect("write nested props pod");
     }
     builder
         .add_prop(pw::spa::sys::SPA_PARAM_ROUTE_save, 0)
@@ -486,15 +507,31 @@ fn build_profile_pod(index: i32) -> Vec<u8> {
 }
 
 /// A command for the native backend's mainloop thread.
-#[derive(Debug, Clone, PartialEq)]
+type EffectiveDefaults = (Option<String>, Option<String>);
+#[derive(Debug)]
 pub enum NativeCommand {
+    Cable {
+        output: u64,
+        input: u64,
+        connect: bool,
+    },
+    PresetLinks {
+        desired: std::collections::BTreeSet<(u64, u64)>,
+        additions: Vec<(u64, u64)>,
+    },
     /// Set a sink/source volume; `ui_volume` is on the cubic user scale
     /// (identical to wpctl percentages).
     SetVolume { node_name: String, ui_volume: f64 },
     /// Mute or unmute a sink/source.
     SetMute { node_name: String, muted: bool },
     /// Make a node the session default (WirePlumber default metadata).
-    SetDefault { node_name: String, is_output: bool },
+    SetDefault {
+        node_name: String,
+        is_output: bool,
+        reply: tokio::sync::oneshot::Sender<
+            anyhow::Result<tokio::sync::watch::Receiver<EffectiveDefaults>>,
+        >,
+    },
     /// Activate a card profile by name (WirePlumber profile names match
     /// pactl's, e.g. "output:hdmi-stereo").
     SetProfile {
@@ -502,7 +539,11 @@ pub enum NativeCommand {
         profile_name: String,
     },
     /// Activate a route (port) on the card the node belongs to.
-    SetPort { node_name: String, port: String },
+    SetPort {
+        node_name: String,
+        port: String,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     /// Create a virtual output device (null sink via the adapter factory).
     /// The node appears in the registry and flows through the mirror like
     /// any other sink.
@@ -608,7 +649,7 @@ struct DeviceState {
     /// Available routes (`EnumRoute` params) by route name.
     routes: HashMap<String, RouteSnapshot>,
     /// Active routes (`Route` params) by direction ("Input"/"Output").
-    active_routes: HashMap<String, RouteSnapshot>,
+    active_routes: HashMap<(bool, Option<i32>), RouteSnapshot>,
     /// Available profiles (`EnumProfile`) by name -> index.
     profiles: HashMap<String, i32>,
     /// Active profile index (`Profile` param).
@@ -671,6 +712,7 @@ impl NativeBackend {
                     if let Ok(mut failed) = failed_err.lock() {
                         *failed = true;
                     }
+                    emit_change(&change_t);
                 }
             })
             .context("spawn pipewire backend thread")?;
@@ -719,8 +761,18 @@ impl NativeBackend {
         if slot.is_some() {
             log::warn!("[audio-native] replacing an existing change subscription");
         }
+        // Replay the current mirror, including readiness/failure published before subscription.
+        tx.try_send(())
+            .context("initial native snapshot notification")?;
         *slot = Some(tx);
         Ok(rx)
+    }
+
+    pub(crate) fn routing_snapshot(&self) -> NativeSnapshot {
+        let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let snapshot = state.clone();
+        state.retired_links.clear();
+        snapshot
     }
 
     /// Read the mirrored snapshot. Empty until [`Self::is_ready`].
@@ -752,6 +804,96 @@ impl Drop for NativeBackend {
 
 /// Rebuild the shared snapshot from the thread-local node map and emit a
 /// coalesced change event.
+fn card_entities(
+    nodes: &HashMap<u32, NodeState>,
+    devices: &HashMap<u32, DeviceState>,
+    defaults: &Defaults,
+) -> std::collections::BTreeMap<String, waft_plugin::entity::audio::AudioCard> {
+    use waft_plugin::entity::audio::{
+        AudioCard, AudioCardProfile, AudioCardSink, AudioCardSource, AudioPort,
+    };
+    devices
+        .iter()
+        .filter(|(_, d)| !d.name.is_empty())
+        .map(|(id, d)| {
+            let mut profiles: Vec<_> = d
+                .profiles
+                .keys()
+                .map(|name| AudioCardProfile {
+                    name: name.clone(),
+                    description: name.clone(),
+                    available: true,
+                })
+                .collect();
+            profiles.sort_by(|a, b| a.name.cmp(&b.name));
+            let mut card = AudioCard {
+                name: d.name.clone(),
+                device_type: "card".into(),
+                connection_type: d.bus.clone(),
+                active_profile: d
+                    .profiles
+                    .iter()
+                    .find(|(_, idx)| Some(**idx) == d.active_profile)
+                    .map(|(n, _)| n.clone())
+                    .unwrap_or_default(),
+                profiles,
+                sinks: vec![],
+                sources: vec![],
+            };
+            let mut endpoints: Vec<_> = nodes
+                .values()
+                .filter(|n| n.card_global_id == Some(*id))
+                .collect();
+            endpoints.sort_by(|a, b| a.name.cmp(&b.name));
+            for n in endpoints {
+                let dev = &n.device;
+                let mut ports: Vec<_> = d
+                    .routes
+                    .values()
+                    .filter(|r| {
+                        r.direction_input != n.is_output
+                            && (r.devices.is_empty()
+                                || n.profile_device.is_some_and(|i| r.devices.contains(&i)))
+                            && n.profile_device.is_some()
+                    })
+                    .map(|r| AudioPort {
+                        name: r.name.clone(),
+                        description: r.description.clone(),
+                        available: r.available != Some(false),
+                    })
+                    .collect();
+                ports.sort_by(|a, b| a.name.cmp(&b.name));
+                if n.is_output {
+                    card.sinks.push(AudioCardSink {
+                        sink_name: n.name.clone(),
+                        name: dev.name.clone(),
+                        device_type: dev.device_type.clone(),
+                        connection_type: dev.connection_type.clone(),
+                        volume: dev.volume,
+                        muted: dev.muted,
+                        default: defaults.sink.as_ref() == Some(&n.name),
+                        active_port: n.active_port.clone(),
+                        ports,
+                    });
+                } else {
+                    card.sources.push(AudioCardSource {
+                        source_name: n.name.clone(),
+                        name: dev.name.clone(),
+                        device_type: dev.device_type.clone(),
+                        connection_type: dev.connection_type.clone(),
+                        volume: dev.volume,
+                        muted: dev.muted,
+                        default: defaults.source.as_ref() == Some(&n.name),
+                        active_port: n.active_port.clone(),
+                        ports,
+                    });
+                }
+            }
+            (d.name.clone(), card)
+        })
+        .collect()
+}
+
 fn publish(
     shared: &Mutex<NativeSnapshot>,
     nodes: &HashMap<u32, NodeState>,
@@ -846,15 +988,14 @@ fn apply_identity(
 /// baseline (same values the wpctl path shows).
 fn refresh_derived_single(state: &mut NodeState, devices: &HashMap<u32, DeviceState>) {
     let card = state.card_global_id.and_then(|id| devices.get(&id));
-    let direction = if state.is_output { "Output" } else { "Input" };
     let route = card.and_then(|card| {
-        card.active_routes.get(direction).filter(|route| {
-            state
-                .profile_device
-                .is_none_or(|device| route.devices.contains(&device))
-        })
+        card.active_routes
+            .get(&(!state.is_output, state.profile_device))
     });
     let card_name = card.map(|card| card.name.clone());
+    if let Some(muted) = route.and_then(|r| r.muted) {
+        state.device.muted = muted;
+    }
     state.active_port = route.map(|route| route.name.clone());
     let port_type = route.as_ref().and_then(|route| route.port_type.as_deref());
     let bus = state
@@ -930,6 +1071,8 @@ fn run_mainloop(
     let created_nodes: Rc<RefCell<Vec<Node>>> = Rc::new(RefCell::new(Vec::new()));
 
     let nodes: Rc<RefCell<HashMap<u32, NodeState>>> = Rc::new(RefCell::new(HashMap::new()));
+    let (effective_tx, _) = tokio::sync::watch::channel::<EffectiveDefaults>((None, None));
+    let cmd_effective = effective_tx.clone();
     let defaults: Rc<RefCell<Defaults>> = Rc::new(RefCell::new(Defaults::default()));
 
     // Bound proxies and listeners, kept alive for the mainloop lifetime.
@@ -944,7 +1087,7 @@ fn run_mainloop(
     let devices: Rc<RefCell<HashMap<u32, DeviceState>>> = Rc::new(RefCell::new(HashMap::new()));
     let device_proxies: Rc<RefCell<HashMap<u32, pw::device::Device>>> =
         Rc::new(RefCell::new(HashMap::new()));
-    let metadata_seen: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+    let metadata_seen: Rc<Cell<Option<u32>>> = Rc::new(Cell::new(None));
 
     // Consistency helper: recompute route-derived fields from the current
     // mirrors, then publish. Every listener funnels through this so node and
@@ -959,12 +1102,65 @@ fn run_mainloop(
                 let mut nodes_guard = nodes.borrow_mut();
                 refresh_derived(&mut nodes_guard, &devices.borrow());
             }
+            if let Ok(mut snapshot) = shared.lock() {
+                snapshot.cards =
+                    card_entities(&nodes.borrow(), &devices.borrow(), &defaults.borrow());
+            }
             publish(shared, &nodes.borrow(), &defaults.borrow(), change_tx);
         }
     };
     // Bound default-metadata proxy for the command handler (set-default).
     let default_metadata: Rc<RefCell<Option<Metadata>>> = Rc::new(RefCell::new(None));
 
+    let graph = Rc::new(RefCell::new(crate::patchbay::RegistryGraph::default()));
+    let publish_graph = {
+        let graph = graph.clone();
+        let shared = shared.clone();
+        let change_tx = change_tx.clone();
+        move |retired: Option<(u64, u64)>| {
+            let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+            state.graph = graph.borrow().snapshot();
+            state.retired_links.extend(retired);
+            drop(state);
+            emit_change(&change_tx);
+        }
+    };
+    // Correlate registry removal with the actual owned link global, not just
+    // its ports: an external cable on the same pair must never count as ours.
+    let bound_links = Rc::new(RefCell::new(
+        HashMap::<u32, ((u64, u64), Rc<Cell<bool>>)>::new(),
+    ));
+    let graph_listener = registry
+        .add_listener_local()
+        .global({
+            let graph = graph.clone();
+            let publish = publish_graph.clone();
+            move |g| {
+                if matches!(
+                    g.type_,
+                    ObjectType::Node | ObjectType::Device | ObjectType::Port | ObjectType::Link
+                ) && let Some(p) = g.props.as_ref()
+                {
+                    graph.borrow_mut().insert(g.id, g.type_.clone(), p);
+                    publish(None);
+                }
+            }
+        })
+        .global_remove({
+            let bound_links = bound_links.clone();
+            let graph = graph.clone();
+            let publish = publish_graph.clone();
+            move |id| {
+                let retired = bound_links
+                    .borrow_mut()
+                    .remove(&id)
+                    .and_then(|(pair, policy)| policy.get().then_some(pair));
+                if graph.borrow_mut().remove(id) || retired.is_some() {
+                    publish(retired);
+                }
+            }
+        })
+        .register();
     let nodes_registry_listener = {
         let registry_bind = registry.clone();
         let proxies = Rc::clone(&proxies);
@@ -1099,6 +1295,14 @@ fn run_mainloop(
 
     let metadata_registry_listener = {
         let registry_bind = registry.clone();
+        let bound_id = Rc::clone(&metadata_seen);
+        let removed_metadata = Rc::clone(&default_metadata);
+        let removed_listeners = Rc::clone(&metadata_listeners);
+        let removed_defaults = Rc::clone(&defaults);
+        let removed_effective = effective_tx.clone();
+        let removed_nodes = Rc::clone(&nodes);
+        let removed_shared = Arc::clone(&shared);
+        let removed_tx = Arc::clone(&change_tx);
         let metadata_seen = Rc::clone(&metadata_seen);
         let default_metadata = Rc::clone(&default_metadata);
         let metadata_listeners = Rc::clone(&metadata_listeners);
@@ -1111,7 +1315,7 @@ fn run_mainloop(
                 let nodes = Rc::clone(&nodes);
                 let change_tx = Arc::clone(&change_tx);
                 move |global| {
-                    if global.type_ != ObjectType::Metadata || metadata_seen.get() {
+                    if global.type_ != ObjectType::Metadata || metadata_seen.get().is_some() {
                         return;
                     }
                     // Only the WirePlumber default metadata carries the
@@ -1126,10 +1330,11 @@ fn run_mainloop(
                         log::warn!("[audio-native] failed to bind default metadata");
                         return;
                     };
-                    metadata_seen.set(true);
+                    metadata_seen.set(Some(global.id));
                     let shared = Arc::clone(&shared);
                     let nodes = Rc::clone(&nodes);
                     let defaults = Rc::clone(&defaults);
+                    let effective_tx = effective_tx.clone();
                     let change_tx = Arc::clone(&change_tx);
                     let devices = Rc::clone(&devices_global);
                     let sync_and_publish = sync_global.clone();
@@ -1147,12 +1352,31 @@ fn run_mainloop(
                                 }
                                 _ => return 0,
                             }
+                            {
+                                let d = defaults.borrow();
+                                effective_tx.send_replace((d.sink.clone(), d.source.clone()));
+                            }
                             sync_and_publish(&nodes, &devices, &shared, &change_tx);
                             0
                         })
                         .register();
                     metadata_listeners.borrow_mut().push(listener);
                     *default_metadata.borrow_mut() = Some(metadata);
+                }
+            })
+            .global_remove(move |id| {
+                if bound_id.get() == Some(id) {
+                    bound_id.set(None);
+                    removed_listeners.borrow_mut().clear();
+                    removed_metadata.borrow_mut().take();
+                    *removed_defaults.borrow_mut() = Defaults::default();
+                    removed_effective.send_replace((None, None));
+                    publish(
+                        &removed_shared,
+                        &removed_nodes.borrow(),
+                        &removed_defaults.borrow(),
+                        &removed_tx,
+                    );
                 }
             })
             .register()
@@ -1178,6 +1402,8 @@ fn run_mainloop(
         registry
             .add_listener_local()
             .global({
+                let graph_for_devices = graph.clone();
+                let update_graph = publish_graph.clone();
                 let devices_bind = devices_global;
                 let device_listeners_bind = device_listeners_global;
                 let device_proxies_bind = device_proxies_global;
@@ -1186,7 +1412,13 @@ fn run_mainloop(
                 let change_tx = change_global;
                 let sync_and_publish = sync_global;
                 move |global| {
-                    if global.type_ != ObjectType::Device {
+                    if global.type_ != ObjectType::Device
+                        || global
+                            .props
+                            .as_ref()
+                            .and_then(|p| p.get("media.class"))
+                            .is_some_and(|class| class != "Audio/Device")
+                    {
                         return;
                     }
                     let name = global
@@ -1209,6 +1441,8 @@ fn run_mainloop(
                         card.name = name.clone();
                         card.bus = bus.clone();
                     }
+                    let device_graph = graph_for_devices.clone();
+                    let update_graph = update_graph.clone();
                     let devices_info = Rc::clone(&devices_bind);
                     let nodes_info = Rc::clone(&nodes);
                     let shared_info = Arc::clone(&shared);
@@ -1230,6 +1464,8 @@ fn run_mainloop(
                                 return;
                             };
                             {
+                                device_graph.borrow_mut().enrich_device(global_id, props);
+                                update_graph(None);
                                 let mut guard = devices_info.borrow_mut();
                                 if let Some(card) = guard.get_mut(&global_id) {
                                     if let Some(name) = props.get("device.name") {
@@ -1254,13 +1490,20 @@ fn run_mainloop(
                                     let mut guard = devices.borrow_mut();
                                     let card = guard.entry(global_id).or_default();
                                     card.name = name.clone();
-                                    let direction = if route.direction_input {
-                                        "Input"
-                                    } else {
-                                        "Output"
-                                    };
                                     if id == ParamType::Route {
-                                        card.active_routes.insert(direction.to_string(), route);
+                                        if route.device.is_some() || route.devices.is_empty() {
+                                            card.active_routes.insert(
+                                                (route.direction_input, route.device),
+                                                route,
+                                            );
+                                        } else {
+                                            for index in &route.devices {
+                                                card.active_routes.insert(
+                                                    (route.direction_input, Some(*index)),
+                                                    route.clone(),
+                                                );
+                                            }
+                                        }
                                     } else {
                                         card.routes.insert(route.name.clone(), route);
                                     }
@@ -1327,6 +1570,9 @@ fn run_mainloop(
     // so compare against the raw value `sync()` returned.
     let pending_seq: Rc<Cell<i32>> = Rc::new(Cell::new(0));
     let core_listeners = {
+        let loop_on_error = main_loop.downgrade();
+        let error_tx = change_tx.clone();
+        let ready_tx = change_tx.clone();
         let ready = Arc::clone(&ready);
         let failed = Arc::clone(&failed);
         let pending_seq = Rc::clone(&pending_seq);
@@ -1338,6 +1584,10 @@ fn run_mainloop(
                         && let Ok(mut failed) = failed.lock()
                     {
                         *failed = true;
+                        emit_change(&error_tx);
+                        if let Some(main_loop) = loop_on_error.upgrade() {
+                            main_loop.quit();
+                        }
                     }
                 })
                 .done(move |id, seq| {
@@ -1346,6 +1596,7 @@ fn run_mainloop(
                         && let Ok(mut is_ready) = ready.lock()
                     {
                         *is_ready = true;
+                        emit_change(&ready_tx);
                     }
                 })
                 .register(),
@@ -1367,12 +1618,64 @@ fn run_mainloop(
     let cmd_registry = registry.clone();
     let cmd_created = Rc::clone(&created_nodes);
     let loop_ = main_loop.loop_();
+    let managed = RefCell::new(HashMap::new());
     let cmd_attached = cmd_rx.attach(loop_, move |command| {
+        if let NativeCommand::Cable {
+            output,
+            input,
+            connect,
+        } = command
+        {
+            if let Err(e) =
+                graph
+                    .borrow()
+                    .edit(&cmd_core, &cmd_registry, output, input, connect, false)
+            {
+                log::warn!("[patchbay] cable edit failed: {e}");
+            }
+            return;
+        }
+        if let NativeCommand::PresetLinks { desired, additions } = command {
+            managed
+                .borrow_mut()
+                .retain(|pair, (_, _, policy): &mut (_, _, Rc<Cell<bool>>)| {
+                    let keep = desired.contains(pair);
+                    policy.set(!keep);
+                    keep
+                });
+            for (a, b) in additions {
+                match graph
+                    .borrow()
+                    .edit(&cmd_core, &cmd_registry, a, b, true, true)
+                {
+                    Ok(Some(proxy)) => {
+                        use pw::proxy::ProxyT;
+                        let policy = Rc::new(Cell::new(false));
+                        let marker = policy.clone();
+                        let bound = bound_links.clone();
+                        let listener = proxy
+                            .upcast_ref()
+                            .add_listener_local()
+                            .bound(move |id| {
+                                bound.borrow_mut().insert(id, ((a, b), marker.clone()));
+                            })
+                            .register();
+                        managed
+                            .borrow_mut()
+                            .insert((a, b), (listener, proxy, policy));
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("[patchbay] preset cable: {e}"),
+                }
+            }
+            return;
+        }
         handle_command(
             command,
             &cmd_nodes,
             &cmd_proxies,
             &cmd_metadata,
+            &cmd_effective,
             &cmd_devices,
             &cmd_device_proxies,
             &cmd_core,
@@ -1404,6 +1707,7 @@ fn run_mainloop(
     drop(metadata_proxies);
     drop(node_listeners);
     drop(metadata_listeners);
+    drop(graph_listener);
     drop(nodes_registry_listener);
     drop(devices_registry_listener);
     drop(metadata_registry_listener);
@@ -1419,13 +1723,43 @@ fn handle_command(
     nodes: &Rc<RefCell<HashMap<u32, NodeState>>>,
     proxies: &Rc<RefCell<HashMap<u32, Node>>>,
     default_metadata: &Rc<RefCell<Option<Metadata>>>,
+    effective: &tokio::sync::watch::Sender<EffectiveDefaults>,
     devices: &Rc<RefCell<HashMap<u32, DeviceState>>>,
     device_proxies: &Rc<RefCell<HashMap<u32, pw::device::Device>>>,
     core: &pw::core::CoreRc,
     registry: &pw::registry::RegistryRc,
     created_nodes: &Rc<RefCell<Vec<Node>>>,
 ) {
+    let write_route = |name: &str, props: &[u8]| -> bool {
+        let ns = nodes.borrow();
+        let ds = devices.borrow();
+        let ps = device_proxies.borrow();
+        let Some(n) = ns.values().find(|n| n.name == name) else {
+            return false;
+        };
+        let (Some(id), Some(index), Some(port)) =
+            (n.card_global_id, n.profile_device, n.active_port.as_ref())
+        else {
+            return false;
+        };
+        let Some(route) = ds.get(&id).and_then(|d| d.routes.get(port)) else {
+            return false;
+        };
+        let Some(proxy) = ps.get(&id) else {
+            return false;
+        };
+        let bytes = build_route_with_props(route.index, &[index], Pod::from_bytes(props));
+        let Some(pod) = Pod::from_bytes(&bytes) else {
+            return false;
+        };
+        proxy.set_param(ParamType::Route, 0, pod);
+        proxy.enum_params(0, Some(ParamType::Route), 0, u32::MAX);
+        true
+    };
     match command {
+        NativeCommand::Cable { .. } | NativeCommand::PresetLinks { .. } => {
+            unreachable!("handled with graph mirror")
+        }
         NativeCommand::SetVolume {
             node_name,
             ui_volume,
@@ -1452,6 +1786,9 @@ fn handle_command(
                 return;
             };
             let data = build_props_pod(None, Some(linear), channel_count);
+            if write_route(&node_name, &data) {
+                return;
+            }
             if let Some(pod) = Pod::from_bytes(&data) {
                 node.set_param(ParamType::Props, 0, pod);
             } else {
@@ -1474,6 +1811,9 @@ fn handle_command(
                 return;
             };
             let data = build_props_pod(Some(muted), None, 0);
+            if write_route(&node_name, &data) {
+                return;
+            }
             if let Some(pod) = Pod::from_bytes(&data) {
                 node.set_param(ParamType::Props, 0, pod);
             } else {
@@ -1509,39 +1849,54 @@ fn handle_command(
                 None => log::error!("[audio-native] set-profile: built pod invalid"),
             }
         }
-        NativeCommand::SetPort { node_name, port } => {
+        NativeCommand::SetPort {
+            node_name,
+            port,
+            reply,
+        } => {
             let lookup = nodes
                 .borrow()
                 .iter()
                 .find(|(_, state)| state.name == node_name)
-                .map(|(id, state)| (*id, state.card_global_id, state.is_output));
-            let Some((_node_global, Some(card_global), is_output)) = lookup else {
-                log::warn!("[audio-native] set-port: unknown node {node_name} or no card");
+                .map(|(id, state)| {
+                    (
+                        *id,
+                        state.card_global_id,
+                        state.is_output,
+                        state.profile_device,
+                    )
+                });
+            let Some((_node_global, Some(card_global), is_output, Some(index))) = lookup else {
+                let _ = reply.send(Err(format!("no addressable card route for {node_name}")));
                 return;
             };
             let route = devices
                 .borrow()
                 .get(&card_global)
                 .and_then(|card| {
-                    card.routes
-                        .get(&port)
-                        .filter(|route| route.direction_input != is_output)
+                    card.routes.get(&port).filter(|route| {
+                        route.direction_input != is_output
+                            && (route.devices.is_empty() || route.devices.contains(&index))
+                    })
                 })
                 .cloned();
             let Some(route) = route else {
-                log::warn!("[audio-native] set-port: unknown route {port}");
+                let _ = reply.send(Err(format!("unknown route {port} for {node_name}")));
                 return;
             };
-            let data = build_route_pod(route.index, &route.devices);
+            let data = build_route_pod(route.index, &[index]);
             match Pod::from_bytes(&data) {
                 Some(pod) => {
                     if let Some(device) = device_proxies.borrow().get(&card_global) {
                         device.set_param(ParamType::Route, 0, pod);
+                        let _ = reply.send(Ok(()));
                     } else {
-                        log::warn!("[audio-native] set-port: unbound device");
+                        let _ = reply.send(Err("unbound device".into()));
                     }
                 }
-                None => log::error!("[audio-native] set-port: built pod invalid"),
+                None => {
+                    let _ = reply.send(Err("invalid route pod".into()));
+                }
             }
         }
         NativeCommand::CreateNullSink {
@@ -1579,19 +1934,32 @@ fn handle_command(
         NativeCommand::SetDefault {
             node_name,
             is_output,
+            reply,
         } => {
             let value = serde_json::json!({ "name": node_name }).to_string();
+            // WirePlumber owns default.audio.* (effective policy). User selection
+            // belongs in default.configured.audio.*, just as with wpctl set-default.
             let key = if is_output {
-                "default.audio.sink"
+                "default.configured.audio.sink"
             } else {
-                "default.audio.source"
+                "default.configured.audio.source"
             };
             let guard = default_metadata.borrow();
             match guard.as_ref() {
                 Some(metadata) => {
                     metadata.set_property(0, key, Some("Spa:String:JSON"), Some(&value));
+                    if reply.send(Ok(effective.subscribe())).is_err() {
+                        log::debug!("default request expired");
+                    }
                 }
-                None => log::warn!("[audio-native] set-default: default metadata not bound"),
+                None => {
+                    if reply
+                        .send(Err(anyhow!("WirePlumber default metadata unavailable")))
+                        .is_err()
+                    {
+                        log::debug!("default request expired");
+                    }
+                }
             }
         }
     }

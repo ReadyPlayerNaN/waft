@@ -2,6 +2,7 @@
 
 # Window & Navigation
 settings-title = Settings
+session-controls = Session windows and displays
 settings-window-title = Waft Settings
 search-placeholder = Search settings…
 
@@ -88,6 +89,34 @@ battery-time-to-full = { $time } to full
 battery-time-less-than-minute = < 1min
 
 # Audio
+patchbay-title = Audio patchbay
+patchbay-help = Select an output socket, then an input socket to connect them. Select a connected pair to disconnect it.
+patchbay-name = Preset name
+patchbay-save = Save routing as a profile…
+patchbay-routing = Audio routing
+patchbay-active = Active profile
+patchbay-no-profile = No active profile
+patchbay-switch = Switch profile
+patchbay-unavailable = Audio patchbay unavailable
+patchbay-open = Open patchbay
+audio-default-output = Default output device
+audio-default-input = Default input device
+audio-device-choice = Device
+audio-streams = Application audio
+mixer-playback = Playback
+mixer-recording = Recording
+mixer-mute = Mute
+mixer-channels = Channel volumes
+mixer-empty = No active application
+audio-no-device = No device available
+category-quick-settings = Quick settings
+category-next-layout = Next layout
+category-toggle-power = Toggle power
+patchbay-delete = Delete preset
+patchbay-apply = Apply preset
+patchbay-auto = Automatically recall for this hardware setup
+patchbay-exact = Remember intermediate buses and exact channel connections
+patchbay-connection = Match this device’s connection
 audio-output-devices = Output Devices
 audio-input-devices = Input Devices
 audio-no-devices = No Audio
@@ -560,12 +589,16 @@ settings-projects = Projects
 projects-list = Project containers
 projects-add = Add project
 projects-no-entries = No projects
-projects-no-entries-desc = Project containers isolate apps into their own slice, directories, and workspace (waft project run).
+projects-no-entries-desc = Add a project, then open it to switch to its own Niri workspace.
 projects-parse-error = Config file cannot be parsed — editing is disabled
 projects-name = Name
-projects-workspace = Workspace (optional)
+projects-workspace = Workspace name (defaults to project name)
+projects-workspace-help = Open a project to switch to its Niri workspace. If it is missing, Waft creates it and reopens remembered apps with installed launchers.
 projects-browser = Browser (command, optional)
 projects-env-hint = Environment variables for project processes — one KEY=VALUE pair per line.
+projects-open = Open Project
+projects-open-failed = Could not open project: { $error }
+projects-open-process-failed = The Waft command failed.
 projects-edit = Edit
 projects-delete = Remove
 projects-save = Save

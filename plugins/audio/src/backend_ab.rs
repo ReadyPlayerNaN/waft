@@ -223,6 +223,9 @@ mod tests {
 
     fn native_snapshot() -> NativeSnapshot {
         NativeSnapshot {
+            cards: Default::default(),
+            graph: Default::default(),
+            retired_links: Default::default(),
             sinks: vec![
                 AudioDevice {
                     id: "alsa_output.analog".to_string(),

@@ -2,6 +2,7 @@
 
 # Window & Navigation
 settings-title = Nastavení
+session-controls = Okna a obrazovky této relace
 settings-window-title = Nastavení Waft
 search-placeholder = Hledat nastavení…
 
@@ -88,6 +89,34 @@ battery-time-to-full = { $time } do plného nabití
 battery-time-less-than-minute = < 1min
 
 # Audio
+patchbay-title = Propojení zvukových zařízení
+patchbay-help = Vyberte výstupní konektor a poté vstupní konektor. Výběrem již propojené dvojice spojení zrušíte.
+patchbay-name = Název profilu
+patchbay-save = Uložit zapojení jako profil…
+patchbay-routing = Směrování zvuku
+patchbay-active = Aktivní profil
+patchbay-no-profile = Žádný aktivní profil
+patchbay-switch = Přepnout profil
+patchbay-unavailable = Propojení zařízení není k dispozici
+patchbay-open = Otevřít patchbay
+audio-default-output = Výchozí výstupní zařízení
+audio-default-input = Výchozí vstupní zařízení
+audio-device-choice = Zařízení
+audio-streams = Zvuk aplikací
+mixer-playback = Přehrávání
+mixer-recording = Nahrávání
+mixer-mute = Ztlumit
+mixer-channels = Hlasitost jednotlivých kanálů
+mixer-empty = Žádná aktivní aplikace
+audio-no-device = Žádné dostupné zařízení
+category-quick-settings = Rychlá nastavení
+category-next-layout = Další rozložení
+category-toggle-power = Zapnout / vypnout
+patchbay-delete = Odstranit profil
+patchbay-apply = Použít předvolbu
+patchbay-auto = Použít automaticky pro tuto sestavu zařízení
+patchbay-exact = Zapamatovat si mezilehlé sběrnice a přesné propojení kanálů
+patchbay-connection = Rozlišovat připojení zařízení
 audio-output-devices = Výstupní zařízení
 audio-input-devices = Vstupní zařízení
 audio-no-devices = Žádný zvuk
@@ -555,12 +584,16 @@ settings-projects = Projekty
 projects-list = Kontejner projektů
 projects-add = Přidat projekt
 projects-no-entries = Žádné projekty
-projects-no-entries-desc = Kontejnery projektů izolují aplikace do samostatných slice, adresářů a pracovních ploch (waft project run).
+projects-no-entries-desc = Přidejte projekt a otevřete jej, chcete-li přejít na jeho pracovní plochu v Niri.
 projects-parse-error = Konfigurační soubor nelze zpracovat — úpravy jsou zakázány
 projects-name = Název
-projects-workspace = Pracovní plocha (volitelné)
+projects-workspace = Název pracovní plochy (výchozí je název projektu)
+projects-workspace-help = Otevřením projektu přejdete na jeho pracovní plochu v Niri. Pokud chybí, Waft ji vytvoří a znovu otevře zapamatované aplikace s nainstalovanými spouštěči.
 projects-browser = Prohlížeč (příkaz, volitelné)
 projects-env-hint = Proměnné prostředí pro procesy projektu — jeden pár KEY=VALUE na řádek.
+projects-open = Otevřít projekt
+projects-open-failed = Projekt se nepodařilo otevřít: { $error }
+projects-open-process-failed = Příkaz Waft selhal.
 projects-edit = Upravit
 projects-delete = Odebrat
 projects-save = Uložit

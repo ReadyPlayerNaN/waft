@@ -5174,6 +5174,7 @@ dependencies = [
  "pipewire",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "toml 0.8.23",
  "waft-config",

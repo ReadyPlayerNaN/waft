@@ -210,6 +210,8 @@ impl PortRow {
         } else {
             t("audio-port-disconnected")
         };
+        self.root
+            .set_title(&gtk::glib::markup_escape_text(&port.description));
         self.root.set_subtitle(&subtitle);
 
         if port.available {
@@ -435,7 +437,12 @@ impl AudioDeviceCard {
                 }
 
                 // Port rows — update in place if count unchanged, rebuild otherwise.
-                if existing.port_rows.len() == sink.ports.len() {
+                if existing
+                    .port_rows
+                    .iter()
+                    .map(|r| &r.port_name)
+                    .eq(sink.ports.iter().map(|p| &p.name))
+                {
                     for (pr, port) in existing.port_rows.iter().zip(sink.ports.iter()) {
                         pr.apply(port, sink.active_port.as_deref());
                     }
@@ -520,7 +527,12 @@ impl AudioDeviceCard {
                 }
 
                 // Port rows — update in place if count unchanged, rebuild otherwise.
-                if existing.port_rows.len() == source.ports.len() {
+                if existing
+                    .port_rows
+                    .iter()
+                    .map(|r| &r.port_name)
+                    .eq(source.ports.iter().map(|p| &p.name))
+                {
                     for (pr, port) in existing.port_rows.iter().zip(source.ports.iter()) {
                         pr.apply(port, source.active_port.as_deref());
                     }

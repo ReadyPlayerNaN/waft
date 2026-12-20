@@ -6,6 +6,46 @@ pub const ENTITY_TYPE: &str = "audio-device";
 /// Entity type identifier for audio cards (physical devices grouping sinks/sources).
 pub const CARD_ENTITY_TYPE: &str = "audio-card";
 
+/// Pulse-compatible mixer endpoints and application streams, in server channel order.
+pub const MIXER_ENTITY_TYPE: &str = "audio-mixer";
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MixerTrack {
+    pub kind: String,
+    pub name: String,
+    pub channels: Vec<(String, u32)>,
+    pub muted: bool,
+    pub destination: Option<u32>,
+    pub destinations: Vec<(u32, String)>,
+    pub writable: bool,
+}
+
+/// Live PipeWire ports use object serials, not recyclable registry IDs.
+pub const GRAPH_ENTITY_TYPE: &str = "audio-graph";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioGraph {
+    pub ports: Vec<GraphPort>,
+    /// (output port serial, input port serial).
+    pub cables: Vec<(u64, u64)>,
+    pub presets: Vec<String>,
+    pub active: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphPort {
+    pub serial: u64,
+    pub node: String,
+    pub label: String,
+    pub port: String,
+    pub channel: String,
+    pub output: bool,
+    pub class: String,
+    pub hardware: bool,
+    pub device: String,
+    pub model: String,
+    pub connection: String,
+}
+
 /// An audio input or output device.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioDevice {
@@ -26,6 +66,16 @@ pub struct AudioDevice {
     /// Internal pactl sink or source name (for virtual device actions).
     #[serde(default)]
     pub sink_name: Option<String>,
+}
+
+/// Synthetic monitor entities expose virtual-device controls, but are not
+/// native PipeWire capture nodes selectable by WirePlumber.
+pub const SYNTHETIC_MONITOR: &str = "synthetic-monitor";
+
+impl AudioDevice {
+    pub fn supports_default(&self) -> bool {
+        self.device_type != SYNTHETIC_MONITOR
+    }
 }
 
 /// Whether the audio device is an output (speakers/headphones) or input (microphone).

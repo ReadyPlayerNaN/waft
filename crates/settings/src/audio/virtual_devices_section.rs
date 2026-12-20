@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use waft_client::{EntityActionCallback, EntityStore};
+use waft_client::EntityActionCallback;
 use waft_protocol::Urn;
 use waft_protocol::entity::audio::{AudioDevice, AudioDeviceKind};
 use waft_ui_gtk::audio::icon::audio_device_icon;
@@ -101,7 +101,7 @@ impl VirtualDeviceRow {
 }
 
 impl VirtualDevicesSection {
-    pub fn new(entity_store: &Rc<EntityStore>, action_callback: &EntityActionCallback) -> Self {
+    pub fn new(action_callback: &EntityActionCallback, kind: AudioDeviceKind) -> Self {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .build();
@@ -129,14 +129,10 @@ impl VirtualDevicesSection {
 
         {
             let cb = action_callback.clone();
-            let entity_store = entity_store.clone();
+
             create_button.connect_clicked(move |btn| {
                 let cb = cb.clone();
-                show_create_dialog(
-                    btn.root().and_downcast_ref::<gtk::Window>(),
-                    &entity_store,
-                    &cb,
-                );
+                show_create_dialog(btn.root().and_downcast_ref::<gtk::Window>(), &cb, kind);
             });
         }
 
@@ -446,8 +442,8 @@ impl VirtualDevicesSection {
 /// Show a dialog to create a virtual device with type selector.
 fn show_create_dialog(
     parent: Option<&gtk::Window>,
-    entity_store: &Rc<EntityStore>,
     action_callback: &EntityActionCallback,
+    kind: AudioDeviceKind,
 ) {
     let dialog = adw::AlertDialog::builder()
         .heading(t("audio-create-device-title"))
@@ -475,123 +471,55 @@ fn show_create_dialog(
         .model(&type_model)
         .build();
 
+    let initial = u32::from(kind == AudioDeviceKind::Input);
+    type_combo.set_selected(initial);
+    dialog.set_response_label("create", &action_name_for_create_kind(initial).1);
     let entry = adw::EntryRow::builder()
         .title(t("audio-create-device-label"))
         .build();
     entry.set_text(&t("audio-create-device-label-placeholder"));
     entry.select_region(0, -1);
 
-    let error_label = gtk::Label::builder()
-        .xalign(0.0)
-        .wrap(true)
-        .css_classes(["error"])
-        .visible(false)
-        .build();
-
     let group = adw::PreferencesGroup::new();
     group.add(&type_combo);
     group.add(&entry);
     content.append(&group);
-    content.append(&error_label);
+
     dialog.set_extra_child(Some(&content));
 
     dialog.set_response_enabled("create", !entry.text().is_empty());
 
     {
-        let dialog = dialog.clone();
-        let type_combo_ref = type_combo.clone();
-        type_combo.connect_selected_notify(move |_| {
-            let (_, label) = action_name_for_create_kind(type_combo_ref.selected());
+        let dialog = dialog.downgrade();
+        type_combo.connect_selected_notify(move |combo| {
+            let Some(dialog) = dialog.upgrade() else {
+                return;
+            };
+            let (_, label) = action_name_for_create_kind(combo.selected());
             dialog.set_response_label("create", &label);
         });
     }
 
     {
-        let dialog = dialog.clone();
+        let dialog = dialog.downgrade();
         entry.connect_changed(move |e| {
+            let Some(dialog) = dialog.upgrade() else {
+                return;
+            };
             dialog.set_response_enabled("create", !e.text().is_empty());
         });
     }
 
-    let pending_action_id = Rc::new(RefCell::new(None));
-    let dialog_closed = Rc::new(std::cell::Cell::new(false));
-
-    {
-        let pending_action_id = pending_action_id.clone();
-        let error_label = error_label.clone();
-        let dialog = dialog.clone();
-        let dialog_closed = dialog_closed.clone();
-        entity_store.on_action_success(move |action_id, _data| {
-            if dialog_closed.get() {
-                return;
-            }
-            if *pending_action_id.borrow() == Some(action_id) {
-                *pending_action_id.borrow_mut() = None;
-                error_label.set_visible(false);
-                dialog.close();
-            }
-        });
-    }
-
-    {
-        let pending_action_id = pending_action_id.clone();
-        let error_label = error_label.clone();
-        let dialog = dialog.clone();
-        let dialog_closed = dialog_closed.clone();
-        entity_store.on_action_error(move |action_id, error| {
-            if dialog_closed.get() {
-                return;
-            }
-            if *pending_action_id.borrow() == Some(action_id) {
-                *pending_action_id.borrow_mut() = None;
-                error_label.set_label(&error);
-                error_label.set_visible(true);
-                dialog.set_sensitive(true);
-            }
-        });
-    }
-
-    {
-        let dialog_closed = dialog_closed.clone();
-        dialog.connect_closed(move |_| {
-            dialog_closed.set(true);
-        });
-    }
-
-    {
-        let cb = action_callback.clone();
-        let entry_clone = entry.clone();
-        let type_combo_clone = type_combo.clone();
-        let error_label = error_label.clone();
-        let dialog_ref = dialog.clone();
-        let pending_action_id = pending_action_id.clone();
-        dialog.connect_response(None, move |dialog, response| {
-            if response != "create" {
-                return;
-            }
-
-            let label = entry_clone.text().to_string();
-            if label.is_empty() {
-                return;
-            }
-
-            error_label.set_visible(false);
-            let synthetic_urn = Urn::new("audio", "audio-device", "virtual");
-            let (action, _button_label) = action_name_for_create_kind(type_combo_clone.selected());
-            let params = serde_json::json!({ "label": label });
-            let action_id = cb(synthetic_urn, action.to_string(), params);
-            *pending_action_id.borrow_mut() = action_id;
-
-            match action_id {
-                Some(_) => dialog_ref.set_sensitive(false),
-                None => {
-                    error_label.set_label(&t("audio-virtual-action-failed"));
-                    error_label.set_visible(true);
-                    dialog.set_sensitive(true);
-                }
-            }
-        });
-    }
+    // The page dispatcher already tracks action results and displays errors.
+    let cb = action_callback.clone();
+    dialog.connect_response(Some("create"), move |_, _| {
+        let (action, _) = action_name_for_create_kind(type_combo.selected());
+        cb(
+            Urn::new("audio", "audio-device", "virtual"),
+            action.into(),
+            serde_json::json!({"label":entry.text().as_str()}),
+        );
+    });
 
     let parent_widget: Option<&gtk::Widget> = parent.map(gtk::prelude::Cast::upcast_ref);
     dialog.present(parent_widget);
@@ -600,6 +528,47 @@ fn show_create_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "manual memory probe: requires a private GTK display"]
+    fn dialog_memory_probe() {
+        adw::init().unwrap();
+        gtk::Settings::default()
+            .unwrap()
+            .set_gtk_enable_animations(false);
+        let parent = adw::Window::new();
+        parent.present();
+        let cb: EntityActionCallback = Rc::new(|_, _, _| panic!("cancel must not dispatch"));
+        let settle = || {
+            let l = glib::MainLoop::new(None, false);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(32), {
+                let l = l.clone();
+                move || l.quit()
+            });
+            l.run();
+        };
+        for i in 1..=600 {
+            show_create_dialog(Some(parent.upcast_ref()), &cb, AudioDeviceKind::Input);
+            settle();
+            let dialog = parent.visible_dialog().unwrap();
+            let weak = dialog.downgrade();
+            dialog.close();
+            drop(dialog);
+            settle();
+            assert!(weak.upgrade().is_none(), "dialog {i} retained");
+            if i % 100 == 0 {
+                let mem = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+                println!(
+                    "cycles={i} {}",
+                    mem.lines()
+                        .filter(|l| l.starts_with("Rss:") || l.starts_with("Private_Dirty:"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+        }
+        parent.close();
+    }
 
     #[test]
     fn create_kind_maps_to_actions() {
