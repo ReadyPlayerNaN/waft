@@ -532,9 +532,9 @@ mod tests {
     #[test]
     #[ignore = "manual memory probe: requires a private GTK display"]
     fn dialog_memory_probe() {
-        adw::init().unwrap();
+        adw::init().expect("dialog memory probe");
         gtk::Settings::default()
-            .unwrap()
+            .expect("dialog memory probe")
             .set_gtk_enable_animations(false);
         let parent = adw::Window::new();
         parent.present();
@@ -550,14 +550,14 @@ mod tests {
         for i in 1..=600 {
             show_create_dialog(Some(parent.upcast_ref()), &cb, AudioDeviceKind::Input);
             settle();
-            let dialog = parent.visible_dialog().unwrap();
+            let dialog = parent.visible_dialog().expect("dialog memory probe");
             let weak = dialog.downgrade();
             dialog.close();
             drop(dialog);
             settle();
             assert!(weak.upgrade().is_none(), "dialog {i} retained");
             if i % 100 == 0 {
-                let mem = std::fs::read_to_string("/proc/self/smaps_rollup").unwrap();
+                let mem = std::fs::read_to_string("/proc/self/smaps_rollup").expect("dialog memory probe");
                 println!(
                     "cycles={i} {}",
                     mem.lines()

@@ -273,7 +273,7 @@ impl Backend {
         *self
             .pending
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(PendingConnect {
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PendingConnect {
             id: id.into(),
             phase: ConnectPhase::SignIn(cancel),
         });
@@ -312,7 +312,7 @@ impl Backend {
             backend
                 .pending
                 .lock()
-                .unwrap_or_else(|error| error.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
             backend.notifier.notify();
             if let Some(message) = failure {
@@ -327,7 +327,7 @@ impl Backend {
             let mut pending = self
                 .pending
                 .lock()
-                .unwrap_or_else(|error| error.into_inner());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let pending = pending.as_mut()?;
             if authenticated && matches!(pending.phase, ConnectPhase::SignIn(_)) {
                 pending.phase = ConnectPhase::StartingTunnel;
@@ -346,7 +346,7 @@ impl Backend {
         let mut pending = self
             .pending
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(pending) = pending.as_mut().filter(|pending| pending.id == id) else {
             return Ok(false);
         };
@@ -401,7 +401,7 @@ impl Backend {
         if let Some(pending) = self
             .pending
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
         {
             snapshot.connecting_profile = Some(pending.id.clone());
@@ -437,8 +437,8 @@ impl Backend {
             !added.id.is_empty(),
             "NetBird did not return the new profile ID"
         );
-        if let Some(management_url) = management_url {
-            if let Err(error) = client
+        if let Some(management_url) = management_url
+            && let Err(error) = client
                 .set_config(SetConfig {
                     profile_name: added.id.clone(),
                     management_url,
@@ -453,7 +453,6 @@ impl Backend {
                     )
                 });
             }
-        }
         self.schedule_refresh();
         Ok(added.id)
     }
@@ -487,8 +486,8 @@ impl Backend {
                 })
                 .await?;
         }
-        if let Some(name) = name.filter(|name| name != &profile.name) {
-            if let Err(error) = client
+        if let Some(name) = name.filter(|name| name != &profile.name)
+            && let Err(error) = client
                 .rename_profile(RenameProfile {
                     handle: id.into(),
                     new_profile_name: name,
@@ -498,7 +497,6 @@ impl Backend {
                 self.schedule_refresh();
                 return Err(error).context("Could not rename the NetBird profile");
             }
-        }
         self.schedule_refresh();
         Ok(())
     }
@@ -1088,7 +1086,7 @@ mod tests {
         );
         let (notifier, _notifications) = EntityNotifier::new_pair();
         let backend = Backend::new(socket.clone(), notifier);
-        let error = backend.connect_profile(&created.id).await.unwrap_err();
+        let error = backend.connect_profile(&created.id).await.expect_err("live remove selected profile restores default without connecting");
         assert_eq!(
             error.to_string(),
             "NetBird profile no longer exists or is inaccessible"
@@ -1118,7 +1116,7 @@ mod tests {
                 profile_name: Some(created.id.clone()),
             })
             .await
-            .unwrap_err();
+            .expect_err("live remove selected profile restores default without connecting");
         assert_eq!(error.code(), tonic::Code::NotFound);
         let remaining = client.list_profiles(Empty {}).await?;
         assert!(
@@ -1147,39 +1145,39 @@ mod tests {
                 phase: ConnectPhase::SignIn(cancel),
             })),
         };
-        assert!(!backend.cancel_sign_in("other").unwrap());
+        assert!(!backend.cancel_sign_in("other").expect("cancellation only targets the pending profile"));
         assert!(matches!(
             canceled.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         ));
-        assert!(backend.cancel_sign_in("pending").unwrap());
+        assert!(backend.cancel_sign_in("pending").expect("cancellation only targets the pending profile"));
         assert_eq!(canceled.try_recv(), Ok(()));
-        assert!(backend.cancel_sign_in("pending").unwrap());
+        assert!(backend.cancel_sign_in("pending").expect("cancellation only targets the pending profile"));
         assert!(backend.finish_sign_in(true).is_none());
-        assert!(!backend.cancel_sign_in("pending").unwrap());
+        assert!(!backend.cancel_sign_in("pending").expect("cancellation only targets the pending profile"));
 
         let (cancel, canceled) = oneshot::channel();
         drop(canceled);
-        backend.pending.lock().unwrap().as_mut().unwrap().phase = ConnectPhase::SignIn(cancel);
-        assert!(backend.cancel_sign_in("pending").unwrap());
+        backend.pending.lock().expect("cancellation only targets the pending profile").as_mut().expect("cancellation only targets the pending profile").phase = ConnectPhase::SignIn(cancel);
+        assert!(backend.cancel_sign_in("pending").expect("cancellation only targets the pending profile"));
         assert!(backend.finish_sign_in(true).is_none());
 
         let (cancel, _canceled) = oneshot::channel();
-        backend.pending.lock().unwrap().as_mut().unwrap().phase = ConnectPhase::SignIn(cancel);
+        backend.pending.lock().expect("cancellation only targets the pending profile").as_mut().expect("cancellation only targets the pending profile").phase = ConnectPhase::SignIn(cancel);
         assert_eq!(
             backend.displayed_snapshot().sign_in_profile.as_deref(),
             Some("pending")
         );
         assert!(backend.finish_sign_in(false).is_none());
-        assert!(!backend.cancel_sign_in("pending").unwrap());
+        assert!(!backend.cancel_sign_in("pending").expect("cancellation only targets the pending profile"));
         let snapshot = backend.displayed_snapshot();
         assert_eq!(snapshot.connecting_profile.as_deref(), Some("pending"));
         assert!(snapshot.sign_in_profile.is_none());
 
         let (cancel, _canceled) = oneshot::channel();
-        backend.pending.lock().unwrap().as_mut().unwrap().phase = ConnectPhase::SignIn(cancel);
+        backend.pending.lock().expect("cancellation only targets the pending profile").as_mut().expect("cancellation only targets the pending profile").phase = ConnectPhase::SignIn(cancel);
         assert_eq!(backend.finish_sign_in(true).as_deref(), Some("pending"));
-        assert!(!backend.cancel_sign_in("pending").unwrap());
+        assert!(!backend.cancel_sign_in("pending").expect("cancellation only targets the pending profile"));
         let snapshot = backend.displayed_snapshot();
         assert_eq!(snapshot.connecting_profile.as_deref(), Some("pending"));
         assert!(snapshot.sign_in_profile.is_none());
@@ -1291,7 +1289,7 @@ mod tests {
         );
         assert_eq!(
             management_url(Some(&serde_json::json!("https://host.test:8443")))
-                .unwrap()
+                .expect("input validation rejects non server urls and blank names")
                 .as_deref(),
             Some("https://host.test:8443")
         );

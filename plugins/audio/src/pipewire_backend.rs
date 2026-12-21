@@ -333,7 +333,7 @@ fn parse_route_pod(pod: &Pod) -> Option<RouteSnapshot> {
             }
             k if k == pw::spa::sys::SPA_PARAM_ROUTE_device => route.device = pod_i32(value),
             k if k == pw::spa::sys::SPA_PARAM_ROUTE_props => {
-                route.muted = parse_props_pod(value).muted
+                route.muted = parse_props_pod(value).muted;
             }
             k if k == pw::spa::sys::SPA_PARAM_ROUTE_devices => {
                 route.devices = pod_i32_array(value).unwrap_or_default();
@@ -769,7 +769,7 @@ impl NativeBackend {
     }
 
     pub(crate) fn routing_snapshot(&self) -> NativeSnapshot {
-        let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let snapshot = state.clone();
         state.retired_links.clear();
         snapshot
@@ -1118,7 +1118,7 @@ fn run_mainloop(
         let shared = shared.clone();
         let change_tx = change_tx.clone();
         move |retired: Option<(u64, u64)>| {
-            let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             state.graph = graph.borrow().snapshot();
             state.retired_links.extend(retired);
             drop(state);

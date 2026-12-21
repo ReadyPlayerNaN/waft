@@ -1138,7 +1138,7 @@ impl AudioPlugin {
                     node_name: name.into(),
                     ui_volume: params
                         .get("value")
-                        .and_then(|v| v.as_f64())
+                        .and_then(serde_json::Value::as_f64)
                         .context("missing volume")?
                         .clamp(0.0, 1.0),
                 }
@@ -1221,7 +1221,7 @@ impl AudioPlugin {
                 let backend = lock_or_recover(&self.state).backend;
                 match backend {
                     AudioBackend::Native => {
-                        native_default(&self.state, name, sink.is_some()).await?
+                        native_default(&self.state, name, sink.is_some()).await?;
                     }
                     AudioBackend::Wpctl => wpctl::set_default(name).await?,
                     AudioBackend::Pactl if sink.is_some() => pactl::set_default_sink(name).await?,
@@ -1695,10 +1695,10 @@ mod tests {
                     serde_json::Value::Null,
                 )
                 .await
-                .unwrap();
+                .expect("private microphone mute roundtrip");
             tokio::time::timeout(std::time::Duration::from_secs(3), async {
                 loop {
-                    reload_all(&state).await.unwrap();
+                    reload_all(&state).await.expect("private microphone mute roundtrip");
                     if muted() == expected {
                         break;
                     }
@@ -1738,7 +1738,7 @@ mod tests {
                 .expect("edit");
             tokio::time::timeout(std::time::Duration::from_secs(3), async {
                 loop {
-                    reload_all(&state).await.unwrap();
+                    reload_all(&state).await.expect("private patchbay routes and default");
                     if lock_or_recover(&state).graph.cables.contains(&pair) == connected {
                         break;
                     }
@@ -1755,7 +1755,7 @@ mod tests {
                         serde_json::json!({"name":"virtual endpoints"}),
                     )
                     .await
-                    .unwrap();
+                    .expect("private patchbay routes and default");
             }
         }
         plugin
@@ -1765,10 +1765,10 @@ mod tests {
                 serde_json::json!({"name":"virtual endpoints"}),
             )
             .await
-            .unwrap();
+            .expect("private patchbay routes and default");
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
-                reload_all(&state).await.unwrap();
+                reload_all(&state).await.expect("private patchbay routes and default");
                 if lock_or_recover(&state).graph.cables.contains(&pair) {
                     break;
                 }
@@ -1784,10 +1784,10 @@ mod tests {
                 serde_json::json!({"name":"virtual endpoints"}),
             )
             .await
-            .unwrap();
+            .expect("private patchbay routes and default");
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             loop {
-                reload_all(&state).await.unwrap();
+                reload_all(&state).await.expect("private patchbay routes and default");
                 if !lock_or_recover(&state).graph.cables.contains(&pair) {
                     break;
                 }
@@ -1804,10 +1804,10 @@ mod tests {
                     serde_json::json!({}),
                 )
                 .await
-                .unwrap();
+                .expect("private patchbay routes and default");
             tokio::time::timeout(std::time::Duration::from_secs(3), async {
                 loop {
-                    reload_all(&state).await.unwrap();
+                    reload_all(&state).await.expect("private patchbay routes and default");
                     if lock_or_recover(&state).default_output.as_deref() == Some(node) {
                         break;
                     }

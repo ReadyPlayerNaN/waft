@@ -565,15 +565,15 @@ mod tests {
         let group = page
             .root
             .first_child()
-            .unwrap()
+            .expect("gtk vpn add menu tracks netbird availability")
             .downcast::<adw::PreferencesGroup>()
-            .unwrap();
+            .expect("gtk vpn add menu tracks netbird availability");
         let add = group
             .header_suffix()
-            .unwrap()
+            .expect("gtk vpn add menu tracks netbird availability")
             .downcast::<gtk::MenuButton>()
-            .unwrap();
-        let menu = add.menu_model().unwrap();
+            .expect("gtk vpn add menu tracks netbird availability");
+        let menu = add.menu_model().expect("gtk vpn add menu tracks netbird availability");
         assert!(!add.is_visible());
 
         let window = adw::Window::new();
@@ -588,12 +588,12 @@ mod tests {
             assert!(add.is_visible());
             assert_eq!(menu.n_items(), count);
             if available {
-                add.activate_action("vpn.add-netbird", None).unwrap();
+                add.activate_action("vpn.add-netbird", None).expect("gtk vpn add menu tracks netbird availability");
                 let dialog = window
                     .visible_dialog()
-                    .unwrap()
+                    .expect("gtk vpn add menu tracks netbird availability")
                     .downcast::<adw::AlertDialog>()
-                    .unwrap();
+                    .expect("gtk vpn add menu tracks netbird availability");
                 assert_eq!(
                     dialog.heading().as_deref(),
                     Some(t("vpn-netbird-add").as_str())
@@ -643,7 +643,7 @@ mod tests {
                 "vpn_type": "vpn",
                 "netbird": {"profile_mutable": true, "settings_editable": true}
             }))
-            .unwrap(),
+            .expect("gtk renamed netbird removal confirms current name and dispatches stable urn"),
         );
         let page = VpnDetailPage::new(&props);
         let sub_page = SettingsSubPage::new(&props.name, &page.root);
@@ -671,13 +671,13 @@ mod tests {
         props.name = "New NetBird name".into();
         page.update(&props);
         find_button(page.root.upcast_ref(), &t("vpn-detail-remove"))
-            .unwrap()
+            .expect("gtk renamed netbird removal confirms current name and dispatches stable urn")
             .emit_clicked();
         let dialog = window
             .visible_dialog()
-            .unwrap()
+            .expect("gtk renamed netbird removal confirms current name and dispatches stable urn")
             .downcast::<adw::AlertDialog>()
-            .unwrap();
+            .expect("gtk renamed netbird removal confirms current name and dispatches stable urn");
         assert!(dialog.body().starts_with("New NetBird name\n"));
         assert!(
             requests.borrow().is_empty(),

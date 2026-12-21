@@ -31,7 +31,7 @@ impl RegistryGraph {
         self.objects.remove(&id).is_some()
     }
     pub fn snapshot(&self) -> AudioGraph {
-        use pw::types::ObjectType::*;
+        use pw::types::ObjectType::{Port, Link};
         let mut graph = AudioGraph::default();
         let mut ids = BTreeMap::new();
         for (id, (ty, p)) in &self.objects {
@@ -112,7 +112,7 @@ impl RegistryGraph {
         connect: bool,
         managed: bool,
     ) -> anyhow::Result<Option<pw::link::Link>> {
-        use pw::types::ObjectType::*;
+        use pw::types::ObjectType::{Port, Link};
         let lookup = |serial: u64, dir: &str| {
             self.objects
                 .iter()

@@ -59,7 +59,7 @@ struct CachedEntity {
 
 /// Event from a connection reader.
 pub(crate) enum Event {
-    SessionRequest(Connection, AppMessage),
+    SessionRequest(Box<Connection>, AppMessage),
     SessionEnded(std::path::PathBuf,Uuid),
     /// A message was received from a connection.
     Message(Uuid, Vec<u8>),
@@ -119,6 +119,7 @@ impl WaftDaemon {
 
     /// Like [`new`](Self::new), but with an explicit list of built-in
     /// plugins to host in-process (used by tests).
+    #[allow(dead_code, reason = "public library constructor; this module is also compiled privately in the CLI")]
     pub fn with_hosted_entries(
         socket_path: &Path,
         hosted: Vec<waft_plugin_basics::BuiltinEntry>,
@@ -242,7 +243,7 @@ impl WaftDaemon {
     async fn process_event(&mut self, event: Event) {
         match event {
             Event::SessionEnded(path,id)=>{if self.partitions.get(&path).is_some_and(|(current,_)|*current==id){self.partitions.remove(&path);}},
-            Event::SessionRequest(view,msg)=>{let id=view.id;self.connections.entry(id).or_insert(view);if let Err(e)=self.handle_app_message(id,msg).await{warn!("session request failed: {e}");}},
+            Event::SessionRequest(view,msg)=>{let id=view.id;self.connections.entry(id).or_insert(*view);if let Err(e)=self.handle_app_message(id,msg).await{warn!("session request failed: {e}");}},
             Event::Message(conn_id, bytes) => {
                 // Drop messages for connections that are already gone (e.g.
                 // a hosted runtime's outbound pump racing its own teardown).
@@ -877,7 +878,8 @@ impl WaftDaemon {
         let dir=tempfile::Builder::new().prefix("waft-session-").tempdir_in(runtime)?;let socket=dir.path().join("plugins.sock");
         let mut router=Self::with_cache(&socket,vec![],self.session_plugins.as_ref().ok_or("not a user router")?.clone())?;
         router.plugin_spawner.session=Some((session.clone(),socket));let tx=router.event_tx.clone();let id=Uuid::new_v4();let parent=self.event_tx.clone();let key=path.clone();
-        let task:std::pin::Pin<Box<dyn Future<Output=Result<(),Box<dyn std::error::Error+Send+Sync>>>+Send>>=Box::pin(router.run());
+        type RouterTask = std::pin::Pin<Box<dyn Future<Output=Result<(),Box<dyn std::error::Error+Send+Sync>>>+Send>>;
+        let task: RouterTask = Box::pin(router.run());
         tokio::spawn(async move{let _dir=dir;let watch=async{use tokio::io::AsyncReadExt;let mut connection=tokio::net::UnixStream::connect(&path).await?;let mut b=[0;512];while connection.read(&mut b).await?!=0{}Ok::<_,std::io::Error>(())};tokio::select!{r=task=>if let Err(e)=r{warn!("partition failed: {e}")},r=watch=>if let Err(e)=r{warn!("compositor disconnected: {e}")}}if parent.send(Event::SessionEnded(path,id)).await.is_err(){debug!("user router stopped");}});
         self.partitions.insert(key,(id,tx.clone()));Ok(tx)
     }
@@ -888,7 +890,7 @@ impl WaftDaemon {
         msg: AppMessage,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let scoped=self.session_plugins.as_ref().is_some_and(|p|match &msg{AppMessage::Subscribe{entity_type}|AppMessage::Unsubscribe{entity_type}|AppMessage::Status{entity_type}=>!p.binaries_for_entity_type(entity_type).is_empty(),AppMessage::TriggerAction{urn,..}=>is_session_plugin(urn.plugin()),_=>false});
-        if scoped {let conn=self.connections.get(&conn_id).ok_or("missing client")?;if let Some(session)=conn.protocol.session.clone(){let view=conn.session_view();let tx=self.partition(&session)?;tx.try_send(Event::SessionRequest(view,msg)).map_err(|_|"compositor partition unavailable")?;return Ok(());} }
+        if scoped {let conn=self.connections.get(&conn_id).ok_or("missing client")?;if let Some(session)=conn.protocol.session.clone(){let view=conn.session_view();let tx=self.partition(&session)?;tx.try_send(Event::SessionRequest(Box::new(view),msg)).map_err(|_|"compositor partition unavailable")?;return Ok(());} }
         match msg {
             AppMessage::Subscribe { entity_type } => {
                 self.app_registry.subscribe(entity_type.clone(), conn_id);

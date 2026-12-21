@@ -72,9 +72,10 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn observe(&mut self, mapped: BTreeSet<String>) {
+    fn observe(&mut self, mut mapped: BTreeSet<String>) {
         self.pending.retain(|app| !mapped.contains(app));
-        self.apps = mapped.union(&self.pending).cloned().collect();
+        mapped.extend(self.pending.iter().cloned());
+        self.apps = mapped;
     }
 
     fn load(path: &Path) -> Result<Option<Self>> {
@@ -503,11 +504,10 @@ async fn track_events(path: &Path, workspace: &str, guard: File) -> Result<()> {
             println!("ready");
             ready = true;
         }
-        if id.is_some() && last_id.is_some() && id != last_id {
-            if let Some(snapshot) = &mut last {
+        if id.is_some() && last_id.is_some() && id != last_id
+            && let Some(snapshot) = &mut last {
                 snapshot.pending = snapshot.apps.clone();
             }
-        }
         if id.is_some() {
             last_id = id;
         }

@@ -400,7 +400,7 @@ mod tests {
             !page.netbird_cancel.is_visible(),
             "external transitions cannot be cancelled"
         );
-        props.netbird.as_mut().unwrap().sign_in_pending = true;
+        props.netbird.as_mut().expect("gtk netbird detail reconciles backend controls").sign_in_pending = true;
         page.update(&props);
         assert!(page.netbird_cancel.is_visible());
         page.netbird_cancel.emit_clicked();
@@ -410,14 +410,14 @@ mod tests {
         ));
         props.state = VpnState::Disconnected;
         props.name = "Renamed NetBird test profile".into();
-        props.netbird.as_mut().unwrap().sign_in_pending = false;
+        props.netbird.as_mut().expect("gtk netbird detail reconciles backend controls").sign_in_pending = false;
         page.update(&props);
         assert_eq!(page.netbird_name.text().as_str(), props.name);
         page.delete_button.emit_clicked();
         assert!(
             matches!(outputs.borrow().last(), Some(VpnDetailOutput::Remove { current_name }) if current_name == &props.name)
         );
-        props.netbird.as_mut().unwrap().profile_mutable = false;
+        props.netbird.as_mut().expect("gtk netbird detail reconciles backend controls").profile_mutable = false;
         page.update(&props);
         assert!(!page.netbird_name.is_sensitive());
         assert!(!page.delete_button.is_sensitive());

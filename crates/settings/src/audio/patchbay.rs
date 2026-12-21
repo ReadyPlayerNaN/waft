@@ -79,7 +79,7 @@ fn save_dialog(parent: &gtk::Button, graph: &AudioGraph, cb: &EntityActionCallba
         let dialog = dialog.downgrade();
         move |e| {
             if let Some(d) = dialog.upgrade() {
-                d.set_response_enabled("save", !e.text().trim().is_empty())
+                d.set_response_enabled("save", !e.text().trim().is_empty());
             }
         }
     });
@@ -298,9 +298,9 @@ pub fn section(store: &Rc<EntityStore>, cb: &EntityActionCallback) -> gtk::Box {
             }
             for s in sockets {
                 if selected.get() == Some(s.serial) {
-                    c.set_source_rgb(1., 0.55, 0.14)
+                    c.set_source_rgb(1., 0.55, 0.14);
                 } else {
-                    c.set_source_rgb(0.19, 0.62, 0.75)
+                    c.set_source_rgb(0.19, 0.62, 0.75);
                 }
                 c.arc(s.x, s.y, 6., 0., std::f64::consts::TAU);
                 let _ = c.fill();

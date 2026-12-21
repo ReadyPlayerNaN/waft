@@ -309,8 +309,7 @@ impl Presets {
                 .iter()
                 .filter(|(_, p)| p.auto && matches_setup(&p.hardware, g))
                 .max_by_key(|(_, p)| p.hardware.iter().filter(|e| e.connection.is_some()).count())
-            {
-                if self.active.as_ref() != Some(name) {
+                && self.active.as_ref() != Some(name) {
                     self.observed.clear();
                     self.disconnected.clear();
                     self.awaiting_disconnect.clear();
@@ -318,7 +317,6 @@ impl Presets {
                     self.captured_live.clear();
                     self.attempted.clear();
                 }
-            }
             self.signature = Some(signature);
         }
         let Some(preset) = self.active.as_ref().and_then(|n| self.saved.get(n)) else {
@@ -389,302 +387,6 @@ impl Presets {
                 additions: edits,
             })
         }
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn headphone(serial: u64, adapter: &str) -> GraphPort {
-        GraphPort {
-            serial,
-            hardware: true,
-            device: "11:22:33:44:55:66".into(),
-            model: "Headphones".into(),
-            class: "Audio/Sink".into(),
-            connection: adapter.into(),
-            label: "My headphones".into(),
-            node: format!("headset-{adapter}"),
-            channel: "FL".into(),
-            ..Default::default()
-        }
-    }
-    #[test]
-    fn capture_over_managed_bus_preserves_path_until_recall() {
-        let ports = [
-            (1, "app", true),
-            (2, "bus", false),
-            (3, "bus", true),
-            (4, "sink", false),
-        ]
-        .map(|(serial, n, output)| GraphPort {
-            serial,
-            node: n.into(),
-            output,
-            channel: "FL".into(),
-            ..Default::default()
-        });
-        let g = AudioGraph {
-            ports: ports.to_vec(),
-            cables: vec![(1, 2), (3, 4)],
-            ..Default::default()
-        };
-        let old = Presets {
-            desired: g.cables.iter().copied().collect(),
-            ..Default::default()
-        };
-        let mut captured = old
-            .capture("logical", &g, &Default::default(), false, false)
-            .unwrap();
-        if let Some(crate::pipewire_backend::NativeCommand::PresetLinks { desired, additions }) =
-            captured.reconcile(&g)
-        {
-            assert!(additions.is_empty());
-            assert!(g.cables.iter().all(|p| desired.contains(p)));
-        }
-        assert!(g.cables.iter().all(|p| captured.desired.contains(p)));
-        captured.captured_live.clear();
-        captured.attempted.clear();
-        assert!(
-            matches!(captured.reconcile(&g),Some(crate::pipewire_backend::NativeCommand::PresetLinks{desired,additions}) if desired==[(1,4)].into() && additions==[(1,4)])
-        );
-    }
-    #[test]
-    fn hotplug_preserves_equal_match_and_retries_only_policy_retired_routes() {
-        use crate::pipewire_backend::NativeCommand::PresetLinks;
-        let saved = headphone(10, "B");
-        let mut weak = saved.clone();
-        weak.device.clear();
-        let player = GraphPort {
-            serial: 31,
-            node: "player".into(),
-            class: "Stream/Output/Audio".into(),
-            output: true,
-            channel: "FL".into(),
-            ..Default::default()
-        };
-        let capture = AudioGraph {
-            ports: vec![player.clone(), saved],
-            cables: vec![(31, 10)],
-            ..Default::default()
-        };
-        let mut presets = Presets::default()
-            .capture("music", &capture, &Default::default(), false, true)
-            .unwrap();
-        presets.reset_session();
-        let mut g = AudioGraph {
-            ports: vec![player, weak.clone()],
-            ..Default::default()
-        };
-        assert!(
-            matches!(presets.reconcile(&g),Some(PresetLinks{additions,..}) if additions==[(31,10)])
-        );
-        g.cables.push((31, 10));
-        assert!(presets.reconcile(&g).is_none());
-        let mut a = headphone(5, "A");
-        a.device.clear();
-        g.ports.push(a);
-        assert!(
-            presets.reconcile(&g).is_none(),
-            "equal evidence must not displace B"
-        );
-        g.ports.pop();
-        assert!(presets.reconcile(&g).is_none());
-        // Queue the patchbay disconnect, then let policy retire the very same
-        // link before the registry reports the manual removal. Even a policy
-        // acknowledgement must not win over the explicit user action.
-        let mut manual = presets.clone();
-        let mut overlap = g.clone();
-        manual
-            .cable_action(31, 10, false, |cmd| {
-                assert!(matches!(
-                    cmd,
-                    crate::pipewire_backend::NativeCommand::Cable {
-                        output: 31,
-                        input: 10,
-                        connect: false
-                    }
-                ));
-                Ok(())
-            })
-            .unwrap();
-        overlap.ports.push(headphone(5, "A"));
-        assert!(
-            matches!(manual.reconcile(&overlap),Some(PresetLinks{desired,..}) if !desired.contains(&(31,10)))
-        );
-        overlap.cables.clear();
-        manual.confirm_retirements(&BTreeSet::from([(31, 10)]));
-        manual.reconcile(&overlap);
-        overlap.ports.pop();
-        assert!(
-            matches!(manual.reconcile(&overlap),Some(PresetLinks{additions,..}) if additions.is_empty())
-        );
-        // Better evidence really does retire B. Its ports stay live throughout.
-        g.ports.push(headphone(5, "A"));
-        assert!(
-            matches!(presets.reconcile(&g),Some(PresetLinks{additions,..}) if additions==[(31,5)])
-        );
-        // A disappears first, while the registry *still reports* the retired B
-        // cable. Its subsequent removal is policy confirmation, not a user edit.
-        let mut delayed = presets.clone();
-        let mut stale = g.clone();
-        stale.ports.pop();
-        assert!(
-            matches!(delayed.reconcile(&stale),Some(PresetLinks{additions,..}) if additions.is_empty())
-        );
-        stale.cables.clear();
-        delayed.confirm_retirements(&BTreeSet::from([(31, 10)]));
-        assert!(
-            matches!(delayed.reconcile(&stale),Some(PresetLinks{additions,..}) if additions==[(31,10)])
-        );
-        assert!(delayed.reconcile(&stale).is_none());
-        g.cables = vec![(31, 5)];
-        assert!(presets.reconcile(&g).is_none());
-        g.ports.pop();
-        g.cables.clear();
-        assert!(
-            matches!(presets.reconcile(&g),Some(PresetLinks{additions,..}) if additions==[(31,10)])
-        );
-        g.cables.push((31, 10));
-        presets.reconcile(&g);
-        g.cables.clear();
-        assert!(presets.reconcile(&g).is_none(), "manual disconnect");
-        g.ports.push(headphone(5, "A"));
-        presets.reconcile(&g);
-        g.ports.pop();
-        assert!(
-            matches!(presets.reconcile(&g),Some(PresetLinks{additions,..}) if additions.is_empty()),
-            "remember manual disconnect across reassignment"
-        );
-    }
-    #[test]
-    fn auto_recall_assigns_two_distinct_cables_with_identical_outputs() {
-        let mut a = headphone(22, "A");
-        a.device.clear();
-        let mut b = headphone(10, "B");
-        b.device.clear();
-        let player = GraphPort {
-            serial: 31,
-            node: "player".into(),
-            class: "Stream/Output/Audio".into(),
-            output: true,
-            channel: "FL".into(),
-            ..Default::default()
-        };
-        for strict in [BTreeSet::from([b.node.clone()]), BTreeSet::new()] {
-            let graph = AudioGraph {
-                ports: vec![player.clone(), b.clone(), a.clone()],
-                cables: vec![(31, 10), (31, 22)],
-                ..Default::default()
-            };
-            let captured = Presets::default()
-                .capture("both", &graph, &strict, false, true)
-                .unwrap();
-            let mut recalled: Presets =
-                serde_json::from_slice(&serde_json::to_vec(&captured).unwrap()).unwrap();
-            recalled.active = None;
-            let mut live = graph;
-            live.cables.clear();
-            let Some(crate::pipewire_backend::NativeCommand::PresetLinks { desired, additions }) =
-                recalled.reconcile(&live)
-            else {
-                panic!("missing recall")
-            };
-            assert_eq!(recalled.active.as_deref(), Some("both"));
-            assert_eq!(desired, BTreeSet::from([(31, 10), (31, 22)]));
-            assert_eq!(additions.into_iter().collect::<BTreeSet<_>>(), desired);
-        }
-    }
-    #[test]
-    fn loose_match_cannot_consume_only_pinned_candidate() {
-        let mut a = headphone(1, "A");
-        a.device.clear();
-        let mut b = headphone(2, "B");
-        b.device.clear();
-        let saved = [Endpoint::new(&a, false), Endpoint::new(&b, true)];
-        for ports in [vec![a.clone(), b.clone()], vec![b, a]] {
-            assert!(matches_setup(
-                &saved,
-                &AudioGraph {
-                    ports,
-                    ..Default::default()
-                }
-            ));
-        }
-    }
-    #[test]
-    fn headphones_match_across_adapters_unless_pinned() {
-        let a = headphone(10, "A");
-        let b = headphone(22, "B");
-        let loose = Endpoint::new(&a, false);
-        assert!(loose.score(&b).is_some());
-        assert!(Endpoint::new(&a, true).score(&b).is_none());
-        let mut similar = b.clone();
-        similar.device = "a different serial".into();
-        assert_eq!(loose.score(&similar), None);
-        assert!(!matches_setup(
-            std::slice::from_ref(&loose),
-            &AudioGraph {
-                ports: vec![similar.clone()],
-                ..Default::default()
-            }
-        ));
-        similar.device.clear();
-        assert!(loose.score(&b) > loose.score(&similar));
-    }
-    #[test]
-    fn unknown_hardware_does_not_replace_active_preset_and_apps_are_not_hardware() {
-        let a = headphone(1, "A");
-        let app = GraphPort {
-            serial: 2,
-            node: "player".into(),
-            class: "Stream/Output/Audio".into(),
-            output: true,
-            channel: "FL".into(),
-            ..Default::default()
-        };
-        let g = AudioGraph {
-            ports: vec![a.clone(), app.clone()],
-            ..Default::default()
-        };
-        let setup = inventory(&g, &Default::default());
-        let mut p = Presets::default();
-        p.saved.insert(
-            "known".into(),
-            Preset {
-                hardware: setup,
-                routes: [Route {
-                    from: Endpoint::new(&app, false),
-                    to: Endpoint::new(&a, false),
-                    ports: None,
-                }]
-                .into(),
-                auto: true,
-            },
-        );
-        assert!(p.reconcile(&g).is_some());
-        assert_eq!(p.active.as_deref(), Some("known"));
-        assert!(
-            p.reconcile(&g).is_none(),
-            "do not reassert a manually disconnected cable"
-        );
-        let mut changed = g.clone();
-        let mut extra = headphone(4, "C");
-        extra.node = "other".into();
-        changed.ports.push(extra);
-        assert!(!matches_setup(&p.saved["known"].hardware, &changed));
-        p.reconcile(&changed);
-        assert_eq!(p.active.as_deref(), Some("known"));
-        assert!(
-            p.reconcile(&g).is_none(),
-            "unrelated device removal must not undo the manual disconnect"
-        );
-        let mut without_app = g.clone();
-        without_app.ports.pop();
-        p.reconcile(&without_app);
-        assert!(
-            p.reconcile(&g).is_some(),
-            "complete pending route on app return"
-        );
     }
 }
 
@@ -847,5 +549,301 @@ fn resolve<'a>(
             .filter(|p| p.output == output && p.node == *name)
             .collect(),
         None => vec![],
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn headphone(serial: u64, adapter: &str) -> GraphPort {
+        GraphPort {
+            serial,
+            hardware: true,
+            device: "11:22:33:44:55:66".into(),
+            model: "Headphones".into(),
+            class: "Audio/Sink".into(),
+            connection: adapter.into(),
+            label: "My headphones".into(),
+            node: format!("headset-{adapter}"),
+            channel: "FL".into(),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn capture_over_managed_bus_preserves_path_until_recall() {
+        let ports = [
+            (1, "app", true),
+            (2, "bus", false),
+            (3, "bus", true),
+            (4, "sink", false),
+        ]
+        .map(|(serial, n, output)| GraphPort {
+            serial,
+            node: n.into(),
+            output,
+            channel: "FL".into(),
+            ..Default::default()
+        });
+        let g = AudioGraph {
+            ports: ports.to_vec(),
+            cables: vec![(1, 2), (3, 4)],
+            ..Default::default()
+        };
+        let old = Presets {
+            desired: g.cables.iter().copied().collect(),
+            ..Default::default()
+        };
+        let mut captured = old
+            .capture("logical", &g, &Default::default(), false, false)
+            .expect("capture over managed bus preserves path until recall");
+        if let Some(crate::pipewire_backend::NativeCommand::PresetLinks { desired, additions }) =
+            captured.reconcile(&g)
+        {
+            assert!(additions.is_empty());
+            assert!(g.cables.iter().all(|p| desired.contains(p)));
+        }
+        assert!(g.cables.iter().all(|p| captured.desired.contains(p)));
+        captured.captured_live.clear();
+        captured.attempted.clear();
+        assert!(
+            matches!(captured.reconcile(&g),Some(crate::pipewire_backend::NativeCommand::PresetLinks{desired,additions}) if desired==[(1,4)].into() && additions==[(1,4)])
+        );
+    }
+    #[test]
+    fn hotplug_preserves_equal_match_and_retries_only_policy_retired_routes() {
+        use crate::pipewire_backend::NativeCommand::PresetLinks;
+        let saved = headphone(10, "B");
+        let mut weak = saved.clone();
+        weak.device.clear();
+        let player = GraphPort {
+            serial: 31,
+            node: "player".into(),
+            class: "Stream/Output/Audio".into(),
+            output: true,
+            channel: "FL".into(),
+            ..Default::default()
+        };
+        let capture = AudioGraph {
+            ports: vec![player.clone(), saved],
+            cables: vec![(31, 10)],
+            ..Default::default()
+        };
+        let mut presets = Presets::default()
+            .capture("music", &capture, &Default::default(), false, true)
+            .expect("hotplug preserves equal match and retries only policy retired routes");
+        presets.reset_session();
+        let mut g = AudioGraph {
+            ports: vec![player, weak.clone()],
+            ..Default::default()
+        };
+        assert!(
+            matches!(presets.reconcile(&g),Some(PresetLinks{additions,..}) if additions==[(31,10)])
+        );
+        g.cables.push((31, 10));
+        assert!(presets.reconcile(&g).is_none());
+        let mut a = headphone(5, "A");
+        a.device.clear();
+        g.ports.push(a);
+        assert!(
+            presets.reconcile(&g).is_none(),
+            "equal evidence must not displace B"
+        );
+        g.ports.pop();
+        assert!(presets.reconcile(&g).is_none());
+        // Queue the patchbay disconnect, then let policy retire the very same
+        // link before the registry reports the manual removal. Even a policy
+        // acknowledgement must not win over the explicit user action.
+        let mut manual = presets.clone();
+        let mut overlap = g.clone();
+        manual
+            .cable_action(31, 10, false, |cmd| {
+                assert!(matches!(
+                    cmd,
+                    crate::pipewire_backend::NativeCommand::Cable {
+                        output: 31,
+                        input: 10,
+                        connect: false
+                    }
+                ));
+                Ok(())
+            })
+            .expect("hotplug preserves equal match and retries only policy retired routes");
+        overlap.ports.push(headphone(5, "A"));
+        assert!(
+            matches!(manual.reconcile(&overlap),Some(PresetLinks{desired,..}) if !desired.contains(&(31,10)))
+        );
+        overlap.cables.clear();
+        manual.confirm_retirements(&BTreeSet::from([(31, 10)]));
+        manual.reconcile(&overlap);
+        overlap.ports.pop();
+        assert!(
+            matches!(manual.reconcile(&overlap),Some(PresetLinks{additions,..}) if additions.is_empty())
+        );
+        // Better evidence really does retire B. Its ports stay live throughout.
+        g.ports.push(headphone(5, "A"));
+        assert!(
+            matches!(presets.reconcile(&g),Some(PresetLinks{additions,..}) if additions==[(31,5)])
+        );
+        // A disappears first, while the registry *still reports* the retired B
+        // cable. Its subsequent removal is policy confirmation, not a user edit.
+        let mut delayed = presets.clone();
+        let mut stale = g.clone();
+        stale.ports.pop();
+        assert!(
+            matches!(delayed.reconcile(&stale),Some(PresetLinks{additions,..}) if additions.is_empty())
+        );
+        stale.cables.clear();
+        delayed.confirm_retirements(&BTreeSet::from([(31, 10)]));
+        assert!(
+            matches!(delayed.reconcile(&stale),Some(PresetLinks{additions,..}) if additions==[(31,10)])
+        );
+        assert!(delayed.reconcile(&stale).is_none());
+        g.cables = vec![(31, 5)];
+        assert!(presets.reconcile(&g).is_none());
+        g.ports.pop();
+        g.cables.clear();
+        assert!(
+            matches!(presets.reconcile(&g),Some(PresetLinks{additions,..}) if additions==[(31,10)])
+        );
+        g.cables.push((31, 10));
+        presets.reconcile(&g);
+        g.cables.clear();
+        assert!(presets.reconcile(&g).is_none(), "manual disconnect");
+        g.ports.push(headphone(5, "A"));
+        presets.reconcile(&g);
+        g.ports.pop();
+        assert!(
+            matches!(presets.reconcile(&g),Some(PresetLinks{additions,..}) if additions.is_empty()),
+            "remember manual disconnect across reassignment"
+        );
+    }
+    #[test]
+    fn auto_recall_assigns_two_distinct_cables_with_identical_outputs() {
+        let mut a = headphone(22, "A");
+        a.device.clear();
+        let mut b = headphone(10, "B");
+        b.device.clear();
+        let player = GraphPort {
+            serial: 31,
+            node: "player".into(),
+            class: "Stream/Output/Audio".into(),
+            output: true,
+            channel: "FL".into(),
+            ..Default::default()
+        };
+        for strict in [BTreeSet::from([b.node.clone()]), BTreeSet::new()] {
+            let graph = AudioGraph {
+                ports: vec![player.clone(), b.clone(), a.clone()],
+                cables: vec![(31, 10), (31, 22)],
+                ..Default::default()
+            };
+            let captured = Presets::default()
+                .capture("both", &graph, &strict, false, true)
+                .expect("auto recall assigns two distinct cables with identical outputs");
+            let mut recalled: Presets =
+                serde_json::from_slice(&serde_json::to_vec(&captured).expect("auto recall assigns two distinct cables with identical outputs")).expect("auto recall assigns two distinct cables with identical outputs");
+            recalled.active = None;
+            let mut live = graph;
+            live.cables.clear();
+            let Some(crate::pipewire_backend::NativeCommand::PresetLinks { desired, additions }) =
+                recalled.reconcile(&live)
+            else {
+                panic!("missing recall")
+            };
+            assert_eq!(recalled.active.as_deref(), Some("both"));
+            assert_eq!(desired, BTreeSet::from([(31, 10), (31, 22)]));
+            assert_eq!(additions.into_iter().collect::<BTreeSet<_>>(), desired);
+        }
+    }
+    #[test]
+    fn loose_match_cannot_consume_only_pinned_candidate() {
+        let mut a = headphone(1, "A");
+        a.device.clear();
+        let mut b = headphone(2, "B");
+        b.device.clear();
+        let saved = [Endpoint::new(&a, false), Endpoint::new(&b, true)];
+        for ports in [vec![a.clone(), b.clone()], vec![b, a]] {
+            assert!(matches_setup(
+                &saved,
+                &AudioGraph {
+                    ports,
+                    ..Default::default()
+                }
+            ));
+        }
+    }
+    #[test]
+    fn headphones_match_across_adapters_unless_pinned() {
+        let a = headphone(10, "A");
+        let b = headphone(22, "B");
+        let loose = Endpoint::new(&a, false);
+        assert!(loose.score(&b).is_some());
+        assert!(Endpoint::new(&a, true).score(&b).is_none());
+        let mut similar = b.clone();
+        similar.device = "a different serial".into();
+        assert_eq!(loose.score(&similar), None);
+        assert!(!matches_setup(
+            std::slice::from_ref(&loose),
+            &AudioGraph {
+                ports: vec![similar.clone()],
+                ..Default::default()
+            }
+        ));
+        similar.device.clear();
+        assert!(loose.score(&b) > loose.score(&similar));
+    }
+    #[test]
+    fn unknown_hardware_does_not_replace_active_preset_and_apps_are_not_hardware() {
+        let a = headphone(1, "A");
+        let app = GraphPort {
+            serial: 2,
+            node: "player".into(),
+            class: "Stream/Output/Audio".into(),
+            output: true,
+            channel: "FL".into(),
+            ..Default::default()
+        };
+        let g = AudioGraph {
+            ports: vec![a.clone(), app.clone()],
+            ..Default::default()
+        };
+        let setup = inventory(&g, &Default::default());
+        let mut p = Presets::default();
+        p.saved.insert(
+            "known".into(),
+            Preset {
+                hardware: setup,
+                routes: [Route {
+                    from: Endpoint::new(&app, false),
+                    to: Endpoint::new(&a, false),
+                    ports: None,
+                }]
+                .into(),
+                auto: true,
+            },
+        );
+        assert!(p.reconcile(&g).is_some());
+        assert_eq!(p.active.as_deref(), Some("known"));
+        assert!(
+            p.reconcile(&g).is_none(),
+            "do not reassert a manually disconnected cable"
+        );
+        let mut changed = g.clone();
+        let mut extra = headphone(4, "C");
+        extra.node = "other".into();
+        changed.ports.push(extra);
+        assert!(!matches_setup(&p.saved["known"].hardware, &changed));
+        p.reconcile(&changed);
+        assert_eq!(p.active.as_deref(), Some("known"));
+        assert!(
+            p.reconcile(&g).is_none(),
+            "unrelated device removal must not undo the manual disconnect"
+        );
+        let mut without_app = g.clone();
+        without_app.ports.pop();
+        p.reconcile(&without_app);
+        assert!(
+            p.reconcile(&g).is_some(),
+            "complete pending route on app return"
+        );
     }
 }

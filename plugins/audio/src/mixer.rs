@@ -96,7 +96,7 @@ pub async fn act(id: &str, action: &str, p: &Value) -> Result<()> {
     type Gates = BTreeMap<String, Weak<tokio::sync::Mutex<()>>>;
     static GATES: LazyLock<Mutex<Gates>> = LazyLock::new(Default::default);
     let gate = {
-        let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+        let mut gates = GATES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         gates.retain(|_, g| g.strong_count() != 0);
         let slot = gates.entry(id.to_owned()).or_default();
         slot.upgrade().unwrap_or_else(|| {

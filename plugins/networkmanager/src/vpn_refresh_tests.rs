@@ -85,7 +85,7 @@ async fn active_wireguard_without_vpn_connection_interface_reports_connected() {
         Some(&super::VpnState::Connected),
         "active WireGuard connection must map to Connected via ActiveConnection.State fallback"
     );
-    assert_eq!(super::active_nm_netbird(&client).await.unwrap(), None);
+    assert_eq!(super::active_nm_netbird(&client).await.expect("active wireguard without vpn connection interface reports connected"), None);
     bus.stop().await;
 }
 
@@ -107,7 +107,7 @@ impl ActiveVpn {
 
     #[zbus(property)]
     fn connection(&self) -> OwnedObjectPath {
-        OwnedObjectPath::try_from(SETTINGS_PATH).unwrap()
+        OwnedObjectPath::try_from(SETTINGS_PATH).expect("connection")
     }
 
     #[zbus(property)]
@@ -149,23 +149,23 @@ async fn controller_check_uses_active_vpn_service_type_and_fails_closed() {
     ] {
         let bus = waft_test_harness::TestBus::start().await;
         let _server = zbus::connection::Builder::address(bus.address.as_str())
-            .unwrap()
+            .expect("controller check uses active vpn service type and fails closed")
             .name("org.freedesktop.NetworkManager")
-            .unwrap()
+            .expect("controller check uses active vpn service type and fails closed")
             .serve_at(NM_PATH, NmManager)
-            .unwrap()
+            .expect("controller check uses active vpn service type and fails closed")
             .serve_at(ACTIVE_CONNECTION_PATH, ActiveVpn(state))
-            .unwrap()
+            .expect("controller check uses active vpn service type and fails closed")
             .serve_at(SETTINGS_PATH, VpnSettings(service))
-            .unwrap()
+            .expect("controller check uses active vpn service type and fails closed")
             .build()
             .await
-            .unwrap();
+            .expect("controller check uses active vpn service type and fails closed");
         let client = zbus::connection::Builder::address(bus.address.as_str())
-            .unwrap()
+            .expect("controller check uses active vpn service type and fails closed")
             .build()
             .await
-            .unwrap();
+            .expect("controller check uses active vpn service type and fails closed");
         let result = super::active_nm_netbird(&client).await;
         assert_eq!(
             result.as_ref().map(|name| name.as_deref()).map_err(|_| ()),

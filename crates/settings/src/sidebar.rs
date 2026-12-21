@@ -477,7 +477,7 @@ pub(crate) fn category_overview(
                             v.into_iter()
                                 .map(|(u, l)| (u, l.current, l.available.len() > 1))
                                 .collect(),
-                        )
+                        );
                     },
                 );
             } else {
@@ -491,7 +491,7 @@ pub(crate) fn category_overview(
                                     (u, format!("{} · {}", a.name, state(a.powered)), true)
                                 })
                                 .collect(),
-                        )
+                        );
                     },
                 );
             }
@@ -622,7 +622,7 @@ impl Sidebar {
 
         // Wire up cross-group selection for each ListBox
         for (i, list_box) in list_boxes.iter().enumerate() {
-            let all_boxes: Vec<_> = list_boxes.iter().map(|b| b.downgrade()).collect();
+            let all_boxes: Vec<_> = list_boxes.iter().map(gtk::prelude::ObjectExt::downgrade).collect();
             let selecting = selecting.clone();
             let cb = output_cb.clone();
 
