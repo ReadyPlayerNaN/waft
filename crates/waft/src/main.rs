@@ -8,6 +8,7 @@ mod plugin_discovery;
 mod plugin_host;
 mod plugin_spawner;
 mod project_command;
+mod project_workspace;
 mod protocol_command;
 mod query_command;
 mod registry;
@@ -28,9 +29,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     match cli.command {
-        None | Some(Command::Daemon) => {
-            run_daemon()?;
-        }
+        None => run_daemon(true)?,
+        Some(Command::Daemon) => run_daemon(false)?,
         Some(Command::Plugin { command }) => match command {
             PluginCommand::Ls => {
                 plugin_discovery::print_plugin_list(cli.json);
@@ -41,6 +41,10 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         },
         Some(Command::Project { command }) => match command {
             ProjectCommand::Run { name, cmd } => project_command::run(&name, &cmd),
+            ProjectCommand::Activate { name } => project_command::activate(&name),
+            ProjectCommand::TrackWorkspace { state, workspace } => {
+                project_workspace::track(&state, &workspace)?;
+            }
             ProjectCommand::Ls => project_command::ls(cli.json),
             ProjectCommand::Close { name } => project_command::close(&name),
             ProjectCommand::Exec { name, cmd } => project_command::exec(&name, &cmd),
@@ -72,21 +76,31 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     Ok(())
 }
 
-fn run_daemon() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn run_daemon(session_startup: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         // Register on the session bus so clients can discover us and
         // D-Bus activation can auto-start the daemon. A failure here means
         // another instance already owns the name — refuse to start rather
         // than running headless and racing the existing daemon.
-        let dbus_conn = register_dbus_name().await?;
+        let dbus_conn = match register_dbus_name().await? {
+            Some(conn) => conn,
+            None if session_startup && std::env::var_os("WAYLAND_DISPLAY").is_some() => {
+                // A compositor's spawn-at-startup hook may run after user services.
+                // Confirm a compatible router; do not take its name or replace its socket.
+                tokio::time::timeout(std::time::Duration::from_secs(3),socket_io::connect_daemon()).await??;
+                return Ok(());
+            }
+            None => return Err("org.waft.Daemon already has an owner".into()),
+        };
         info!("registered as {DBUS_NAME} on session bus");
 
         let socket_path = daemon_socket_path()?;
 
         info!("starting daemon at {}", socket_path.display());
 
-        let daemon = WaftDaemon::new(&socket_path)?;
+        let mut daemon = WaftDaemon::new(&socket_path)?;
+        daemon.start_user_services();
 
         // Exit cleanly on SIGTERM/SIGINT instead of dying from the signal:
         // systemd keeps units that died from a signal in the failed state,
@@ -139,23 +153,23 @@ fn probe_existing_listener(path: &std::path::Path) -> std::io::Result<bool> {
 ///
 /// Returns the connection handle (must be kept alive). Fails if another
 /// instance already owns the name.
-async fn register_dbus_name() -> Result<zbus::Connection, Box<dyn std::error::Error + Send + Sync>>
+async fn register_dbus_name() -> Result<Option<zbus::Connection>, Box<dyn std::error::Error + Send + Sync>>
 {
     let conn = zbus::Connection::session().await?;
 
     let well_known_name = zbus::names::WellKnownName::try_from(DBUS_NAME)?;
 
     // Request the name with DoNotQueue — fail immediately if already taken
-    let reply = conn
+    let reply = match conn
         .request_name_with_flags(
             well_known_name,
             zbus::fdo::RequestNameFlags::DoNotQueue.into(),
         )
-        .await?;
+        .await { Ok(reply)=>reply, Err(zbus::Error::NameTaken)=>return Ok(None), Err(error)=>return Err(error.into()) };
 
     match reply {
-        zbus::fdo::RequestNameReply::PrimaryOwner => Ok(conn),
-        zbus::fdo::RequestNameReply::AlreadyOwner => Ok(conn),
+        zbus::fdo::RequestNameReply::PrimaryOwner | zbus::fdo::RequestNameReply::AlreadyOwner => Ok(Some(conn)),
+        zbus::fdo::RequestNameReply::Exists => Ok(None),
         other => Err(format!(
             "could not acquire D-Bus name {DBUS_NAME}: {other:?} (another instance running?)"
         )

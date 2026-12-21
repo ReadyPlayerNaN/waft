@@ -47,6 +47,7 @@ async fn older_peer_with_subset_capabilities_is_accepted() {
     let mut app = TestApp::connect(&daemon.socket_path).await;
     app.send_hello(Hello {
         role: PeerRole::App,
+        session: None,
         implementation: "legacy-test-app".to_string(),
         plugin_name: None,
         min_version: 1,
@@ -75,6 +76,7 @@ async fn unsupported_handshake_version_is_rejected() {
     let mut app = TestApp::connect(&daemon.socket_path).await;
     app.send_hello(Hello {
         role: PeerRole::App,
+        session: None,
         implementation: "future-app".to_string(),
         plugin_name: None,
         min_version: PROTOCOL_VERSION + 100,
@@ -196,6 +198,7 @@ async fn unknown_handshake_capabilities_are_dropped_from_ack() {
     let mut app = TestApp::connect(&daemon.socket_path).await;
     app.send_hello(Hello {
         role: PeerRole::App,
+        session: None,
         implementation: "cap-probe-app".to_string(),
         plugin_name: None,
         min_version: PROTOCOL_VERSION,
@@ -230,6 +233,7 @@ async fn plugin_handshake_without_plugin_name_is_rejected() {
     plugin
         .send_hello(Hello {
             role: PeerRole::Plugin,
+            session: None,
             implementation: "broken-plugin".to_string(),
             plugin_name: None,
             min_version: PROTOCOL_VERSION,

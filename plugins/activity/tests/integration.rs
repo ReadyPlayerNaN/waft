@@ -30,7 +30,8 @@ fn test_paths(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
     let pid = std::process::id();
     let db = dir.join(format!("activity-{pid}-{tag}.db"));
     let cfg = dir.join(format!("activity-{pid}-{tag}.toml"));
-    let sock = dir.join(format!("daemon-{pid}-{tag}.sock"));
+    // A long checkout path can exceed sockaddr_un.sun_path even for valid builds.
+    let sock = std::env::temp_dir().join(format!("waft-activity-{pid}-{tag}.sock"));
     let _ = std::fs::remove_file(&sock);
     (db, cfg, sock)
 }

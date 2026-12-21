@@ -327,7 +327,7 @@ async fn perform_handshake(
             CAP_STATUS_COMPLETE.to_string(),
             CAP_SCHEMA_METADATA.to_string(),
         ],
-    ));
+    ).from_local_session());
     let payload = serde_json::to_vec(&hello)
         .map_err(|e| WaftClientError::Transport(TransportError::Serialization(e)))?;
     let len = payload.len() as u32;

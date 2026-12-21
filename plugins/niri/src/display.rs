@@ -24,7 +24,9 @@ pub struct NiriOutputInfo {
     pub model: String,
     pub modes: Vec<NiriModeInfo>,
     pub current_mode: Option<usize>,
+    #[serde(alias="vrr_supported")]
     pub vrr_support: bool,
+    #[serde(alias="vrr_enabled")]
     pub vrr: bool,
     pub physical_size: Option<[u32; 2]>,
     pub logical: Option<NiriLogicalOutput>,

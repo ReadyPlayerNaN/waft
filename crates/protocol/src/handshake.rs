@@ -19,6 +19,8 @@ pub enum PeerRole {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Hello {
     pub role: PeerRole,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub session:Option<crate::graphical_session::GraphicalSession>,
     pub implementation: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin_name: Option<String>,
@@ -52,6 +54,7 @@ impl Hello {
     pub fn app(implementation: impl Into<String>, version: u32, capabilities: Vec<String>) -> Self {
         Self {
             role: PeerRole::App,
+            session:None,
             implementation: implementation.into(),
             plugin_name: None,
             min_version: version,
@@ -59,6 +62,8 @@ impl Hello {
             capabilities,
         }
     }
+
+    pub fn from_local_session(mut self)->Self{self.session=crate::graphical_session::GraphicalSession::current();self}
 
     pub fn plugin(
         plugin_name: impl Into<String>,
@@ -68,6 +73,7 @@ impl Hello {
     ) -> Self {
         Self {
             role: PeerRole::Plugin,
+            session:None,
             implementation: implementation.into(),
             plugin_name: Some(plugin_name.into()),
             min_version: version,

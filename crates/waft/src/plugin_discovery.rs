@@ -44,6 +44,7 @@ struct PluginListEntry {
 }
 
 /// Cached mapping from entity type to plugin binary for on-demand spawning.
+#[derive(Clone)]
 pub struct PluginDiscoveryCache {
     /// entity_type -> list of (plugin_name, binary_path) providers.
     /// Multiple plugins may provide the same entity type (e.g. `app` is provided
@@ -108,6 +109,8 @@ impl PluginDiscoveryCache {
     }
 
 
+
+    pub fn retain_plugins(&mut self,keep:impl Fn(&str)->bool){self.binary_for_plugin.retain(|n,_|keep(n));self.descriptions.retain(|n,_|keep(n));self.exclusive_actions.retain(|n,_|keep(n));self.type_to_binaries.retain(|_,v|{v.retain(|(n,_)|keep(n));!v.is_empty()});}
 
     pub fn binaries_for_entity_type(&self, entity_type: &str) -> &[(String, PathBuf)] {
         self.type_to_binaries

@@ -32,6 +32,7 @@ struct SpawnedBinary {
 /// Manages on-demand spawning of plugin binaries.
 pub struct PluginSpawner {
     discovery_cache: PluginDiscoveryCache,
+    pub(crate) session:Option<(waft_protocol::graphical_session::GraphicalSession,PathBuf)>,
     /// binary_path -> spawned binary (one process serves one plugin identity).
     spawned: HashMap<PathBuf, SpawnedBinary>,
     /// entity types for which we have already attempted spawning
@@ -46,6 +47,7 @@ impl PluginSpawner {
     pub fn new(discovery_cache: PluginDiscoveryCache, hosted: Vec<HostedSpec>) -> Self {
         Self {
             discovery_cache,
+            session:None,
             spawned: HashMap::new(),
             spawn_attempted: HashSet::new(),
             hosted,
@@ -86,8 +88,9 @@ impl PluginSpawner {
     }
 
     fn spawn_plugin(&mut self, plugin_name: &str, binary_path: &PathBuf) {
-        match std::process::Command::new(binary_path)
-            .stdin(std::process::Stdio::null())
+        let mut command=std::process::Command::new(binary_path);
+        if let Some((session,path))=&self.session {session.configure(&mut command);command.env("WAFT_DAEMON_SOCKET",path);}
+        match command.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::inherit())
             .stderr(std::process::Stdio::inherit())
             .spawn()

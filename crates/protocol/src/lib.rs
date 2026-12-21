@@ -19,6 +19,7 @@ pub mod commands;
 pub mod description;
 pub mod entity;
 pub mod error;
+pub mod graphical_session;
 pub mod handshake;
 pub mod message;
 pub mod schema;

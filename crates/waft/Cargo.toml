@@ -25,11 +25,11 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 clap = { version = "4", features = ["derive"] }
 log = "0.4"
 env_logger = "0.11"
+tempfile = "3"
 
 [dev-dependencies]
 waft-test-harness = { path = "../test-harness" }
 serial_test = "3"
-tempfile = "3"
 async-trait = "0.1"
 anyhow = "1"
 

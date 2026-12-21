@@ -31,7 +31,9 @@ fn main() -> glib::ExitCode {
 
 async fn setup() -> adw::Application {
     let app = adw::Application::builder()
-        .application_id("com.waft.activity-viewer")
+        .application_id(waft_protocol::graphical_session::GraphicalSession::application_id(
+            "com.waft.activity-viewer",
+        ))
         .build();
 
     let (event_tx, event_rx) = flume::unbounded();

@@ -15,6 +15,7 @@ const MAX_FRAME_SIZE: usize = 10 * 1024 * 1024;
 #[derive(Debug, Clone, Default)]
 pub struct ProtocolState {
     pub legacy: bool,
+    pub session:Option<waft_protocol::graphical_session::GraphicalSession>,
     pub negotiated_version: Option<u32>,
     pub implementation: Option<String>,
     pub capabilities: HashSet<String>,
@@ -103,6 +104,10 @@ impl Connection {
             in_process_tx: Some(cmd_tx),
         }
     }
+
+    /// Independent subscription state for a compositor partition; replies use the
+    /// original client's ordered writer, not a second socket or daemon process.
+    pub(crate) fn session_view(&self)->Self{Self{id:self.id,kind:ClientKind::App{subscriptions:Default::default(),in_flight_status:Default::default()},protocol:self.protocol.clone(),tx:self.tx.clone(),control_tx:self.control_tx.clone(),in_process_tx:None}}
 
     /// Queue a serialized message to send to this client.
     pub async fn send<T: Serialize>(&self, msg: &T) -> Result<(), ConnectionError> {

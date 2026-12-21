@@ -463,6 +463,16 @@ impl SettingsWindow {
             page_title(stack.visible_child_name().as_deref().unwrap_or("bluetooth"));
 
         let root_header = adw::HeaderBar::new();
+        root_header.pack_end(&waft_ui_gtk::session_menu::build(
+            app,
+            entity_store,
+            action_callback,
+            [
+                t("session-controls"),
+                t("settings-windows"),
+                t("settings-display"),
+            ],
+        ));
         let root_toolbar = adw::ToolbarView::new();
         root_toolbar.add_top_bar(&root_header);
         root_toolbar.set_content(Some(&content_scrolled));

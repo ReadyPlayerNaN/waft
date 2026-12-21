@@ -244,7 +244,7 @@ pub async fn setup() -> Result<adw::Application> {
 
     // Create the application
     let app = adw::Application::builder()
-        .application_id("com.waft.overview")
+        .application_id(waft_protocol::graphical_session::GraphicalSession::application_id("com.waft.overview"))
         .build();
 
     let ipc_rx_for_startup = ipc_rx.clone();

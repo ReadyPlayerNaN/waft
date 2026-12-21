@@ -12,6 +12,7 @@ use crate::projects::project_row::{ProjectRow, ProjectRowOutput, ProjectRowProps
 use crate::projects::{self, ProjectEntry};
 use crate::search_index::SearchIndex;
 use adw::prelude::*;
+use gtk::{gio, glib};
 
 /// Smart container for the Projects settings page.
 pub struct ProjectsPage {
@@ -66,6 +67,7 @@ impl ProjectsPage {
 
         let group = adw::PreferencesGroup::builder()
             .title(t("projects-list"))
+            .description(t("projects-workspace-help"))
             .visible(false)
             .build();
 
@@ -175,7 +177,12 @@ impl ProjectsPage {
             let state_for_output = state.clone();
             let config_path = config_path.to_path_buf();
             let root_ref = root.clone();
+            let name = entry.name.clone();
             row.connect_output(move |output| match output {
+                ProjectRowOutput::Open(button) => {
+                    let banner = state_for_output.borrow().save_error.clone();
+                    Self::open_workspace(&name, &config_path, button, banner);
+                }
                 ProjectRowOutput::Edit => {
                     let s = state_for_output.borrow();
                     let current_entry = match s.entries.get(idx) {
@@ -262,6 +269,30 @@ impl ProjectsPage {
         s.group.set_visible(has_entries);
         s.empty_state.set_visible(!has_entries);
         s.error_state.set_visible(false);
+    }
+
+    fn open_workspace(name: &str, config_path: &std::path::Path, button: gtk::Button, banner: adw::Banner) {
+        button.set_sensitive(false);
+        let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDERR_PIPE);
+        launcher.setenv("WAFT_CONFIG_PATH", config_path, true);
+        let process = launcher.spawn(&["waft".as_ref(), "project".as_ref(), "activate".as_ref(), name.as_ref()]);
+        glib::spawn_future_local(async move {
+            let result = match process {
+                Ok(process) => match process.communicate_utf8_future(None).await {
+                    Ok(_) if process.is_successful() => Ok(()),
+                    Ok((_, stderr)) => Err(stderr.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty())
+                        .unwrap_or_else(|| t("projects-open-process-failed"))),
+                    Err(e) => Err(e.to_string()),
+                },
+                Err(e) => Err(e.to_string()),
+            };
+            button.set_sensitive(true);
+            if let Err(error) = result {
+                log::warn!("[projects] Open Project failed: {error}");
+                banner.set_title(&t_args("projects-open-failed", &[("error", &error)]));
+                banner.set_revealed(true);
+            }
+        });
     }
 
     fn save_and_reconcile(

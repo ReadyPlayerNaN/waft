@@ -79,7 +79,7 @@ impl AudioSlidersComponent {
                 .collect();
             let input_devices: Vec<&(Urn, entity::audio::AudioDevice)> = entities
                 .iter()
-                .filter(|(_, d)| d.kind == AudioDeviceKind::Input)
+                .filter(|(_, d)| d.kind == AudioDeviceKind::Input && d.supports_default())
                 .collect();
 
             let mut sliders = sliders_ref.borrow_mut();

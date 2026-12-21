@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -480,6 +482,16 @@ pub enum ProjectCommand {
         /// Command to run (after `--`)
         #[arg(last = true, allow_hyphen_values = true)]
         cmd: Vec<String>,
+    },
+    /// Open the project's Niri workspace, restoring apps if it is missing
+    Activate {
+        /// Project name from config
+        name: String,
+    },
+    #[command(hide = true)]
+    TrackWorkspace {
+        state: PathBuf,
+        workspace: String,
     },
     /// List configured projects and their slice state
     Ls,

@@ -52,7 +52,7 @@ pub async fn connect_daemon() -> Result<UnixStream, String> {
             CAP_STATUS_COMPLETE.to_string(),
             CAP_SCHEMA_METADATA.to_string(),
         ],
-    ));
+    ).from_local_session());
     let payload =
         serde_json::to_vec(&hello).map_err(|e| format!("Failed to serialize hello: {e}"))?;
     let len = payload.len() as u32;

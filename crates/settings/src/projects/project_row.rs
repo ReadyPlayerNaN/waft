@@ -18,6 +18,7 @@ pub struct ProjectRowProps {
 /// Output events from a project row.
 #[derive(Debug, Clone)]
 pub enum ProjectRowOutput {
+    Open(gtk::Button),
     Edit,
     Delete,
 }
@@ -36,6 +37,10 @@ impl ProjectRow {
         let root: adw::ActionRow = builder
             .object("root")
             .expect("project-row.ui must contain root");
+        let open_button: gtk::Button = builder
+            .object("open_button")
+            .expect("project-row.ui must contain open_button");
+        open_button.set_label(&t("projects-open"));
         let edit_button: gtk::Button = builder
             .object("edit_button")
             .expect("project-row.ui must contain edit_button");
@@ -49,6 +54,14 @@ impl ProjectRow {
         root.set_subtitle(&props.summary);
 
         let output_cb: OutputCallback = Rc::new(RefCell::new(None));
+        {
+            let output_cb = output_cb.clone();
+            open_button.connect_clicked(move |button| {
+                if let Some(callback) = output_cb.borrow().as_ref() {
+                    callback(ProjectRowOutput::Open(button.clone()));
+                }
+            });
+        }
         {
             let output_cb = output_cb.clone();
             edit_button.connect_clicked(move |_| {

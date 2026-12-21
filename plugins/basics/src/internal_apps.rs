@@ -69,8 +69,10 @@ impl InternalAppsPlugin {
     }
 
     /// Spawn waft-settings with optional arguments, reaping the child process.
-    fn spawn_settings(path: &PathBuf, args: &[&str]) -> anyhow::Result<()> {
+    fn spawn_settings(path: &PathBuf, args: &[&str],params:&serde_json::Value) -> anyhow::Result<()> {
         let mut cmd = Command::new(path);
+        let session:waft_protocol::graphical_session::GraphicalSession=serde_json::from_value(params["_waft_session"].clone()).map_err(|_|anyhow::anyhow!("choose a graphical session to open Settings"))?;
+        session.configure(&mut cmd);
         for arg in args {
             cmd.arg(arg);
         }
@@ -136,14 +138,14 @@ impl Plugin for InternalAppsPlugin {
         };
         match action.as_str() {
             "open" => {
-                Self::spawn_settings(path, &[])?;
+                Self::spawn_settings(path, &[],&params)?;
             }
             "open-page" => {
                 let page = params
                     .get("page")
                     .and_then(|v| v.as_str())
                     .unwrap_or("bluetooth");
-                Self::spawn_settings(path, &["--page", page])?;
+                Self::spawn_settings(path, &["--page", page],&params)?;
             }
             other => {
                 log::debug!("[internal-apps] Unknown action: {other}");

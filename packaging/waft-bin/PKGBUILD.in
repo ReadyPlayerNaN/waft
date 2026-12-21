@@ -5,7 +5,7 @@ pkgdesc="Waft central daemon and plugin ecosystem (prebuilt release binaries)"
 arch=('x86_64')
 url="https://github.com/readyplayernan/waft"
 license=('MIT')
-depends=('gcc-libs' 'glibc' 'dbus' 'gtk4' 'libadwaita' 'gtk4-layer-shell')
+depends=('gcc-libs' 'glibc' 'dbus' 'gtk4' 'libadwaita' 'gtk4-layer-shell' 'libpipewire')
 optdepends=(
   'brightnessctl: laptop backlight control (brightness plugin)'
   'ddcutil: external monitor brightness control (brightness plugin)'

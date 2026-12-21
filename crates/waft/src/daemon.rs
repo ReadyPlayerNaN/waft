@@ -48,6 +48,8 @@ fn panic_payload(panic: &Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
+fn is_session_plugin(name:&str)->bool{matches!(name,"niri"|"keyboard-layout"|"awww"|"brightness"|"sunsetr"|"activity")}
+
 /// Cached entity data: (urn, entity_type, data).
 struct CachedEntity {
     urn: Urn,
@@ -57,6 +59,8 @@ struct CachedEntity {
 
 /// Event from a connection reader.
 pub(crate) enum Event {
+    SessionRequest(Connection, AppMessage),
+    SessionEnded(std::path::PathBuf,Uuid),
     /// A message was received from a connection.
     Message(Uuid, Vec<u8>),
     /// A connection disconnected or errored.
@@ -80,6 +84,8 @@ struct PendingCanStop {
 /// The waft daemon: accepts connections, identifies clients, routes messages.
 pub struct WaftDaemon {
     listener: UnixListener,
+    session_plugins:Option<PluginDiscoveryCache>,
+    partitions:HashMap<std::path::PathBuf,(Uuid,mpsc::Sender<Event>)>,
     connections: HashMap<Uuid, Connection>,
     plugin_registry: PluginRegistry,
     app_registry: AppRegistry,
@@ -105,7 +111,10 @@ pub struct WaftDaemon {
 
 impl WaftDaemon {
     pub fn new(socket_path: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        Self::with_hosted_entries(socket_path, waft_plugin_basics::entries())
+        let mut user=PluginDiscoveryCache::build();let mut graphical=user.clone();
+        graphical.retain_plugins(is_session_plugin);user.retain_plugins(|n|!is_session_plugin(n));
+        let mut router=Self::with_cache(socket_path,waft_plugin_basics::entries(),user)?;
+        router.session_plugins=Some(graphical);Ok(router)
     }
 
     /// Like [`new`](Self::new), but with an explicit list of built-in
@@ -114,12 +123,15 @@ impl WaftDaemon {
         socket_path: &Path,
         hosted: Vec<waft_plugin_basics::BuiltinEntry>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::with_cache(socket_path,hosted,PluginDiscoveryCache::build())
+    }
+    fn with_cache(socket_path:&Path,hosted:Vec<waft_plugin_basics::BuiltinEntry>,discovery_cache:PluginDiscoveryCache)->Result<Self,Box<dyn std::error::Error+Send+Sync>>{
         let listener = UnixListener::bind(socket_path)?;
         let (event_tx, event_rx) = mpsc::channel(256);
 
         // Build the discovery cache on a blocking thread so we don't block the
         // tokio runtime during process spawning and I/O.
-        let discovery_cache = PluginDiscoveryCache::build();
+
         let hosted_specs = hosted
             .iter()
             .map(|e| crate::plugin_spawner::HostedSpec {
@@ -132,7 +144,7 @@ impl WaftDaemon {
         let plugin_spawner = PluginSpawner::new(discovery_cache, hosted_specs);
 
         Ok(WaftDaemon {
-            listener,
+            listener,session_plugins:None,partitions:HashMap::new(),
             connections: HashMap::new(),
             plugin_registry: PluginRegistry::new(),
             app_registry: AppRegistry::new(),
@@ -149,6 +161,11 @@ impl WaftDaemon {
             event_rx,
             event_tx,
         })
+    }
+
+    /// Notifications arrive independently of any UI subscription, including before login to a compositor.
+    pub fn start_user_services(&mut self) {
+        self.ensure_plugins_for_entity_type(waft_protocol::entity::notification::NOTIFICATION_ENTITY_TYPE);
     }
 
     /// Compute the next wakeup time: the earliest of action timeout, CanStop
@@ -224,6 +241,8 @@ impl WaftDaemon {
     /// Process one queued event (message, disconnect, hosted-runtime exit).
     async fn process_event(&mut self, event: Event) {
         match event {
+            Event::SessionEnded(path,id)=>{if self.partitions.get(&path).is_some_and(|(current,_)|*current==id){self.partitions.remove(&path);}},
+            Event::SessionRequest(view,msg)=>{let id=view.id;self.connections.entry(id).or_insert(view);if let Err(e)=self.handle_app_message(id,msg).await{warn!("session request failed: {e}");}},
             Event::Message(conn_id, bytes) => {
                 // Drop messages for connections that are already gone (e.g.
                 // a hosted runtime's outbound pump racing its own teardown).
@@ -493,6 +512,7 @@ impl WaftDaemon {
         let negotiated_version = overlap_max;
 
         if let Some(conn) = self.connections.get_mut(&conn_id) {
+            conn.protocol.session=hello.session;
             conn.protocol.legacy = false;
             conn.protocol.negotiated_version = Some(negotiated_version);
             conn.protocol.implementation = Some(hello.implementation.clone());
@@ -850,12 +870,25 @@ impl WaftDaemon {
         Ok(())
     }
 
+    fn partition(&mut self,session:&waft_protocol::graphical_session::GraphicalSession)->Result<mpsc::Sender<Event>,Box<dyn std::error::Error+Send+Sync>> {
+        let path=session.socket_path().ok_or("missing compositor socket path")?;
+        if let Some((_,tx))=self.partitions.get(&path) && !tx.is_closed(){return Ok(tx.clone());}
+        let runtime=std::env::var_os("XDG_RUNTIME_DIR").ok_or("missing runtime directory")?;
+        let dir=tempfile::Builder::new().prefix("waft-session-").tempdir_in(runtime)?;let socket=dir.path().join("plugins.sock");
+        let mut router=Self::with_cache(&socket,vec![],self.session_plugins.as_ref().ok_or("not a user router")?.clone())?;
+        router.plugin_spawner.session=Some((session.clone(),socket));let tx=router.event_tx.clone();let id=Uuid::new_v4();let parent=self.event_tx.clone();let key=path.clone();
+        let task:std::pin::Pin<Box<dyn Future<Output=Result<(),Box<dyn std::error::Error+Send+Sync>>>+Send>>=Box::pin(router.run());
+        tokio::spawn(async move{let _dir=dir;let watch=async{use tokio::io::AsyncReadExt;let mut connection=tokio::net::UnixStream::connect(&path).await?;let mut b=[0;512];while connection.read(&mut b).await?!=0{}Ok::<_,std::io::Error>(())};tokio::select!{r=task=>if let Err(e)=r{warn!("partition failed: {e}")},r=watch=>if let Err(e)=r{warn!("compositor disconnected: {e}")}}if parent.send(Event::SessionEnded(path,id)).await.is_err(){debug!("user router stopped");}});
+        self.partitions.insert(key,(id,tx.clone()));Ok(tx)
+    }
     /// Handle a message from an app.
     async fn handle_app_message(
         &mut self,
         conn_id: Uuid,
         msg: AppMessage,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let scoped=self.session_plugins.as_ref().is_some_and(|p|match &msg{AppMessage::Subscribe{entity_type}|AppMessage::Unsubscribe{entity_type}|AppMessage::Status{entity_type}=>!p.binaries_for_entity_type(entity_type).is_empty(),AppMessage::TriggerAction{urn,..}=>is_session_plugin(urn.plugin()),_=>false});
+        if scoped {let conn=self.connections.get(&conn_id).ok_or("missing client")?;if let Some(session)=conn.protocol.session.clone(){let view=conn.session_view();let tx=self.partition(&session)?;tx.try_send(Event::SessionRequest(view,msg)).map_err(|_|"compositor partition unavailable")?;return Ok(());} }
         match msg {
             AppMessage::Subscribe { entity_type } => {
                 self.app_registry.subscribe(entity_type.clone(), conn_id);
@@ -1039,6 +1072,11 @@ impl WaftDaemon {
                         return Ok(());
                     }
 
+                    let mut params=params;
+                    if matches!(urn.plugin(),"xdg-apps"|"internal-apps") && matches!(action.as_str(),"open"|"open-page") {
+                        if !params.is_object(){params=serde_json::json!({});}
+                        params["_waft_session"]=serde_json::to_value(self.connections.get(&conn_id).and_then(|c|c.protocol.session.as_ref()))?;
+                    }
                     let cmd = PluginCommand::TriggerAction {
                         urn,
                         action,
@@ -1275,6 +1313,7 @@ impl WaftDaemon {
 
     /// Clean up all state for a disconnected connection.
     async fn remove_connection(&mut self, conn_id: Uuid) {
+        if self.connections.contains_key(&conn_id){for (_,tx) in self.partitions.values(){if tx.send(Event::Disconnected(conn_id,None)).await.is_err(){debug!("partition already stopped");}}}
         let (plugin_name, app_subscriptions) = if let Some(conn) = self.connections.remove(&conn_id)
         {
             match conn.kind {

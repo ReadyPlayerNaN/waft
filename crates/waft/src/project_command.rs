@@ -154,6 +154,27 @@ fn fail(verb: &str, error: &str) -> ! {
     std::process::exit(1);
 }
 
+/// `waft project activate <name>`: focus or recreate the project's Niri workspace.
+pub fn activate(name: &str) {
+    if let Err(e) = activate_impl(name) {
+        fail("activate", &e.to_string());
+    }
+}
+
+fn activate_impl(name: &str) -> crate::project_workspace::Result<()> {
+    let project = find_project(name)?;
+    let workspace = project.workspace.as_deref().unwrap_or(&project.name);
+    let base = ensure_project_dirs(&project)?;
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    runtime.block_on(crate::project_workspace::activate(workspace, &base, |desktop, unit| {
+        let argv = ["gio".into(), "launch".into(), desktop.to_string_lossy().into_owned()];
+        let mut command = named_scope_command(&project, name, &argv, Some(unit))?;
+        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+        command.stderr(open_log(&base).map_or_else(std::process::Stdio::null, std::process::Stdio::from));
+        Ok(command)
+    }))
+}
+
 /// `waft project run <name> -- <cmd>`: spawn the command in the project's
 /// systemd scope and wait for it, forwarding the exit status.
 pub fn run(name: &str, cmd: &[String]) {
@@ -211,6 +232,10 @@ fn scope_command(
     name: &str,
     inner: &[String],
 ) -> Result<StdCommand, String> {
+    named_scope_command(project, name, inner, None)
+}
+
+fn named_scope_command(project: &waft_config::ProjectConfig, name: &str, inner: &[String], unit: Option<&str>) -> Result<StdCommand, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot resolve waft path: {e}"))?;
     let mut args = vec![
         "--user".to_string(),
@@ -223,6 +248,9 @@ fn scope_command(
         name.to_string(),
         "--".to_string(),
     ];
+    if let Some(unit) = unit {
+        args.insert(1, format!("--unit={unit}"));
+    }
     args.extend(inner.iter().cloned());
     let mut cmd = StdCommand::new("systemd-run");
     cmd.args(&args);

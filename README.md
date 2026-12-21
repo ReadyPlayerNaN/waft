@@ -37,6 +37,12 @@ Tiny extensible pop up launcher.
 
 Read-only browser for the opt-in activity log (`~/.local/state/waft/activity.db`): day navigation, active/idle/locked totals, per-app totals, and the raw interval timeline. Tracking itself is enabled in `waft-settings` (Activity) or from the overview tile.
 
+## User and compositor sessions
+
+Notifications belong to the user, not to a display. `waft daemon` can run before a compositor exists. A `waft` startup hook in Niri can run when user services are already listening without replacing their socket. Graphical clients identify their session when connecting; compositor plugins start on demand. Window IDs and connector names are local to the requesting compositor. No global import of a compositor's environment is needed.
+
+`scripts/test-multi-niri.py` tests the observable behavior on a private D-Bus, PTY and two nested Niri compositors without specifying a required number of backend processes. It needs the debug Waft binaries, Niri, headless Mutter, Python GTK bindings, `wtype`, `gapplication`, `gdbus`, and util-linux `script`. Set `TMPDIR` to a private scratch directory for the runtime and logs.
+
 ## Architecture
 
 Everything is built around the central daemon (`waft`) that discovers, spawns, and supervises plugins. It routes entity updates and actions between plugins and apps via Unix sockets. The plugins provide data and methods to the UI apps and the apps provide interface to the user.
@@ -96,22 +102,42 @@ Legacy `[[plugins]] id = "battery"` remains accepted as a config alias for one r
 
 ### Project containers (`[[projects]]`)
 
-Project containers isolate app processes into their own systemd slice,
-XDG directories, and (optionally) a niri workspace. They are **opt-in**:
-nothing happens until you define a project and run it. Edit them in
-Settings → Projects or directly in the config file.
+Add a project in **Settings → Projects**, then select **Open Project** or
+search for it in Waft Launcher. Waft focuses its named Niri workspace,
+using the project name by default. If the workspace is missing, Waft
+creates it. No Niri config changes are required.
+
+While the workspace is open, Waft remembers the apps whose window app IDs
+match installed desktop launchers. It reopens one instance of each when
+recreating the workspace, not when switching to an existing one. Unknown
+apps, window layout, tabs, documents, and unsaved content are not restored
+by Waft. Apps can still use their own session recovery. Waft keeps apps that
+have not appeared on the workspace in the snapshot for the next recreation.
+Renaming the workspace does not discard the project's saved apps.
+
+Waft can place a newly mapped window when its process belongs to that
+restore's systemd scope, without switching you back. Apps activated via
+D-Bus or an existing process can run outside the scope and need not inherit
+the project's directories. Waft reports unconfirmed placement instead of
+moving a window based only on its app ID.
 
 ```toml
 [[projects]]
 name = "demo"                 # slice waft-proj-demo.slice, dirs under ~/.local/share/waft/projects/demo
-workspace = "2"               # optional: niri workspace to focus before spawning
+workspace = "demo-work"       # optional override for the Niri workspace name
 browser = ["waterfox", "--profile", "{data_dir}"]   # xdg-open shim target ({data_dir}/{config_dir} expand)
 env = { MOZ_APP_REMOTINGNAME = "waterfox-demo" }    # extra environment for every project process
 ```
 
-- **CLI**: `waft project run <name> -- <cmd>` (run in slice), `waft project
-  open <name> [args…]` (browser via shim), `waft project ls`, `waft project
-  close <name>`, `waft project exec <name> -- <cmd>`.
+**Migrating numeric workspace settings:** Older configurations may specify
+`workspace = "2"` (workspace index 2 for `project run` and browser links).
+`activate` manages a *named* workspace, so use a nonnumeric name such as
+`demo-work` for consistent placement. Browser-link behavior has not changed.
+
+- **CLI**: `waft project activate <name>` (open workspace), `waft project
+  run <name> -- <cmd>` (run in the systemd project slice), `waft project ls`,
+  and `waft project close <name>`. Browser-link handling still uses the
+  separate `project open` shim.
 - **Isolated dirs**: project processes get redirected `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME` **and** `XDG_CACHE_HOME` (under the project dir) plus a
   `bin/` first on PATH with the `xdg-open` shim. Browser/link stderr is

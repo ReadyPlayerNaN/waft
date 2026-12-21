@@ -91,7 +91,7 @@ pub fn run() -> anyhow::Result<()> {
     });
 
     let app = adw::Application::builder()
-        .application_id("com.waft.launcher")
+        .application_id(waft_protocol::graphical_session::GraphicalSession::application_id("com.waft.launcher"))
         .flags(gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
 
@@ -584,28 +584,26 @@ fn activate_result(
     win.hide();
 }
 
-/// Open a project container: focuses its configured niri workspace and
-/// launches the project browser via the `waft` CLI. Detached spawn; the
-/// CLI logs its own failures.
+/// Focus the project's Niri workspace or recreate it via the Waft CLI.
 fn open_project(name: &str) {
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("waft")))
         .unwrap_or_else(|| std::path::PathBuf::from("waft"));
-    // Inherit stderr so `waft project open` diagnostics (missing
-    // browser, systemd-run failures) reach the launcher log instead of
-    // vanishing; reap the child so it cannot linger as a zombie.
+    // Keep diagnostics in the launcher log and reap the child.
     let result = std::process::Command::new(&exe)
-        .args(["project", "open", name])
+        .args(["project", "activate", name])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::inherit())
         .spawn();
     match result {
         Ok(mut child) => {
-            log::info!("[launcher] project '{name}' opened via {exe:?}");
-            std::thread::spawn(move || {
-                let _ = child.wait();
+            let name = name.to_owned();
+            std::thread::spawn(move || match child.wait() {
+                Ok(status) if status.success() => log::info!("[launcher] project '{name}' opened"),
+                Ok(status) => log::warn!("[launcher] opening project '{name}' exited with {status}"),
+                Err(e) => log::warn!("[launcher] could not wait for project '{name}': {e}"),
             });
         }
         Err(e) => log::warn!("[launcher] cannot open project '{name}' via {exe:?}: {e}"),

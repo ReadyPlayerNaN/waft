@@ -6,6 +6,11 @@
         <property name="spacing">4</property>
         <property name="valign">center</property>
         <child>
+          <object class="GtkButton" id="open_button">
+            <property name="css-classes">suggested-action</property>
+          </object>
+        </child>
+        <child>
           <object class="GtkButton" id="edit_button">
             <property name="css-classes">flat</property>
           </object>

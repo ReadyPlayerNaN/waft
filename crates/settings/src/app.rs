@@ -60,7 +60,7 @@ pub async fn setup(
 
     // 6. Create GTK application
     let app = adw::Application::builder()
-        .application_id("com.waft.settings")
+        .application_id(waft_protocol::graphical_session::GraphicalSession::application_id("com.waft.settings"))
         .build();
 
     // Enable command-line handling so that a second invocation (when the app is

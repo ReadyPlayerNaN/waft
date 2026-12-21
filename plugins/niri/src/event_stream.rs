@@ -23,7 +23,7 @@ pub enum NiriEvent {
 }
 
 /// A single window from the niri event stream.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct WindowInfo {
     pub id: u64,
     #[serde(default)]
@@ -47,9 +47,16 @@ struct RawNiriEvent {
     config_loaded: Option<serde_json::Value>,
     #[serde(rename = "WindowsChanged")]
     windows_changed: Option<WindowsChangedPayload>,
+    #[serde(rename="WindowOpenedOrChanged")] changed:Option<WindowDelta>,
+    #[serde(rename="WindowClosed")] closed:Option<WindowId>,
+    #[serde(rename="WindowFocusChanged")] focus:Option<WindowFocus>,
 }
 
 #[derive(Debug, Deserialize)]
+struct WindowDelta {window:WindowInfo}
+#[derive(Debug,Deserialize)] struct WindowId {id:u64}
+#[derive(Debug,Deserialize)] struct WindowFocus {id:Option<u64>}
+#[derive(Debug,Deserialize)]
 struct WindowsChangedPayload {
     windows: Vec<WindowInfo>,
 }
@@ -104,6 +111,7 @@ pub fn spawn_event_stream() -> flume::Receiver<NiriEvent> {
 
         let reader = std::io::BufReader::new(stdout);
 
+        let mut windows=std::collections::BTreeMap::new();
         for line in reader.lines() {
             let line = match line {
                 Ok(l) => l,
@@ -154,11 +162,11 @@ pub fn spawn_event_stream() -> flume::Receiver<NiriEvent> {
                 if tx.send(NiriEvent::ConfigReloaded).is_err() {
                     break;
                 }
-            } else if let Some(payload) = raw.windows_changed {
-                log::debug!("[niri] WindowsChanged: {} windows", payload.windows.len());
+            } else {
+                if let Some(payload)=raw.windows_changed{windows=payload.windows.into_iter().map(|w|(w.id,w)).collect();}else if let Some(p)=raw.changed{windows.insert(p.window.id,p.window);}else if let Some(p)=raw.closed{windows.remove(&p.id);}else if let Some(p)=raw.focus{for w in windows.values_mut(){w.focused=Some(w.id)==p.id;}}else{continue;}
                 if tx
                     .send(NiriEvent::WindowsChanged {
-                        windows: payload.windows,
+                        windows: windows.values().cloned().collect(),
                     })
                     .is_err()
                 {
@@ -226,7 +234,7 @@ mod tests {
 
     #[test]
     fn test_parse_unknown_event() {
-        let json = r#"{"WindowOpenedOrChanged":{"window":{}}}"#;
+        let json = r#"{"UnknownEvent":{"window":{}}}"#;
         let event: RawNiriEvent = serde_json::from_str(json).expect("expected value");
         assert!(event.keyboard_layouts_changed.is_none());
         assert!(event.keyboard_layout_switched.is_none());

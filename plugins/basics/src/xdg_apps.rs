@@ -98,17 +98,13 @@ impl Plugin for XdgAppsPlugin {
                             .and_then(|p| p.parent().map(|d| d.join("waft")))
                             .unwrap_or_else(|| std::path::PathBuf::from("waft"));
                         let mut cmd = std::process::Command::new(&waft_bin);
-                        cmd.arg("project").arg("run").arg(project).arg("--");
+                        cmd.arg("project").arg("run").arg(project).arg("--").arg(parts[0]);
                         cmd
                     }
-                    None => {
-                        let mut cmd = std::process::Command::new(parts[0]);
-                        for arg in &parts[1..] {
-                            cmd.arg(arg);
-                        }
-                        cmd
-                    }
+                    None => std::process::Command::new(parts[0]),
                 };
+                let session:waft_protocol::graphical_session::GraphicalSession=serde_json::from_value(params["_waft_session"].clone()).map_err(|_|anyhow::anyhow!("choose a graphical session to launch this application"))?;
+                session.configure(&mut cmd);
                 for arg in &parts[1..] {
                     cmd.arg(arg);
                 }

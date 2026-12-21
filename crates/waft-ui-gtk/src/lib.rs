@@ -10,6 +10,7 @@ pub mod css;
 pub mod icons;
 pub mod links;
 pub mod menu_state;
+pub mod session_menu;
 pub mod widget_base;
 pub mod widgets;
 
