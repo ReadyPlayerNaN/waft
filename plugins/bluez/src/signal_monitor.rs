@@ -13,9 +13,13 @@ use zbus::zvariant::OwnedValue;
 use waft_protocol::entity::bluetooth::ConnectionState;
 
 use crate::dbus::{
-    self, BLUEZ_DEST, IFACE_ADAPTER1, IFACE_DEVICE1, IFACE_OBJECT_MANAGER, IFACE_PROPERTIES,
+    self, BLUEZ_DEST, IFACE_ADAPTER1, IFACE_BATTERY1, IFACE_DEVICE1, IFACE_OBJECT_MANAGER,
+    IFACE_PROPERTIES,
 };
 use crate::state::State;
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 #[path = "signal_monitor_tests.rs"]
@@ -109,18 +113,14 @@ pub async fn monitor_bluez_signals(
         let mut changed = false;
 
         if iface == IFACE_PROPERTIES && member == "PropertiesChanged" {
-            let Ok((prop_iface, props, _invalidated)) =
+            let Ok((prop_iface, props, invalidated)) =
                 msg.body()
                     .deserialize::<(String, HashMap<String, OwnedValue>, Vec<String>)>()
             else {
                 continue;
             };
 
-            if prop_iface == IFACE_ADAPTER1 {
-                changed = handle_adapter_properties_changed(&state, &obj_path, &props);
-            } else if prop_iface == IFACE_DEVICE1 {
-                changed = handle_device_properties_changed(&state, &obj_path, &props);
-            }
+            changed = handle_properties(&state, &obj_path, &prop_iface, &props, &invalidated);
         } else if iface == IFACE_OBJECT_MANAGER && member == "InterfacesAdded" {
             changed = handle_interfaces_added(&state, &msg);
         } else if iface == IFACE_OBJECT_MANAGER && member == "InterfacesRemoved" {
@@ -137,7 +137,46 @@ pub async fn monitor_bluez_signals(
     Ok(())
 }
 
-/// Handle PropertiesChanged for an adapter (Powered, Discoverable, Discovering).
+fn set_battery(state: &mut State, path: &str, level: Option<u8>) -> bool {
+    let Some(device) = state
+        .adapters
+        .iter_mut()
+        .flat_map(|a| &mut a.devices)
+        .find(|d| d.path == path)
+    else {
+        return false;
+    };
+    if device.battery_percentage == level {
+        return false;
+    }
+    device.battery_percentage = level;
+    true
+}
+
+fn handle_properties(
+    state: &Arc<StdMutex<State>>,
+    path: &str,
+    iface: &str,
+    props: &HashMap<String, OwnedValue>,
+    invalidated: &[String],
+) -> bool {
+    match iface {
+        IFACE_ADAPTER1 => handle_adapter_properties_changed(state, path, props),
+        IFACE_DEVICE1 => handle_device_properties_changed(state, path, props),
+        IFACE_BATTERY1
+            if props.contains_key("Percentage")
+                || invalidated.iter().any(|key| key == "Percentage") =>
+        {
+            set_battery(
+                &mut state.lock_or_recover(),
+                path,
+                dbus::battery_level(props),
+            )
+        }
+        _ => false,
+    }
+}
+
 fn handle_adapter_properties_changed(
     state: &Arc<StdMutex<State>>,
     obj_path: &str,
@@ -272,7 +311,7 @@ fn handle_device_properties_changed(
     changed
 }
 
-/// Handle InterfacesAdded: add new devices when Device1 interface appears.
+/// Handle hotplug without replacing children on repeated adapter signals.
 fn handle_interfaces_added(state: &Arc<StdMutex<State>>, msg: &zbus::Message) -> bool {
     let Ok((path, interfaces)) = msg.body().deserialize::<(
         zbus::zvariant::OwnedObjectPath,
@@ -281,19 +320,35 @@ fn handle_interfaces_added(state: &Arc<StdMutex<State>>, msg: &zbus::Message) ->
         return false;
     };
 
+    if let Some(props) = interfaces.get(IFACE_ADAPTER1) {
+        let mut st = state.lock_or_recover();
+        let Err(index) = st
+            .adapters
+            .binary_search_by(|a| a.path.as_str().cmp(path.as_str()))
+        else {
+            return false;
+        };
+        st.adapters
+            .insert(index, dbus::parse_adapter_props(path.to_string(), props));
+        return true;
+    }
+
+    let battery = interfaces.get(IFACE_BATTERY1);
+    let mut st = state.lock_or_recover();
+    if let Some(props) = battery
+        && set_battery(&mut st, path.as_str(), dbus::battery_level(props))
+    {
+        return true;
+    }
     let Some(device_props) = interfaces.get(IFACE_DEVICE1) else {
         return false;
     };
-
     let path_str = path.to_string();
-
-    let mut st = state.lock_or_recover();
-
-    // Find the adapter this device belongs to
+    let parent = dbus::device_parent(&path_str);
     let adapter = st
         .adapters
         .iter_mut()
-        .find(|a| path_str.starts_with(&a.path));
+        .find(|a| Some(a.path.as_str()) == parent);
 
     let Some(adapter) = adapter else {
         debug!("[bluetooth] InterfacesAdded for device {path_str} but no matching adapter found");
@@ -305,7 +360,10 @@ fn handle_interfaces_added(state: &Arc<StdMutex<State>>, msg: &zbus::Message) ->
         return false;
     }
 
-    let device = dbus::parse_device_props(path_str.clone(), device_props);
+    let mut device = dbus::parse_device_props(path_str.clone(), device_props);
+    if let Some(props) = battery {
+        device.battery_percentage = dbus::battery_level(props);
+    }
     info!(
         "[bluetooth] New device appeared: {} ({})",
         device.name, path_str
@@ -318,7 +376,7 @@ fn handle_interfaces_added(state: &Arc<StdMutex<State>>, msg: &zbus::Message) ->
     true
 }
 
-/// Handle InterfacesRemoved: remove devices when Device1 interface disappears.
+/// Removing an adapter also removes its subtree, even before Device1 signals.
 fn handle_interfaces_removed(state: &Arc<StdMutex<State>>, msg: &zbus::Message) -> bool {
     let Ok((path, interfaces)) = msg
         .body()
@@ -327,8 +385,16 @@ fn handle_interfaces_removed(state: &Arc<StdMutex<State>>, msg: &zbus::Message) 
         return false;
     };
 
+    if interfaces.iter().any(|i| i == IFACE_ADAPTER1) {
+        let mut st = state.lock_or_recover();
+        let before = st.adapters.len();
+        st.adapters.retain(|a| a.path != path.as_str());
+        return before != st.adapters.len();
+    }
+
     if !interfaces.iter().any(|i| i == IFACE_DEVICE1) {
-        return false;
+        return interfaces.iter().any(|i| i == IFACE_BATTERY1)
+            && set_battery(&mut state.lock_or_recover(), path.as_str(), None);
     }
 
     let path_str = path.to_string();

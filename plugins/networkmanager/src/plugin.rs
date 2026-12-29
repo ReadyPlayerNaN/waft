@@ -626,7 +626,21 @@ fn build_wifi_settings_patch(params: &serde_json::Value) -> nmrs::models::Settin
     patch
 }
 
-fn wifi_adapter_to_entities(
+pub(crate) fn wifi_target(
+    state: &NmState,
+    interface: Option<&str>,
+    ssid: &str,
+) -> Result<(String, String, Option<crate::state::AccessPointInfo>)> {
+    let adapter = state
+        .wifi_adapters
+        .iter()
+        .find(|a| interface.is_none_or(|name| a.interface_name == name))
+        .context("No WiFi adapter available")?;
+    let ap = adapter.access_points.iter().find(|ap| ap.ssid == ssid).cloned();
+    Ok((adapter.interface_name.clone(), adapter.path.clone(), ap))
+}
+
+pub(crate) fn wifi_adapter_to_entities(
     adapter: &WiFiAdapterState,
     connecting_ssid: &Option<String>,
 ) -> Vec<Entity> {
@@ -1110,7 +1124,7 @@ impl NetworkManagerPlugin {
                 }
                 "connect" => {
                     if let Some(ssid) = params.get("ssid").and_then(|v| v.as_str()) {
-                        self.handle_connect_wifi(ssid, params).await?;
+                        self.handle_connect_wifi(Some(adapter_name), ssid, params).await?;
                     } else {
                         warn!("[nm] connect action missing ssid param");
                     }
@@ -1155,7 +1169,7 @@ impl NetworkManagerPlugin {
 
     async fn handle_wifi_network_action(
         &self,
-        _urn: &Urn,
+        urn: &Urn,
         ssid: &str,
         action: &str,
         params: &serde_json::Value,
@@ -1163,7 +1177,12 @@ impl NetworkManagerPlugin {
         match action {
             "connect" => {
                 debug!("[nm] Connect to WiFi network: {ssid}");
-                self.handle_connect_wifi(ssid, params).await?;
+                let interface = if urn.root_entity_type() == ADAPTER_ENTITY_TYPE {
+                    urn.as_str().split('/').nth(2)
+                } else {
+                    None
+                };
+                self.handle_connect_wifi(interface, ssid, params).await?;
             }
             "disconnect" => {
                 debug!("[nm] Disconnect WiFi network: {ssid}");
@@ -1589,6 +1608,7 @@ impl NetworkManagerPlugin {
 
     async fn handle_connect_wifi(
         &self,
+        interface: Option<&str>,
         ssid: &str,
         params: &serde_json::Value,
     ) -> anyhow::Result<()> {
@@ -1596,25 +1616,8 @@ impl NetworkManagerPlugin {
         info!("[nm] Connecting to WiFi: {ssid}");
 
         let password = params.get("password").and_then(|v| v.as_str());
-        let (interface_name, device_path, ap_info) = {
-            let state = self.lock_state();
-            let adapter = state.wifi_adapters.first().cloned();
-            let ap = state
-                .wifi_adapters
-                .iter()
-                .flat_map(|a| a.access_points.iter())
-                .find(|ap| ap.ssid == ssid)
-                .cloned();
-            (
-                adapter.as_ref().map(|a| a.interface_name.clone()),
-                adapter.as_ref().map(|a| a.path.clone()),
-                ap,
-            )
-        };
-
-        let Some(interface_name) = interface_name else {
-            anyhow::bail!("No WiFi adapter available");
-        };
+        let (interface_name, device_path, ap_info) =
+            wifi_target(&self.lock_state(), interface, ssid)?;
 
         let fallback_legacy = match ap_info.as_ref() {
             Some(ap) => matches!(
@@ -1627,14 +1630,8 @@ impl NetworkManagerPlugin {
         if fallback_legacy {
             let connections = get_connections_for_ssid(&self.conn, ssid).await?;
             if let Some(conn_path) = connections.first() {
-                let Some(device_path) = device_path.clone() else {
-                    anyhow::bail!("No WiFi adapter available");
-                };
                 activate_connection(&self.conn, Some(conn_path), &device_path, None).await?;
             } else {
-                let Some(device_path) = device_path.clone() else {
-                    anyhow::bail!("No WiFi adapter available");
-                };
                 let Some(ap) = ap_info.as_ref() else {
                     anyhow::bail!("Access point not found for SSID: {ssid}");
                 };
@@ -1664,15 +1661,11 @@ impl NetworkManagerPlugin {
             }
             state.wifi_revision = state.wifi_revision.wrapping_add(1);
             self.notifier.notify();
-            if let Some(device_path) = device_path {
-                self.spawn_wifi_reconcile(device_path, Some(ssid.to_string()));
-            }
+            self.spawn_wifi_reconcile(device_path, Some(ssid.to_string()));
             return Ok(());
         }
 
-        let Some(device_path) = device_path.as_deref() else {
-            anyhow::bail!("No WiFi adapter available");
-        };
+        let device_path = device_path.as_str();
         {
             let mut state = self.lock_state();
             state.connecting_ssid = Some(ssid.to_string());

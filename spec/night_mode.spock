@@ -1,0 +1,57 @@
+struct State {
+    geo: Bool,
+    manual: Bool,
+    fixed: Bool,
+    saved: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { geo: true, manual: false, fixed: false, saved: true }
+    }
+
+    action schedule(self) -> State {
+        Self {
+            ..self,
+            geo: false,
+            manual: true,
+            fixed: false,
+        }
+    }
+
+    action constant(self) -> State {
+        Self {
+            ..self,
+            geo: false,
+            manual: false,
+            fixed: true,
+        }
+    }
+
+    action automatic(self) -> State {
+        Self {
+            ..self,
+            geo: true,
+            manual: false,
+            fixed: false,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.schedule(), self.constant(), self.automatic() }
+    }
+
+    fn valid(self) -> Bool {
+        self.saved
+        && (self.geo || self.manual || self.fixed)
+        && !(self.geo && self.manual)
+        && !(self.fixed && (self.geo || self.manual))
+    }
+}
+
+model night_mode {
+    init = State::init;
+    next = State::next;
+    invariants = [State::valid];
+    expect = ok;
+}

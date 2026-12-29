@@ -131,6 +131,16 @@ pub async fn scan_wifi_networks(
     nm: &NetworkManager,
     interfaces: &[String],
 ) -> Result<Vec<AccessPointInfo>> {
+    let scans = scan_by_interface(nm, interfaces).await?;
+    Ok(strongest_per_ssid(scans.into_values().flatten()))
+}
+
+pub(crate) type WifiScans = HashMap<String, Vec<AccessPointInfo>>;
+
+pub(crate) async fn scan_by_interface(
+    nm: &NetworkManager,
+    interfaces: &[String],
+) -> Result<WifiScans> {
     for interface in interfaces {
         if let Err(err) = nm.wifi(interface).scan().await {
             log::warn!("[nm] Failed to trigger nmrs scan on {interface}: {err}");
@@ -142,7 +152,7 @@ pub async fn scan_wifi_networks(
     let saved_wifi = wifi_saved_connections(nm).await?;
     let known_ssids: HashSet<String> = saved_wifi.keys().cloned().collect();
 
-    let mut by_ssid: HashMap<String, AccessPointInfo> = HashMap::new();
+    let mut scans = WifiScans::new();
     for interface in interfaces {
         let aps = match nm.list_access_points(Some(interface)).await {
             Ok(aps) => aps,
@@ -152,6 +162,7 @@ pub async fn scan_wifi_networks(
             }
         };
 
+        let mut rows = Vec::new();
         for ap in aps {
             if ap.ssid.is_empty() {
                 continue;
@@ -168,18 +179,28 @@ pub async fn scan_wifi_networks(
                 cached_settings: saved_wifi.get(&ap.ssid).cloned(),
             };
 
-            match by_ssid.get(&ap.ssid) {
-                Some(existing) if existing.strength >= candidate.strength => {}
-                _ => {
-                    by_ssid.insert(ap.ssid.clone(), candidate);
-                }
+            rows.push(candidate);
+        }
+        scans.insert(interface.clone(), rows);
+    }
+    Ok(scans)
+}
+
+pub(crate) fn strongest_per_ssid(
+    rows: impl IntoIterator<Item = AccessPointInfo>,
+) -> Vec<AccessPointInfo> {
+    let mut by_ssid: HashMap<String, AccessPointInfo> = HashMap::new();
+    for candidate in rows {
+        match by_ssid.get(&candidate.ssid) {
+            Some(existing) if existing.strength >= candidate.strength => {}
+            _ => {
+                by_ssid.insert(candidate.ssid.clone(), candidate);
             }
         }
     }
-
     let mut result: Vec<_> = by_ssid.into_values().collect();
     result.sort_by_key(|ap| std::cmp::Reverse(ap.strength));
-    Ok(result)
+    result
 }
 
 async fn wifi_saved_connections(

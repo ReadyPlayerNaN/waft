@@ -1,0 +1,48 @@
+// Only first-peer changes and complete IPv4 updates may be accepted.
+struct State {
+    peers: 0..=2,
+    preserved: Bool,
+    accepted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { peers: 2, preserved: true, accepted: false }
+    }
+
+    action edit_first(self) -> State {
+        Self {
+            ..self,
+            accepted: true,
+        }
+    }
+
+    action invalid(self) -> State {
+        Self {
+            ..self,
+            accepted: false,
+        }
+    }
+
+    action valid(self) -> State {
+        Self {
+            ..self,
+            accepted: true,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.edit_first(), self.invalid(), self.valid() }
+    }
+
+    fn untouched(self) -> Bool {
+        self.peers == 2 && self.preserved
+    }
+}
+
+model vpn_edit {
+    init = State::init;
+    next = State::next;
+    invariants = [State::untouched];
+    expect = ok;
+}

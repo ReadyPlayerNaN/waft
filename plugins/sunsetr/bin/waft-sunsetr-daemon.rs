@@ -135,15 +135,8 @@ fn is_no_process_error(s: &str) -> bool {
 fn hhmm_from_rfc3339(ts: &str) -> Option<String> {
     let t_pos = ts.find('T')?;
     let time = ts.get(t_pos + 1..)?;
-    if time.len() < 5 {
-        return None;
-    }
-
-    let hhmm = &time[..5];
+    let hhmm = time.get(..5)?;
     let bytes = hhmm.as_bytes();
-    if bytes.len() != 5 {
-        return None;
-    }
 
     if !(bytes[0].is_ascii_digit()
         && bytes[1].is_ascii_digit()
@@ -862,6 +855,9 @@ fn main() -> Result<()> {
         Ok(())
     })
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,39 @@
+// Two interfaces see the same SSID via distinct access points.
+struct State {
+    scanned: Bool,
+    local: Bool,
+    targeted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { scanned: false, local: true, targeted: true }
+    }
+
+    action scan(self) -> State {
+        Self {
+            ..self,
+            scanned: true,
+        }
+    }
+
+    action select_second(self) -> State {
+        require self.scanned;
+        self
+    }
+
+    action next(self) -> State {
+        any { self.scan(), self.select_second() }
+    }
+
+    fn scoped(self) -> Bool {
+        self.local && self.targeted
+    }
+}
+
+model wifi_scope {
+    init = State::init;
+    next = State::next;
+    invariants = [State::scoped];
+    expect = ok;
+}

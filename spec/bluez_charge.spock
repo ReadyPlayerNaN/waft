@@ -1,0 +1,47 @@
+// A battery can disappear without the headset disappearing. -1 means absent.
+struct State {
+    level: -1..=100,
+    device: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { level: -1, device: true }
+    }
+
+    action report(self) -> State {
+        Self {
+            ..self,
+            level: 80,
+        }
+    }
+
+    action empty(self) -> State {
+        Self {
+            ..self,
+            level: 0,
+        }
+    }
+
+    action withdraw(self) -> State {
+        Self {
+            ..self,
+            level: -1,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.report(), self.empty(), self.withdraw() }
+    }
+
+    fn retained(self) -> Bool {
+        self.device && (self.level == -1 || self.level == 0 || self.level == 80)
+    }
+}
+
+model bluez_charge {
+    init = State::init;
+    next = State::next;
+    invariants = [State::retained];
+    expect = ok;
+}

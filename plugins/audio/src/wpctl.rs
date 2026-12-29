@@ -146,13 +146,10 @@ fn parse_device_line(line: &str, kind: WpctlDeviceKind) -> Option<WpctlDevice> {
         return None;
     }
 
-    let default = line.contains('*');
-    let normalized: String = line
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit() && *c != '*')
-        .collect();
-    let normalized = normalized.replace('*', " ");
-    let normalized = normalized.trim();
+    // Only the marker before the numeric ID denotes the default device.
+    let start = line.find(|c: char| c.is_ascii_digit())?;
+    let default = line[..start].contains('*');
+    let normalized = &line[start..];
     let dot = normalized.find('.')?;
     let id = normalized[..dot].trim().to_string();
     let rest = normalized[dot + 1..].trim();
@@ -254,6 +251,9 @@ pub fn subscribe_changes() -> Result<tokio::sync::mpsc::Receiver<()>> {
 
     Ok(rx)
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

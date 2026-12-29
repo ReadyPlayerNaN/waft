@@ -1,0 +1,52 @@
+// hci1 stays present. A headset belongs only to hci10, never to hci1.
+struct State {
+    adapter: Bool,
+    headset: Bool,
+    misplaced: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { adapter: true, headset: false, misplaced: false }
+    }
+
+    action attach(self) -> State {
+        require self.adapter;
+        Self {
+            ..self,
+            headset: true,
+        }
+    }
+
+    action unplug(self) -> State {
+        require self.adapter;
+        Self {
+            ..self,
+            adapter: false,
+            headset: false,
+        }
+    }
+
+    action replug(self) -> State {
+        require !self.adapter;
+        Self {
+            ..self,
+            adapter: true,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.attach(), self.unplug(), self.replug() }
+    }
+
+    fn owned(self) -> Bool {
+        !self.misplaced && (self.headset ==> self.adapter)
+    }
+}
+
+model bluez_tree {
+    init = State::init;
+    next = State::next;
+    invariants = [State::owned];
+    expect = ok;
+}

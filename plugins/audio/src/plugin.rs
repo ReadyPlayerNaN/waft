@@ -821,7 +821,7 @@ impl Plugin for AudioPlugin {
                         return Err(e);
                     }
                 } else {
-                    debug!("[audio] Unknown device for set-volume: {device_id}");
+                    anyhow::bail!("Audio device is no longer available: {device_id}");
                 }
             }
             "toggle-mute" => {
@@ -872,7 +872,7 @@ impl Plugin for AudioPlugin {
                         return Err(e);
                     }
                 } else {
-                    debug!("[audio] Unknown device for toggle-mute: {device_id}");
+                    anyhow::bail!("Audio device is no longer available: {device_id}");
                 }
             }
             "set-default" => {
@@ -1285,7 +1285,7 @@ fn build_card_entity(card: &CardInfo, state: &AudioState) -> entity::audio::Audi
     let card_sinks: Vec<entity::audio::AudioCardSink> = state
         .sinks
         .iter()
-        .filter(|sink| sink_matches_card(sink, &card.name))
+        .filter(|sink| endpoint_matches_card(&sink.name, "_output.", &card.name))
         .map(|sink| {
             let label = pactl::compute_label(
                 &sink.description,
@@ -1339,7 +1339,7 @@ fn build_card_entity(card: &CardInfo, state: &AudioState) -> entity::audio::Audi
     let card_sources: Vec<entity::audio::AudioCardSource> = state
         .sources
         .iter()
-        .filter(|source| source_matches_card(source, &card.name))
+        .filter(|source| endpoint_matches_card(&source.name, "_input.", &card.name))
         .map(|source| {
             let label = pactl::compute_label(
                 &source.description,
@@ -1408,38 +1408,17 @@ fn build_card_entity(card: &CardInfo, state: &AudioState) -> entity::audio::Audi
     }
 }
 
-/// Match a sink to a card by comparing name patterns.
-///
-/// Card name `alsa_card.pci-0000_00_1f.3` maps to sinks starting with
-/// `alsa_output.pci-0000_00_1f.3`. Similarly `bluez_card.XX` maps to
-/// `bluez_output.XX`.
-fn sink_matches_card(sink: &SinkInfo, card_name: &str) -> bool {
-    if let Some(suffix) = card_name.strip_prefix("alsa_card.") {
-        sink.name.starts_with(&format!("alsa_output.{suffix}"))
-    } else if let Some(suffix) = card_name.strip_prefix("bluez_card.") {
-        sink.name.starts_with(&format!("bluez_output.{suffix}"))
-    } else if let Some(pos) = card_name.find("_card.") {
-        let prefix = &card_name[..pos];
-        let suffix = &card_name[pos + "_card.".len()..];
-        sink.name.starts_with(&format!("{prefix}_output.{suffix}"))
-    } else {
-        false
-    }
-}
-
-/// Match a source to a card by comparing name patterns.
-fn source_matches_card(source: &SourceInfo, card_name: &str) -> bool {
-    if let Some(suffix) = card_name.strip_prefix("alsa_card.") {
-        source.name.starts_with(&format!("alsa_input.{suffix}"))
-    } else if let Some(suffix) = card_name.strip_prefix("bluez_card.") {
-        source.name.starts_with(&format!("bluez_input.{suffix}"))
-    } else if let Some(pos) = card_name.find("_card.") {
-        let prefix = &card_name[..pos];
-        let suffix = &card_name[pos + "_card.".len()..];
-        source.name.starts_with(&format!("{prefix}_input.{suffix}"))
-    } else {
-        false
-    }
+/// The card identity can contain dots (PCI addresses). Only a complete
+/// identity or a dot-delimited profile suffix matches, not a longer serial.
+fn endpoint_matches_card(endpoint: &str, direction: &str, card: &str) -> bool {
+    let Some((backend, identity)) = card.split_once("_card.") else {
+        return false;
+    };
+    endpoint
+        .strip_prefix(backend)
+        .and_then(|name| name.strip_prefix(direction))
+        .and_then(|name| name.strip_prefix(identity))
+        .is_some_and(|tail| tail.is_empty() || tail.starts_with('.'))
 }
 
 /// Monitor pactl events and reload state when audio devices change.
@@ -1634,10 +1613,13 @@ pub fn run() -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
+mod spock;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn make_device(id: &str, volume: f64, muted: bool) -> pactl::AudioDevice {
+    pub(super) fn make_device(id: &str, volume: f64, muted: bool) -> pactl::AudioDevice {
         pactl::AudioDevice {
             id: id.to_string(),
             name: format!("Device {id}"),
@@ -1659,7 +1641,7 @@ mod tests {
         }
     }
 
-    fn make_plugin(state: AudioState) -> AudioPlugin {
+    pub(super) fn make_plugin(state: AudioState) -> AudioPlugin {
         AudioPlugin {
             state: Arc::new(StdMutex::new(state)),
         }

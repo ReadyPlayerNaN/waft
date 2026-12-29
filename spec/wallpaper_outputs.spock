@@ -1,0 +1,36 @@
+struct State {
+    outputs: 0..=3,
+    image: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { outputs: 2, image: true }
+    }
+
+    action diagnostic(self) -> State {
+        self
+    }
+
+    action fill(self) -> State {
+        Self {
+            ..self,
+            image: false,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.diagnostic(), self.fill() }
+    }
+
+    fn physical(self) -> Bool {
+        self.outputs == 2
+    }
+}
+
+model wallpaper_outputs {
+    init = State::init;
+    next = State::next;
+    invariants = [State::physical];
+    expect = ok;
+}

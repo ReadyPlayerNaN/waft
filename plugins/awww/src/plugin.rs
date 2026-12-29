@@ -832,7 +832,12 @@ fn parse_query_outputs(stdout: &str) -> HashMap<String, Option<String>> {
                 break;
             }
         }
-        if output_name.is_empty() {
+        // Query rows start with a resolution. Other colon-delimited lines
+        // (version banners, diagnostics) do not identify displays.
+        let resolution = remainder.trim_start().split([',', ' ']).next().unwrap_or_default();
+        if output_name.is_empty() || !resolution.split_once('x').is_some_and(|(w, h)| {
+            w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok()
+        }) {
             continue;
         }
         let wallpaper = remainder
@@ -1258,6 +1263,9 @@ pub fn run() -> anyhow::Result<()> {
             Ok(plugin)
         })
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

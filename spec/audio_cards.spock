@@ -1,0 +1,43 @@
+// One duplex USB device; another card may share a prefix of its name.
+struct State {
+    sibling: Bool,
+    outputs: 0..=2,
+    inputs: 0..=2,
+}
+
+impl State {
+    action init() -> State {
+        State { sibling: false, outputs: 1, inputs: 1 }
+    }
+
+    action plug(self) -> State {
+        require !self.sibling;
+        Self {
+            ..self,
+            sibling: true,
+        }
+    }
+
+    action unplug(self) -> State {
+        require self.sibling;
+        Self {
+            ..self,
+            sibling: false,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.plug(), self.unplug() }
+    }
+
+    fn unique(self) -> Bool {
+        self.outputs == 1 && self.inputs == 1
+    }
+}
+
+model audio_cards {
+    init = State::init;
+    next = State::next;
+    invariants = [State::unique];
+    expect = ok;
+}

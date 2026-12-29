@@ -1,0 +1,39 @@
+struct State {
+    valid: Bool,
+    running: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { valid: true, running: true }
+    }
+
+    action malformed(self) -> State {
+        Self {
+            ..self,
+            valid: false,
+        }
+    }
+
+    action refresh(self) -> State {
+        Self {
+            ..self,
+            valid: true,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.malformed(), self.refresh() }
+    }
+
+    fn safe(self) -> Bool {
+        self.running
+    }
+}
+
+model night_clock {
+    init = State::init;
+    next = State::next;
+    invariants = [State::safe];
+    expect = ok;
+}

@@ -1,0 +1,36 @@
+struct State {
+    selected: Bool,
+    intact: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { selected: false, intact: true }
+    }
+
+    action rename(self) -> State {
+        self
+    }
+
+    action mark_default(self) -> State {
+        Self {
+            ..self,
+            selected: true,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.rename(), self.mark_default() }
+    }
+
+    fn stable(self) -> Bool {
+        self.intact
+    }
+}
+
+model wpctl_label {
+    init = State::init;
+    next = State::next;
+    invariants = [State::stable];
+    expect = ok;
+}

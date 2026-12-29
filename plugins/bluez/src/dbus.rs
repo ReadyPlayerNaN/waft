@@ -14,6 +14,7 @@ use crate::state::{AdapterState, DeviceState, State};
 pub const BLUEZ_DEST: &str = "org.bluez";
 pub const IFACE_ADAPTER1: &str = "org.bluez.Adapter1";
 pub const IFACE_DEVICE1: &str = "org.bluez.Device1";
+pub(crate) const IFACE_BATTERY1: &str = "org.bluez.Battery1";
 pub const IFACE_PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 pub const IFACE_OBJECT_MANAGER: &str = "org.freedesktop.DBus.ObjectManager";
 
@@ -48,6 +49,13 @@ pub fn extract_prop_or(
     default
 }
 
+pub(crate) fn battery_level(props: &HashMap<String, OwnedValue>) -> Option<u8> {
+    props
+        .get("Percentage")
+        .and_then(|v| u8::try_from(v.clone()).ok())
+        .filter(|&level| level <= 100)
+}
+
 /// Parse device properties into a DeviceState.
 pub fn parse_device_props(
     path_str: String,
@@ -65,10 +73,7 @@ pub fn parse_device_props(
     } else {
         ConnectionState::Disconnected
     };
-    let battery_percentage: Option<u8> = device_props
-        .get("Percentage")
-        .and_then(|v| u8::try_from(v.clone()).ok())
-        .filter(|&p| p > 0);
+    let battery_percentage = battery_level(device_props);
     let paired = extract_prop(device_props, "Paired", false);
     let trusted = extract_prop(device_props, "Trusted", false);
     let rssi: Option<i16> = device_props
@@ -109,25 +114,34 @@ pub async fn get_managed_objects(conn: &Connection) -> Result<ManagedObjects> {
 
 pub async fn load_state(conn: &Connection) -> Result<State> {
     let objects = get_managed_objects(conn).await?;
+    Ok(state_from_objects(&objects))
+}
 
+pub(crate) fn parse_adapter_props(
+    path: String,
+    props: &HashMap<String, OwnedValue>,
+) -> AdapterState {
+    AdapterState {
+        path,
+        name: extract_prop_or(props, &["Alias", "Name"], "Bluetooth".to_string()),
+        powered: extract_prop(props, "Powered", false),
+        discoverable: extract_prop(props, "Discoverable", false),
+        discovering: extract_prop(props, "Discovering", false),
+        devices: Vec::new(),
+    }
+}
+
+pub(crate) fn device_parent(path: &str) -> Option<&str> {
+    path.rsplit_once('/').map(|(parent, _)| parent)
+}
+
+pub(crate) fn state_from_objects(objects: &ManagedObjects) -> State {
     let mut adapters: Vec<AdapterState> = Vec::new();
 
     // First pass: find all adapters
-    for (path, interfaces) in &objects {
+    for (path, interfaces) in objects {
         if let Some(adapter_props) = interfaces.get(IFACE_ADAPTER1) {
-            let name = extract_prop_or(adapter_props, &["Alias", "Name"], "Bluetooth".to_string());
-            let powered = extract_prop(adapter_props, "Powered", false);
-            let discoverable = extract_prop(adapter_props, "Discoverable", false);
-            let discovering = extract_prop(adapter_props, "Discovering", false);
-
-            adapters.push(AdapterState {
-                path: path.to_string(),
-                name,
-                powered,
-                discoverable,
-                discovering,
-                devices: Vec::new(),
-            });
+            adapters.push(parse_adapter_props(path.to_string(), adapter_props));
         }
     }
 
@@ -138,15 +152,17 @@ pub async fn load_state(conn: &Connection) -> Result<State> {
     for adapter in &mut adapters {
         let mut devices: Vec<DeviceState> = Vec::new();
 
-        for (path, interfaces) in &objects {
-            let path_str = path.to_string();
-
-            if !path_str.starts_with(&adapter.path) {
+        for (path, interfaces) in objects {
+            if device_parent(path.as_str()) != Some(adapter.path.as_str()) {
                 continue;
             }
 
             if let Some(device_props) = interfaces.get(IFACE_DEVICE1) {
-                devices.push(parse_device_props(path_str, device_props));
+                let mut device = parse_device_props(path.to_string(), device_props);
+                if let Some(battery) = interfaces.get(IFACE_BATTERY1) {
+                    device.battery_percentage = battery_level(battery);
+                }
+                devices.push(device);
             }
         }
 
@@ -155,7 +171,7 @@ pub async fn load_state(conn: &Connection) -> Result<State> {
         adapter.devices = devices;
     }
 
-    Ok(State { adapters })
+    State { adapters }
 }
 
 pub async fn set_powered(conn: &Connection, adapter_path: &str, powered: bool) -> Result<()> {

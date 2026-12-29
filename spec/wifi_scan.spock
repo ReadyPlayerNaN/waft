@@ -1,0 +1,53 @@
+// An in-flight scan can miss the connection or return after radio shutdown.
+struct State {
+    enabled: Bool,
+    scanning: Bool,
+    connected: Bool,
+    active_rows: 0..=1,
+    other_rows: 0..=1,
+}
+
+impl State {
+    action init() -> State {
+        State { enabled: true, scanning: true, connected: true, active_rows: 1, other_rows: 0 }
+    }
+
+    action disable(self) -> State {
+        require self.enabled && self.scanning;
+        Self {
+            ..self,
+            enabled: false,
+            connected: false,
+            active_rows: 0,
+        }
+    }
+
+    action complete(self) -> State {
+        require self.scanning;
+        Self {
+            ..self,
+            scanning: false,
+            other_rows: if self.enabled { 1 } else { 0 },
+        }
+    }
+
+    action readback(self) -> State {
+        require !self.scanning;
+        self
+    }
+
+    action next(self) -> State {
+        any { self.disable(), self.complete(), self.readback() }
+    }
+
+    fn consistent(self) -> Bool {
+        (self.connected == (self.active_rows == 1)) && (!self.enabled ==> self.other_rows == 0)
+    }
+}
+
+model wifi_scan {
+    init = State::init;
+    next = State::next;
+    invariants = [State::consistent];
+    expect = ok;
+}

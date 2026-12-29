@@ -127,12 +127,7 @@ fn ipv4_u32_to_string(ip: u32) -> String {
 
 /// Parse a dotted quad into an NM IPv4 u32 (little-endian byte order).
 fn parse_ipv4_to_u32(s: &str) -> Option<u32> {
-    let parts: Vec<u8> = s.split('.').filter_map(|p| p.parse().ok()).collect();
-    if parts.len() == 4 {
-        Some(u32::from_le_bytes([parts[0], parts[1], parts[2], parts[3]]))
-    } else {
-        None
-    }
+    Some(u32::from_le_bytes(s.parse::<std::net::Ipv4Addr>().ok()?.octets()))
 }
 
 /// Parse a CIDR address like "10.99.99.2/32" into (NM IPv4 u32, prefix).
@@ -146,11 +141,10 @@ fn parse_cidr_address(s: &str) -> Option<(u32, u32)> {
 }
 
 /// Parse a whitespace/comma separated DNS list into NM IPv4 u32s.
-fn parse_dns_list(s: &str) -> Vec<u32> {
-    s.split([',', ' '])
-        .map(str::trim)
+fn parse_dns_list(s: &str) -> Result<Vec<u32>> {
+    s.split(|c: char| c == ',' || c.is_whitespace())
         .filter(|part| !part.is_empty())
-        .filter_map(parse_ipv4_to_u32)
+        .map(|part| parse_ipv4_to_u32(part).context("Invalid IPv4 DNS server"))
         .collect()
 }
 
@@ -310,7 +304,7 @@ pub fn build_wg_settings_overlay(
     }
 
     if let Some(dns) = &update.dns {
-        let servers = parse_dns_list(dns);
+        let servers = parse_dns_list(dns)?;
         overlay
             .entry("ipv4".to_string())
             .or_default()
@@ -333,16 +327,12 @@ pub fn build_wg_settings_overlay(
         || update.allowed_ips.is_some()
         || update.keepalive.is_some();
     if peer_update_requested {
-        // Preserve the existing first peer (public key, preshared key, ...).
-        let mut peer: std::collections::HashMap<String, OwnedValue> = existing
-            .get("wireguard")
-            .and_then(|wg| wg.get("peers"))
-            .and_then(|peers_val| {
-                Vec::<std::collections::HashMap<String, OwnedValue>>::try_from(peers_val.clone())
-                    .ok()
-            })
-            .and_then(|peers| peers.first().cloned())
-            .unwrap_or_default();
+        // NetworkManager replaces the entire array, even for a one-peer edit.
+        let raw = existing.get("wireguard").and_then(|wg| wg.get("peers"))
+            .context("No WireGuard peers to update")?;
+        let mut peers = Vec::<HashMap<String, OwnedValue>>::try_from(raw.clone())
+            .context("Invalid WireGuard peer list")?;
+        let peer = peers.first_mut().context("No WireGuard peers to update")?;
 
         if let Some(endpoint) = &update.endpoint {
             peer.insert(
@@ -372,7 +362,6 @@ pub fn build_wg_settings_overlay(
                 OwnedValue::from(keepalive),
             );
         }
-        let peers = vec![peer];
         overlay
             .entry("wireguard".to_string())
             .or_default()
@@ -723,6 +712,9 @@ pub async fn refresh_vpn_states(
 }
 
 #[cfg(test)]
+mod spock;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -806,7 +798,7 @@ mod tests {
 
     use zbus::zvariant::{OwnedValue, Value};
 
-    fn raw_with(
+    pub(super) fn raw_with(
         sections: &[(&str, &[(&str, &str)])],
         peers: Option<Vec<HashMap<String, OwnedValue>>>,
     ) -> HashMap<String, HashMap<String, OwnedValue>> {
@@ -835,7 +827,7 @@ mod tests {
         raw
     }
 
-    fn wg_peer(endpoint: &str, allowed: Vec<&str>, keepalive: u32) -> HashMap<String, OwnedValue> {
+    pub(super) fn wg_peer(endpoint: &str, allowed: Vec<&str>, keepalive: u32) -> HashMap<String, OwnedValue> {
         let mut peer: HashMap<String, OwnedValue> = HashMap::new();
         peer.insert(
             "public-key".to_string(),
@@ -864,7 +856,7 @@ mod tests {
         assert_eq!(parse_cidr_address("10.99.99.2"), None);
         assert_eq!(parse_cidr_address("10.99.99.2/99"), None);
         assert_eq!(
-            parse_dns_list("1.1.1.1 8.8.8.8,9.9.9.9"),
+            parse_dns_list("1.1.1.1 8.8.8.8,9.9.9.9").expect("valid servers"),
             vec![0x01010101, 0x08080808, 0x09090909]
         );
         assert_eq!(ipv4_u32_to_string(0x0263630a), "10.99.99.2");

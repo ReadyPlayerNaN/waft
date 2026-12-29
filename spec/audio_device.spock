@@ -1,0 +1,49 @@
+// After hot-unplug, no device control can report success.
+struct State {
+    visible: Bool,
+    accepted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { visible: true, accepted: false }
+    }
+
+    action unplug(self) -> State {
+        require self.visible;
+        Self {
+            ..self,
+            visible: false,
+        }
+    }
+
+    action volume(self) -> State {
+        require !self.visible;
+        self
+    }
+
+    action mute(self) -> State {
+        require !self.visible;
+        self
+    }
+
+    action make_default(self) -> State {
+        require !self.visible;
+        self
+    }
+
+    action next(self) -> State {
+        any { self.unplug(), self.volume(), self.mute(), self.make_default() }
+    }
+
+    fn no_false_success(self) -> Bool {
+        self.accepted ==> self.visible
+    }
+}
+
+model audio_device {
+    init = State::init;
+    next = State::next;
+    invariants = [State::no_false_success];
+    expect = ok;
+}

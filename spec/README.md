@@ -8,8 +8,10 @@ spock spec/
 mkdir -p target
 export SPOCK_TRACE_DIR="$(mktemp -d "$PWD/target/spock.XXXXXXXX")"
 TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
-    -p waft -p waft-client -p waft-plugin-activity -p waft-plugin-notifications spock
-for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel; do
+    -p waft -p waft-client -p waft-plugin-activity -p waft-plugin-notifications \
+    -p waft-plugin-networkmanager -p waft-plugin-bluetooth -p waft-plugin-audio \
+    -p waft-plugin-awww -p waft-plugin-sunsetr --bin waft-sunsetr-daemon spock
+for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
@@ -39,6 +41,18 @@ done
 
 - `notification_end` counts outbound invocation and closure signals for a non-resident notification under delayed actions, expiry and sender retraction. The test stops at the outbound queue, without a desktop bus.
 - `atomic_panel` interrupts a SQLite panel replacement after the first row, checks the previous snapshot on restart and retries the write.
+
+- `wifi_scan` observes the adapter and its network entities after an incomplete scan or a scan that finishes after radio shutdown. The fixture starts with a cached connected AP and injects scan results without NetworkManager.
+- `bluez_tree` compares synthetic managed objects and ObjectManager signals for `hci1`, `hci10`, and one headset. It checks parent selection and unplug/replug with the adapter announced before its devices.
+- `audio_device` removes a synthetic endpoint before volume, mute or default selection. The real action handler must reject stale targets without contacting an audio server.
+- `audio_cards` checks sink and source counts across two USB cards whose identifiers share a prefix, using synthetic pactl listings.
+
+- `wifi_scope` checks per-radio SSID selection and the connection target before any D-Bus request. Two synthetic radios see the same SSID at different strengths.
+- `bluez_charge` checks Battery1 snapshots, attachment, zero charge, invalidation and removal while Device1 remains present.
+- `wpctl_label` distinguishes an asterisk in a node name from the default marker before the numeric ID.
+- `night_mode` checks preserved field values while changing editability. `night_clock` checks the follow handler across a malformed UTF-8 time field (valid text with a non-ASCII digit position) and a subsequent valid event.
+- `wallpaper_outputs` checks two query rows alongside a diagnostic and an image-to-color change.
+- `vpn_edit` checks first-peer edits on a two-peer WireGuard profile and rejection of malformed IPv4 settings. Only counts, preservation and acceptance are traced; no network or profile service is used.
 
 To regenerate the shortest input sequence for the stale-to-outdated case:
 
