@@ -4967,6 +4967,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "waft-client",
  "waft-config",
  "waft-plugin",
  "waft-plugin-basics",

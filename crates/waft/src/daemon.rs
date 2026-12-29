@@ -361,7 +361,11 @@ impl WaftDaemon {
             .map(|(name, _)| name.clone())
             .collect();
         for name in names {
-            if self.plugin_registry.connection_for_plugin(&name).is_some() {
+            // Subscription and cache-miss requests must not bypass a pending
+            // crash delay. The timer rechecks demand before it restarts.
+            if self.plugin_registry.connection_for_plugin(&name).is_some()
+                || self.pending_hosted_restarts.contains_key(&name)
+            {
                 continue;
             }
             self.start_hosted_plugin(&name);

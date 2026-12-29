@@ -1,0 +1,75 @@
+// Separate exclusive keys, one request per caller. Disconnect must not
+// resolve another caller's request. The concrete trace uses two callers.
+const N: Nat;
+
+type Caller = 0..N;
+
+struct State {
+    pending: Set<Caller>,
+    replies: Set<Caller>,
+    cancelled: Set<Caller>,
+    subscribed: Set<Caller>,
+}
+
+impl State {
+    action init() -> State {
+        State { pending: {}, replies: {}, cancelled: {}, subscribed: 0..N }
+    }
+
+    action trigger(self, who: Caller) -> State {
+        require who in self.subscribed && !(who in self.replies) && !(who in self.pending);
+        Self {
+            ..self,
+            pending: self.pending | {who},
+        }
+    }
+
+    action disconnect(self, who: Caller) -> State {
+        require who in self.subscribed;
+        Self {
+            ..self,
+            subscribed: self.subscribed - {who},
+            pending: self.pending - {who},
+            cancelled: if who in self.pending { self.cancelled | {who} } else { self.cancelled },
+        }
+    }
+
+    action finish(self, who: Caller) -> State {
+        require who in self.pending;
+        Self {
+            ..self,
+            pending: self.pending - {who},
+            replies: self.replies | {who},
+        }
+    }
+
+    action next(self) -> State {
+        any who: Caller { self.trigger(who), self.disconnect(who), self.finish(who) }
+    }
+
+    fn isolated(self) -> Bool {
+        all i in self.pending {
+            i in self.subscribed && !(i in self.replies) && !(i in self.cancelled)
+        }
+        && all i in self.cancelled {
+            !(i in self.replies) && !(i in self.subscribed)
+        }
+    }
+
+    fn independent(self) -> Bool {
+        self.replies.len() == 1 && self.cancelled.len() == 1
+    }
+}
+
+model any_callers {
+    init = State::init;
+    next = State::next;
+    invariants = [State::isolated];
+    deadlock = false;
+    expect = ok;
+}
+
+model owners {
+    ..any_callers;
+    const N = 2;
+}

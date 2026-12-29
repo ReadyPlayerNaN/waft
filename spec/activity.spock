@@ -1,0 +1,95 @@
+// One focus; background title events must not retitle it on resume.
+// A closed focus cannot be reopened by a later resume or unlock.
+type Phase =
+    | Empty
+    | Active
+    | Idle
+    | Locked
+
+struct State {
+    phase: Phase,
+    remembered: Bool,
+    correct_title: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { phase: Empty, remembered: false, correct_title: true }
+    }
+
+    action focus(self) -> State {
+        require self.phase == Empty;
+        Self {
+            ..self,
+            phase: Active,
+            remembered: true,
+        }
+    }
+
+    action background_title(self) -> State {
+        self
+    }
+
+    action close(self) -> State {
+        require self.remembered;
+        Self {
+            ..self,
+            remembered: false,
+            phase: if self.phase == Active { Empty } else { self.phase },
+        }
+    }
+
+    action idle(self) -> State {
+        require self.phase != Locked;
+        Self {
+            ..self,
+            phase: Idle,
+        }
+    }
+
+    action lock(self) -> State {
+        Self {
+            ..self,
+            phase: Locked,
+        }
+    }
+
+    action resume(self) -> State {
+        require self.phase == Idle;
+        Self {
+            ..self,
+            phase: if self.remembered { Active } else { Empty },
+        }
+    }
+
+    action unlock(self) -> State {
+        require self.phase == Locked;
+        Self {
+            ..self,
+            phase: if self.remembered { Active } else { Empty },
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.focus(),
+            self.background_title(),
+            self.close(),
+            self.idle(),
+            self.lock(),
+            self.resume(),
+            self.unlock(),
+        }
+    }
+
+    fn valid(self) -> Bool {
+        self.correct_title && (self.phase == Active ==> self.remembered)
+    }
+}
+
+model activity {
+    init = State::init;
+    next = State::next;
+    invariants = [State::valid];
+    expect = ok;
+}

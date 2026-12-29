@@ -2,35 +2,17 @@
 //! observed state is exported; Cargo tests don't require the Spock CLI.
 use super::*;
 use serde_json::{Value, json};
-use std::io::Write;
+use trace::Trace;
 use tokio::net::UnixStream;
 use tokio::time::{Duration, timeout};
 
+#[path = "../../../../spec/trace.rs"]
+mod trace;
 mod transitions;
+mod wide;
 
 const NAME: &str = "fixture";
 const TYPE: &str = "item";
-
-struct Trace(Option<std::fs::File>);
-
-impl Trace {
-    fn new(name: &str) -> Self {
-        Self(std::env::var_os("SPOCK_TRACE_DIR").map(|dir| {
-            std::fs::File::create(Path::new(&dir).join(format!("{name}.ndjson"))).expect("trace")
-        }))
-    }
-
-    fn record(&mut self, action: &str, args: Value, state: Value) {
-        if let Some(file) = &mut self.0 {
-            let mut line = json!({"state":state});
-            if action != "init" {
-                line["action"] = json!(action);
-                line["args"] = args;
-            }
-            writeln!(file, "{line}").expect("write observation");
-        }
-    }
-}
 
 fn fixture() -> (WaftDaemon, Uuid, UnixStream) {
     let cache = PluginDiscoveryCache::test_provider(NAME, &[TYPE, "other"], &["mode:set", "set"]);
@@ -44,6 +26,11 @@ fn with_providers(
     let dir = tempfile::tempdir().expect("test directory");
     let mut daemon =
         WaftDaemon::with_cache(&dir.path().join("test.sock"), hosted, cache).expect("daemon");
+    let (id, client) = add_app(&mut daemon);
+    (daemon, id, client)
+}
+
+fn add_app(daemon: &mut WaftDaemon) -> (Uuid, UnixStream) {
     let (server, client) = UnixStream::pair().expect("socket pair");
     let (mut conn, _reader) = Connection::new(server);
     let id = conn.id;
@@ -52,7 +39,7 @@ fn with_providers(
         in_flight_status: HashSet::new(),
     };
     daemon.connections.insert(id, conn);
-    (daemon, id, client)
+    (id, client)
 }
 
 fn connect(daemon: &mut WaftDaemon) -> (Uuid, mpsc::Receiver<PluginCommand>) {

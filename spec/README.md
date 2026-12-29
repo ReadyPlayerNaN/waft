@@ -1,14 +1,15 @@
 # Daemon verification
 
-Run from the repository root with Spock 0.21.0. The Rust tests replay fixed inputs from the models and export actual observations from `crates/waft/src/daemon/spock.rs`. They use a private socket pair, a synthetic provider connection and `/usr/bin/true` for process spawn bookkeeping. No desktop services or Rust Spock dependency are required.
+Run from the repository root with Spock 0.21.0. The Rust tests replay fixed inputs from the models and export actual observations via `spec/trace.rs`. They use private socket pairs, a synthetic provider or hosted SDK runtime, `/usr/bin/true` for process spawn bookkeeping, and isolated SQLite databases. No desktop services or Rust Spock dependency are required.
 
 ```sh
 set -e
 spock spec/
 mkdir -p target
 export SPOCK_TRACE_DIR="$(mktemp -d "$PWD/target/spock.XXXXXXXX")"
-TMPDIR="$SPOCK_TRACE_DIR" cargo test --locked -p waft --lib daemon::spock
-for model in demand activation recovery actions teardown snapshot cleanup; do
+TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
+    -p waft -p waft-plugin-activity -p waft-plugin-notifications spock
+for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
@@ -22,6 +23,12 @@ done
 - `teardown` checks demand across two types of one provider, repeated unsubscribe, and late disconnect events before a stop reply. The trace counts actual `CanStop` commands.
 - `snapshot` checks `Status` without subscription for a running `plugin-status` entity, replacement/removal of one ordinary URN, and cache invalidation after a crash. Each read ends at `StatusComplete`.
 - `cleanup` checks hosted timeout and caller cancellation, a late reply, failed command delivery and provider disconnect. The traces observe cancellation commands, not completion of plugin-side cleanup. A retry uses a fresh UUID for the same exclusive pair.
+
+- `activity` records synthetic focus, background title, close, lock and idle events. The Rust tests check the current row in an in-memory activity database after resume or unlock. They do not measure durations.
+- `panel` checks replacement, dismissal and expiry by ID, group membership and durable order across a real SQLite close/reopen. Expiry is injected at the store boundary; wall-clock scheduling and desktop notifications are not exercised.
+- `delivery` feeds daemon frames to the client's `EntityStore`, including reattaching on a fresh socket, removing absent/stale values and checking snapshot ordering with both explicit and derived types. Subscription restoration is driven from `subscribed_types()`, not through desktop activation.
+- `host` exercises SDK cancellation and notifier publication while a handler is blocked. The backoff trace injects a supervisor failure and makes the restart timer due; it checks gating rather than elapsed time.
+- `owners` traces two clients with independent keys and one departing caller. `any_callers` proves the model's pending, cancelled and replied sets remain disjoint for arbitrary caller counts under the one-request-per-caller assumption.
 
 To regenerate the shortest input sequence for the stale-to-outdated case:
 

@@ -1,0 +1,91 @@
+// One entity and one UI store. Disconnect keeps the last value until
+// a new connection receives a complete, authoritative snapshot.
+struct State {
+    subscribed: Bool,
+    cached: 0..=2,
+    shown: 0..=2,
+}
+
+impl State {
+    action init() -> State {
+        State { subscribed: false, cached: 0, shown: 0 }
+    }
+
+    action attach(self) -> State {
+        require !self.subscribed;
+        Self {
+            ..self,
+            subscribed: true,
+            shown: self.cached,
+        }
+    }
+
+    action detach(self) -> State {
+        require self.subscribed;
+        Self {
+            ..self,
+            subscribed: false,
+        }
+    }
+
+    action publish(self, version: 1..=2) -> State {
+        Self {
+            ..self,
+            cached: version,
+            shown: if self.subscribed { version } else { self.shown },
+        }
+    }
+
+    action remove(self) -> State {
+        Self {
+            ..self,
+            cached: 0,
+            shown: if self.subscribed { 0 } else { self.shown },
+        }
+    }
+
+    action crash(self) -> State {
+        require self.subscribed && self.cached != 0;
+        Self {
+            ..self,
+            cached: 0,
+            shown: 0,
+        }
+    }
+
+    action snapshot_then_update(self) -> State {
+        require self.subscribed && self.cached == 1;
+        Self {
+            ..self,
+            cached: 2,
+            shown: 2,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.attach(),
+            self.detach(),
+            self.publish(1),
+            self.publish(2),
+            self.remove(),
+            self.crash(),
+            self.snapshot_then_update(),
+        }
+    }
+
+    fn converged(self) -> Bool {
+        self.subscribed ==> self.cached == self.shown
+    }
+
+    fn recovered(self) -> Bool {
+        self.subscribed && self.shown == 2
+    }
+}
+
+model delivery {
+    init = State::init;
+    next = State::next;
+    invariants = [State::converged];
+    expect = ok;
+}

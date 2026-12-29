@@ -427,6 +427,9 @@ impl PanelPersistence {
 }
 
 #[cfg(test)]
+mod spock;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::{NotificationAction, NotificationIcon, NotificationUrgency};

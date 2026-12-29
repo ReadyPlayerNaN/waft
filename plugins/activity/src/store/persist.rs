@@ -507,6 +507,9 @@ pub fn current_from_active(
 }
 
 #[cfg(test)]
+mod spock;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

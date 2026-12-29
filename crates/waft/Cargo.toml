@@ -28,6 +28,7 @@ env_logger = "0.11"
 tempfile = "3"
 
 [dev-dependencies]
+waft-client = { path = "../client" }
 waft-test-harness = { path = "../test-harness" }
 serial_test = "3"
 async-trait = "0.1"

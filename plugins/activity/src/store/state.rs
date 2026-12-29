@@ -185,10 +185,13 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
             }
         }
         Event::TitleChanged { window_id, title } => {
-            state.last_focus = state.last_focus.clone().map(|mut w| {
-                w.title = title.clone();
-                w
-            });
+            // Title events also arrive for background windows. Only update
+            // the remembered focus when it owns this title.
+            if let Some(window) = &mut state.last_focus
+                && window.id == window_id
+            {
+                window.title.clone_from(&title);
+            }
             match &mut state.phase {
                 Phase::Active(active)
                     if active.window_id.as_deref() == Some(window_id.as_str()) =>
@@ -224,11 +227,10 @@ pub fn apply(state: &mut State, event: Event, now_ms: i64) -> Option<Interval> {
             }
         }
         Event::FocusClosed => {
-            if let Phase::Active(active) = &state.phase {
-                // Only close if the closed window is the focused one; the
-                // caller knows which id closed, so treat any close as a
-                // focus loss (niri always emits a focus change after).
-                let _ = active;
+            // Forget the focus even during idle/lock so resume cannot
+            // resurrect a closed window.
+            state.last_focus = None;
+            if matches!(state.phase, Phase::Active(_)) {
                 let closed = match std::mem::take(&mut state.phase) {
                     Phase::Active(active) => Some(finish(active, IntervalKind::Active, now_ms)),
                     _ => None,

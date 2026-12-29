@@ -1,0 +1,96 @@
+// One hosted identity with continuing demand. Time advances only on due.
+// A blocked action may overlap an independent notifier publication.
+struct State {
+    running: Bool,
+    waiting: Bool,
+    pending: Bool,
+    cancelled: Bool,
+    shown: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { running: true, waiting: false, pending: false, cancelled: false, shown: true }
+    }
+
+    action start(self) -> State {
+        require self.running && !self.pending && !self.cancelled;
+        Self {
+            ..self,
+            pending: true,
+        }
+    }
+
+    action withdraw(self) -> State {
+        require self.running;
+        Self {
+            ..self,
+            shown: false,
+        }
+    }
+
+    action restore(self) -> State {
+        require self.running;
+        Self {
+            ..self,
+            shown: true,
+        }
+    }
+
+    action expire(self) -> State {
+        require self.pending;
+        Self {
+            ..self,
+            pending: false,
+            cancelled: true,
+        }
+    }
+
+    action fail(self) -> State {
+        require self.running && !self.pending;
+        Self {
+            ..self,
+            running: false,
+            waiting: true,
+            shown: false,
+        }
+    }
+
+    action demand(self) -> State {
+        require self.waiting;
+        self
+    }
+
+    action due(self) -> State {
+        require self.waiting;
+        Self {
+            ..self,
+            running: true,
+            waiting: false,
+            shown: true,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.start(),
+            self.withdraw(),
+            self.restore(),
+            self.expire(),
+            self.fail(),
+            self.demand(),
+            self.due(),
+        }
+    }
+
+    fn supervised(self) -> Bool {
+        self.waiting != self.running && (self.pending ==> self.running && !self.cancelled)
+    }
+}
+
+model host {
+    init = State::init;
+    next = State::next;
+    invariants = [State::supervised];
+    expect = ok;
+}

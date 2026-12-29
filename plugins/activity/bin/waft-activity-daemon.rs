@@ -270,12 +270,17 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
                     }
                     event_stream::NiriEvent::WindowClosed { id } => {
                         window_cache.closed(id);
-                        waft_plugin_activity::process_event(
-                            &state,
-                            &persist,
-                            &notifier,
-                            Event::FocusClosed,
-                        );
+                        // Niri reports every close, including background windows.
+                        let focused = state.lock_or_recover().last_focus.as_ref()
+                            .is_some_and(|window| window.id == id.to_string());
+                        if focused {
+                            waft_plugin_activity::process_event(
+                                &state,
+                                &persist,
+                                &notifier,
+                                Event::FocusClosed,
+                            );
+                        }
                     }
                 }
             }
