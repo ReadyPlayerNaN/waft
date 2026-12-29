@@ -73,6 +73,91 @@ async fn title_policy_at_close_and_recovery() {
     }
 }
 
+// A normal event must not leave the database half-closed on either
+// statement failure. Reopen recovery from the durable state, not the UI.
+fn close_then_recover(name: &str, failure: Option<&str>) {
+    let state = Arc::new(std::sync::Mutex::new(State::new(true, true, 300, 30)));
+    let db = Persist::open_at(std::path::Path::new(":memory:"), state.clone());
+    let (notifier, _rx) = waft_plugin::EntityNotifier::new_pair();
+    let mut trace = trace::Trace::new(name);
+    let mut observe = |action| {
+        let guard = db.conn.lock_or_recover();
+        let (current, archived): (bool, u32) = guard
+            .as_ref()
+            .expect("db")
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM current), COUNT(*) FROM intervals",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("read interval counts");
+        trace.record(
+            action,
+            json!([]),
+            json!({"current": current, "archived": archived}),
+        );
+        (current, archived)
+    };
+    let window = WindowRef {
+        id: "one".into(),
+        app_id: "editor".into(),
+        title: "fixture".into(),
+        workspace_id: None,
+        project: None,
+    };
+    crate::process_event(&state, &db, &notifier, Event::FocusChanged { window });
+    assert_eq!(observe("init"), (true, 0));
+    if let Some(statement) = failure {
+        let sql = format!(
+            "CREATE TEMP TRIGGER fail_close BEFORE {statement}
+            BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END;"
+        );
+        db.conn
+            .lock_or_recover()
+            .as_ref()
+            .expect("db")
+            .execute_batch(&sql)
+            .expect("inject failure");
+    }
+    crate::process_event(&state, &db, &notifier, Event::FocusClosed);
+    let after = if failure.is_some() {
+        db.conn
+            .lock_or_recover()
+            .as_ref()
+            .expect("db")
+            .execute_batch("DROP TRIGGER fail_close")
+            .expect("restore writes");
+        observe("interrupted")
+    } else {
+        observe("close")
+    };
+    db.recover(chrono::Utc::now().timestamp_millis());
+    assert_eq!(observe("recover"), (false, 1));
+    assert_eq!(
+        after,
+        if failure.is_some() {
+            (true, 0)
+        } else {
+            (false, 1)
+        }
+    );
+}
+
+#[test]
+fn recover_after_failed_history_insert() {
+    close_then_recover("interval_recovery_insert", Some("INSERT ON intervals"));
+}
+
+#[test]
+fn recover_after_failed_mirror_clear() {
+    close_then_recover("interval_recovery_delete", Some("DELETE ON current"));
+}
+
+#[test]
+fn successful_close_survives_recovery() {
+    close_then_recover("interval_recovery_close", None);
+}
+
 fn recovery(name: &str, interrupt: bool) {
     let conn = open(std::path::Path::new(":memory:")).expect("memory database");
     let current = CurrentRow {

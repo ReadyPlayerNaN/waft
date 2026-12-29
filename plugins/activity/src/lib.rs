@@ -229,10 +229,11 @@ impl ActivityPlugin {
             }
         };
         if let Some(interval) = closed {
-            if interval.start_ms != interval.end_ms {
-                self.persist.insert_interval(&interval);
+            if interval.start_ms == interval.end_ms {
+                self.persist.clear_current();
+            } else if let Err(e) = self.persist.close_interval(&interval) {
+                log::warn!("[activity] failed to persist final interval: {e}");
             }
-            self.persist.clear_current();
         }
         config::save_at(&self.config_path, &self.current_config());
         if enabled {
@@ -287,17 +288,19 @@ pub fn process_event(
         store::apply(&mut guard, event, now_ms)
     };
     if let Some(interval) = closed {
-        persist.insert_interval(&interval);
-        persist.clear_current();
-        log::info!(
-            "[activity] recorded {} interval {} -> {} ({})",
-            interval.kind.as_str(),
-            interval.start_ms,
-            interval.end_ms,
-            interval.app_id.as_deref().unwrap_or("-"),
-        );
+        match persist.close_interval(&interval) {
+            Ok(()) => log::info!(
+                "[activity] recorded {} interval {} -> {} ({})",
+                interval.kind.as_str(),
+                interval.start_ms,
+                interval.end_ms,
+                interval.app_id.as_deref().unwrap_or("-"),
+            ),
+            Err(e) => log::warn!("[activity] failed to persist interval transition: {e}"),
+        }
+    } else {
+        persist.sync_current();
     }
-    persist.sync_current();
     notifier.notify();
 }
 

@@ -227,45 +227,49 @@ impl Persist {
         let Some(conn) = conn_guard.as_ref() else {
             return;
         };
-        let current = {
-            let guard = self.state.lock_or_recover();
-            match &guard.phase {
-                Phase::Active(a) => Some(CurrentRow {
-                    kind: IntervalKind::Active,
-                    category: classify(IntervalKind::Active, Some(&a.app_id), &guard.work_apps).to_string(),
-                    app_id: Some(a.app_id.clone()),
-                    title: guard.log_titles.then(|| a.title.clone()),
-                    window_id: a.window_id.clone(),
-                    workspace_id: a.workspace_id,
-                    project: a.project.clone(),
-                    start_ms: a.start_ms,
-                }),
-                Phase::Idle => Some(CurrentRow {
-                    kind: IntervalKind::Idle,
-                    category: classify(IntervalKind::Idle, None, &guard.work_apps).to_string(),
-                    app_id: None,
-                    title: None,
-                    window_id: None,
-                    workspace_id: None,
-                    project: None,
-                    start_ms: now_less_threshold(&guard),
-                }),
-                Phase::Locked => Some(CurrentRow {
-                    kind: IntervalKind::Locked,
-                    category: classify(IntervalKind::Locked, None, &guard.work_apps).to_string(),
-                    app_id: None,
-                    title: None,
-                    window_id: None,
-                    workspace_id: None,
-                    project: None,
-                    start_ms: now_less_threshold(&guard),
-                }),
-                Phase::None => None,
-            }
-        };
-        if let Err(e) = write_current(conn, current.as_ref()) {
+        if let Err(e) = write_current(conn, self.current_row().as_ref()) {
             log::warn!("[activity/persist] sync failed: {e}");
         }
+    }
+
+    fn current_row(&self) -> Option<CurrentRow> {
+        let guard = self.state.lock_or_recover();
+        match &guard.phase {
+            Phase::Active(a) => Some(current_from_active(a, guard.log_titles, &guard.work_apps)),
+            Phase::Idle | Phase::Locked => {
+                let kind = if matches!(guard.phase, Phase::Idle) {
+                    IntervalKind::Idle
+                } else {
+                    IntervalKind::Locked
+                };
+                Some(CurrentRow {
+                    kind,
+                    category: classify(kind, None, &guard.work_apps).to_string(),
+                    app_id: None,
+                    title: None,
+                    window_id: None,
+                    workspace_id: None,
+                    project: None,
+                    start_ms: now_less_threshold(&guard),
+                })
+            }
+            Phase::None => None,
+        }
+    }
+
+    /// Commit the outgoing interval and its successor (or no current row)
+    /// together. A failed write must leave the previous mirror recoverable.
+    pub(crate) fn close_interval(&self, interval: &Interval) -> Result<()> {
+        let conn_guard = self.conn.lock_or_recover();
+        let Some(conn) = conn_guard.as_ref() else {
+            return Ok(());
+        };
+        let current = self.current_row();
+        let tx = conn.unchecked_transaction()?;
+        self.write_interval(&tx, interval)?;
+        write_current(&tx, current.as_ref())?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// On startup: any stale `current` row gets closed at `now_ms` and moved
@@ -289,13 +293,19 @@ impl Persist {
         let Some(conn) = conn_guard.as_ref() else {
             return;
         };
+        if let Err(e) = self.write_interval(conn, interval) {
+            log::warn!("[activity/persist] insert failed: {e}");
+        }
+    }
+
+    fn write_interval(&self, conn: &Connection, interval: &Interval) -> Result<()> {
         let (category, title) = {
             let guard = self.state.lock_or_recover();
             let category = classify(interval.kind, interval.app_id.as_deref(), &guard.work_apps);
             let title = interval.title.as_deref().filter(|_| guard.log_titles);
             (category, title)
         };
-        let result = conn.execute(
+        conn.execute(
             "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category, project)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![
@@ -309,10 +319,8 @@ impl Persist {
                 category,
                 interval.project,
             ],
-        );
-        if let Err(e) = result {
-            log::warn!("[activity/persist] insert failed: {e}");
-        }
+        )?;
+        Ok(())
     }
 
     /// Drop the current-row mirror (interval was closed and inserted).

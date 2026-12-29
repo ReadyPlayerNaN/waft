@@ -10,6 +10,11 @@ impl State {
         State { current: true, archived: 0 }
     }
 
+    action close(self) -> State {
+        require self.current;
+        State { current: false, archived: 1 }
+    }
+
     action recover(self) -> State {
         State { current: false, archived: 1 }
     }
@@ -20,7 +25,7 @@ impl State {
     }
 
     action next(self) -> State {
-        any { self.interrupted(), self.recover() }
+        any { self.close(), self.interrupted(), self.recover() }
     }
 
     fn exactly_once(self) -> Bool {

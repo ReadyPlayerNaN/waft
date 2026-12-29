@@ -33,7 +33,7 @@ done
 - `callbacks` registers another listener during dispatch. The traces exercise entity updates, action success, both error callbacks and disconnect. The new listener first runs on the next event.
 - `day_totals` compares work and non-work sessions starting before or at local midnight. The test reads the same counters from the open session and after closing it into SQLite at the same instant.
 
-- `interval_recovery` checks that retrying startup cannot archive an open row twice. A temporary SQLite trigger aborts the mirror deletion after insertion, then the test retries recovery with the trigger removed.
+- `interval_recovery` checks that an interrupted close or startup recovery leaves one recoverable copy. Temporary SQLite triggers fail either the history insert or the mirror deletion; recovery then runs with the trigger removed.
 
 - `title_policy` checks that disabling title logging clears the current row and that normal closure and restart respect the policy. Only title presence is traced.
 
