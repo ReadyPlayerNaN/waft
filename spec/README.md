@@ -8,13 +8,14 @@ spock spec/
 mkdir -p target
 export SPOCK_TRACE_DIR="$(mktemp -d "$PWD/target/spock.XXXXXXXX")"
 TMPDIR="$SPOCK_TRACE_DIR" cargo test --locked -p waft --lib daemon::spock
-for model in demand recovery actions; do
+for model in demand activation recovery actions; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
 ```
 
-- `demand` models two apps and one outstanding stop query, including resubscription during shutdown. `any_apps` proves subscriber protection and the last-unsubscribe rule for arbitrary app sets under those assumptions. The traces exercise stop consent and retry with one app, forcing the retry deadline due rather than measuring elapsed time.
+- `demand` models two apps and one outstanding stop query. `any_apps` proves subscriber protection, retry cancellation on renewed demand and the last-unsubscribe rule for arbitrary app sets under those assumptions. The traces exercise resubscription on both sides of a stop refusal with one app, forcing the retry deadline due rather than measuring elapsed time.
+- `activation` checks the first subscription to a hosted plugin. The trace observes the real plugin callback and the status subscriber's socket, stopping before processing the response to `CanStop`. A count of `-1` means no callback has been observed.
 - `recovery` follows one continuously observed URN across five crashes within one window. `spawned` means the daemon recorded a successful spawn, not that a replacement is ready. `signal` is the last notification seen by the client. The model ends at the breaker; it does not cover window rollover, later demand, or hosted backoff.
 - `actions` checks three request IDs, two exclusive pairs, completion and a zero timeout. The tests also check the commands and replies. `concurrency` checks reachability separately, since trace replay does not check branching properties.
 

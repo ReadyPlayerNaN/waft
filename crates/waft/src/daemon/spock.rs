@@ -31,10 +31,17 @@ impl Trace {
 }
 
 fn fixture() -> (WaftDaemon, Uuid, UnixStream) {
-    let dir = tempfile::tempdir().expect("test directory");
     let cache = PluginDiscoveryCache::test_provider(NAME, &[TYPE, "other"], &["mode:set", "set"]);
+    with_providers(cache, vec![])
+}
+
+fn with_providers(
+    cache: PluginDiscoveryCache,
+    hosted: Vec<waft_plugin_basics::BuiltinEntry>,
+) -> (WaftDaemon, Uuid, UnixStream) {
+    let dir = tempfile::tempdir().expect("test directory");
     let mut daemon =
-        WaftDaemon::with_cache(&dir.path().join("test.sock"), vec![], cache).expect("daemon");
+        WaftDaemon::with_cache(&dir.path().join("test.sock"), hosted, cache).expect("daemon");
     let (server, client) = UnixStream::pair().expect("socket pair");
     let (mut conn, _reader) = Connection::new(server);
     let id = conn.id;
@@ -63,7 +70,7 @@ async fn receive(client: &mut UnixStream) -> AppNotification {
         .expect("daemon reply")
 }
 
-async fn shutdown(name: &str, published: bool) {
+async fn shutdown(name: &str, published: bool, inputs: &[&str]) {
     let (mut d, app, _client) = fixture();
     let (plugin, mut commands) = connect(&mut d);
     if published {
@@ -98,61 +105,213 @@ async fn shutdown(name: &str, published: bool) {
     };
     assert!(commands.is_empty());
     trace.record("init", json!([]), snapshot(&d, !commands.is_empty()));
-    for (action, msg, count) in [
+    let mut asked = false;
+    for &step in inputs {
+        let (action, args) = match step {
+            "subscribe" | "unsubscribe" => {
+                let entity_type = TYPE.into();
+                let msg = if step == "subscribe" {
+                    AppMessage::Subscribe { entity_type }
+                } else {
+                    AppMessage::Unsubscribe { entity_type }
+                };
+                d.handle_app_message(app, msg).await.expect("subscription");
+                assert_eq!(
+                    commands.try_recv().expect("count"),
+                    PluginCommand::SubscriberCountChanged {
+                        entity_type: TYPE.into(),
+                        count: usize::from(step == "subscribe"),
+                    }
+                );
+                (step, json!(["alice"]))
+            }
+            "decline" | "accept" => {
+                assert!(asked, "no CanStop to answer");
+                let can_stop = step == "accept";
+                d.handle_plugin_message(plugin, PluginMessage::StopResponse { can_stop })
+                    .await
+                    .expect("answer");
+                asked = false;
+                ("answer", json!([can_stop]))
+            }
+            "deadline" => {
+                // Make the scheduled retry due without sleeping for 30 seconds.
+                d.pending_can_stops.get_mut(NAME).expect("retry").retry_at =
+                    tokio::time::Instant::now();
+                d.handle_can_stop_retries().await;
+                (step, json!([]))
+            }
+            _ => panic!("unknown demand input"),
+        };
+        if let Ok(command) = commands.try_recv() {
+            assert_eq!(command, PluginCommand::CanStop);
+            assert!(!asked, "duplicate stop probe");
+            asked = true;
+        }
+        trace.record(action, args, snapshot(&d, asked));
+        if step == "unsubscribe" || step == "deadline" {
+            assert!(asked, "missing fresh stop probe after {step}");
+        }
+    }
+    assert_eq!(d.compute_plugin_state(NAME), PluginState::Stopped);
+}
+
+#[tokio::test]
+async fn last_unsubscribe_before_first_update() {
+    shutdown(
+        "demand_empty",
+        false,
+        &["subscribe", "unsubscribe", "accept"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn last_unsubscribe_after_update_retries_declined_stop() {
+    shutdown(
+        "demand_published",
+        true,
+        &["subscribe", "unsubscribe", "decline", "deadline", "accept"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn demand_returns_before_stop_reply() {
+    shutdown(
+        "demand_before",
+        false,
+        &[
+            "subscribe",
+            "unsubscribe",
+            "subscribe",
+            "decline",
+            "unsubscribe",
+            "accept",
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn demand_returns_after_stop_reply() {
+    shutdown(
+        "demand_after",
+        false,
+        &[
+            "subscribe",
+            "unsubscribe",
+            "decline",
+            "subscribe",
+            "unsubscribe",
+            "accept",
+        ],
+    )
+    .await;
+}
+
+struct CountObserver(mpsc::Sender<usize>);
+
+#[async_trait::async_trait]
+impl waft_plugin::Plugin for CountObserver {
+    fn get_entities(&self) -> Vec<waft_plugin::Entity> {
+        vec![]
+    }
+    async fn handle_action(&self, _: Urn, _: String, _: Value) -> anyhow::Result<Value> {
+        unreachable!("no actions")
+    }
+    async fn handle_subscriber_count_changed(&self, ty: String, count: usize) {
+        assert_eq!(ty, TYPE);
+        self.0.try_send(count).expect("observe demand");
+    }
+}
+
+#[tokio::test]
+async fn hosted_activation_notifies_provider_and_observer() {
+    let (tx, mut counts) = mpsc::channel(4);
+    let entry = waft_plugin_basics::BuiltinEntry {
+        name: NAME.into(),
+        entity_types: vec![TYPE.into()],
+        description: NAME.into(),
+        exclusive_actions: vec![],
+        build: std::sync::Arc::new(move |_| {
+            let observer = CountObserver(tx.clone());
+            Box::pin(async move { Ok(Box::new(observer) as Box<dyn waft_plugin::Plugin>) })
+        }),
+    };
+    let mut cache = PluginDiscoveryCache::test_provider(NAME, &[], &[]);
+    cache.retain_plugins(|_| false);
+    let (mut d, app, mut client) = with_providers(cache, vec![entry]);
+    let mut trace = Trace::new("activation_hosted");
+    let mut reported = None;
+    let mut provider_count = None;
+    for (action, msg) in [
+        (
+            "init",
+            AppMessage::Subscribe {
+                entity_type: plugin_entity::ENTITY_TYPE.into(),
+            },
+        ),
         (
             "subscribe",
             AppMessage::Subscribe {
                 entity_type: TYPE.into(),
             },
-            1,
         ),
         (
             "unsubscribe",
             AppMessage::Unsubscribe {
                 entity_type: TYPE.into(),
             },
-            0,
         ),
     ] {
         d.handle_app_message(app, msg).await.expect("subscription");
-        assert_eq!(
-            commands.try_recv().expect("count"),
-            PluginCommand::SubscriberCountChanged {
+        d.send_app_notification(
+            app,
+            AppNotification::StatusComplete {
                 entity_type: TYPE.into(),
-                count
-            }
-        );
-        let asked = matches!(commands.try_recv(), Ok(PluginCommand::CanStop));
-        trace.record(action, json!(["alice"]), snapshot(&d, asked));
-        assert_eq!(asked, count == 0);
-    }
-    if published {
-        d.handle_plugin_message(plugin, PluginMessage::StopResponse { can_stop: false })
-            .await
-            .expect("decline stop");
-        trace.record("answer", json!([false]), snapshot(&d, !commands.is_empty()));
-        // Make the scheduled retry due without sleeping for 30 seconds.
-        d.pending_can_stops.get_mut(NAME).expect("retry").retry_at = tokio::time::Instant::now();
-        d.handle_can_stop_retries().await;
-        let asked = matches!(commands.try_recv(), Ok(PluginCommand::CanStop));
-        trace.record("deadline", json!([]), snapshot(&d, asked));
-        assert!(asked);
-    }
-    d.handle_plugin_message(plugin, PluginMessage::StopResponse { can_stop: true })
+            },
+        )
         .await
-        .expect("stop");
-    trace.record("answer", json!([true]), snapshot(&d, !commands.is_empty()));
-    assert_eq!(d.compute_plugin_state(NAME), PluginState::Stopped);
-}
-
-#[tokio::test]
-async fn last_unsubscribe_before_first_update() {
-    shutdown("demand_empty", false).await;
-}
-
-#[tokio::test]
-async fn last_unsubscribe_after_update_retries_declined_stop() {
-    shutdown("demand_published", true).await;
+        .expect("fence");
+        loop {
+            match receive(&mut client).await {
+                AppNotification::StatusComplete { .. } => break,
+                AppNotification::EntityUpdated { urn, data, .. } => {
+                    assert_eq!(urn, Urn::new("waft", plugin_entity::ENTITY_TYPE, NAME));
+                    reported = Some(
+                        serde_json::from_value::<PluginStatus>(data)
+                            .expect("status")
+                            .state,
+                    );
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        let connected = d.plugin_registry.connection_for_plugin(NAME).is_some();
+        if connected && let Ok(Some(count)) = timeout(Duration::from_secs(2), counts.recv()).await {
+            provider_count = Some(count);
+        }
+        let subscribers = d.app_registry.subscriber_count(TYPE);
+        trace.record(
+            action,
+            json!([]),
+            json!({
+                "subscribers": subscribers, "connected": connected,
+                "reported_running": reported == Some(PluginState::Running),
+                "provider_count": provider_count.map_or(-1, |n| n as i64),
+            }),
+        );
+        assert_eq!(
+            reported,
+            Some(if connected {
+                PluginState::Running
+            } else {
+                PluginState::Available
+            })
+        );
+        assert_eq!(provider_count, connected.then_some(subscribers));
+    }
 }
 
 async fn recovery(name: &str, inputs: &[&str], expected: &str) {

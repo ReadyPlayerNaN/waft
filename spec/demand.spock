@@ -19,6 +19,8 @@ impl State {
         Self {
             ..self,
             subscribers: self.subscribers | {a},
+            // Demand ends the previous idle period, including its retry timer.
+            retry: false,
         }
     }
 
@@ -65,8 +67,12 @@ impl State {
         (self.asked || self.retry || self.subscribers.len() != 0) ==> self.running
     }
 
+    fn retry_only_while_idle(self) -> Bool {
+        self.retry ==> (self.subscribers.len() == 0 && !self.asked)
+    }
+
     fn last_leaves(self, next: State) -> Bool {
-        (self.subscribers.len() != 0 && next.subscribers.len() == 0) ==> (next.asked || next.retry)
+        (self.subscribers.len() != 0 && next.subscribers.len() == 0) ==> next.asked
     }
 
     fn stopped(self) -> Bool {
@@ -78,7 +84,10 @@ model demand {
     type App = {alice, bob};
     init = State::init;
     next = State::next;
-    invariants = [State::protected];
+    invariants = [
+        State::protected,
+        State::retry_only_while_idle,
+    ];
     step_properties = [State::last_leaves];
     terminal = State::stopped;
     expect = ok;
@@ -87,7 +96,10 @@ model demand {
 model any_apps {
     init = State::init;
     next = State::next;
-    invariants = [State::protected];
+    invariants = [
+        State::protected,
+        State::retry_only_while_idle,
+    ];
     step_properties = [State::last_leaves];
     deadlock = false;
     expect = ok;

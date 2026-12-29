@@ -371,7 +371,7 @@ impl WaftDaemon {
     /// Start one in-process hosted plugin: virtual connection + supervised
     /// runtime monitor.
     fn start_hosted_plugin(&mut self, name: &str) {
-        let Some(entry) = self.hosted.get(name) else {
+        let Some(entry) = self.hosted.get(name).cloned() else {
             return;
         };
         let conn_id = Uuid::new_v4();
@@ -384,14 +384,14 @@ impl WaftDaemon {
             cmd_tx,
         );
         self.connections.insert(conn_id, conn);
-        // In-process connections are born identified (kind = Plugin), so the
-        // legacy identify path never runs for them — register the identity
-        // here, exactly as identify would.
-        self.plugin_registry.register(name.to_string(), conn_id);
+        // Hosted connections skip the socket handshake but need the same
+        // initial demand and lifecycle notifications, including on restart.
+        self.register_plugin(name, conn_id);
+        self.emit_plugin_status(name);
         let monitor = crate::plugin_host::host_monitor(
             name.to_string(),
             conn_id,
-            entry.clone(),
+            entry,
             cmd_rx,
             self.event_tx.clone(),
         );
@@ -543,11 +543,8 @@ impl WaftDaemon {
 
         if hello.role == PeerRole::Plugin {
             let plugin_name = hello.plugin_name.expect("checked above");
-            self.plugin_registry.register(plugin_name.clone(), conn_id);
-            self.stopped_plugins.remove(&plugin_name);
-            self.send_initial_subscriber_counts_to_plugin(&plugin_name, conn_id)
-                .await;
-            self.emit_plugin_status(&plugin_name).await;
+            self.register_plugin(&plugin_name, conn_id);
+            self.emit_plugin_status(&plugin_name);
         }
         Ok(())
     }
@@ -584,14 +581,10 @@ impl WaftDaemon {
                     name: plugin_name.clone(),
                 };
             }
-            self.plugin_registry.register(plugin_name.clone(), conn_id);
-            // Clear stopped state since the plugin is now running
-            self.stopped_plugins.remove(&plugin_name);
-            self.send_initial_subscriber_counts_to_plugin(&plugin_name, conn_id)
-                .await;
+            self.register_plugin(&plugin_name, conn_id);
             let result = self.handle_plugin_message(conn_id, msg).await;
             // Emit updated plugin-status (now Running)
-            self.emit_plugin_status(&plugin_name).await;
+            self.emit_plugin_status(&plugin_name);
             return result;
         }
 
@@ -664,7 +657,20 @@ impl WaftDaemon {
         notification: AppNotification,
         control: bool,
     ) -> Result<(), ConnectionError> {
-        let adapted = match notification {
+        let adapted = self.adapt_app_notification(conn_id, notification);
+        match self.connections.get(&conn_id) {
+            Some(conn) if control => conn.send_control(&adapted).await,
+            Some(conn) => conn.send(&adapted).await,
+            None => Err(ConnectionError::Closed),
+        }
+    }
+
+    fn adapt_app_notification(
+        &self,
+        conn_id: Uuid,
+        notification: AppNotification,
+    ) -> AppNotification {
+        match notification {
             AppNotification::EntityUpdated {
                 urn,
                 entity_type,
@@ -705,12 +711,6 @@ impl WaftDaemon {
                 }
             }
             other => other,
-        };
-
-        match self.connections.get(&conn_id) {
-            Some(conn) if control => conn.send_control(&adapted).await,
-            Some(conn) => conn.send(&adapted).await,
-            None => Err(ConnectionError::Closed),
         }
     }
 
@@ -901,6 +901,14 @@ impl WaftDaemon {
             AppMessage::Subscribe { entity_type } => {
                 self.app_registry.subscribe(entity_type.clone(), conn_id);
                 debug!("app {conn_id} subscribed to {entity_type}");
+
+                // A retry belongs to one idle period. A later last unsubscribe
+                // must probe immediately, not wait out the previous countdown.
+                if !self.pending_can_stops.is_empty() {
+                    for name in self.providers_for_entity_type(&entity_type) {
+                        self.pending_can_stops.remove(&name);
+                    }
+                }
 
                 self.broadcast_subscriber_count_for_entity_type(&entity_type)
                     .await;
@@ -1250,8 +1258,10 @@ impl WaftDaemon {
         }
     }
 
-    /// Send initial subscriber counts for all entity types a plugin provides.
-    async fn send_initial_subscriber_counts_to_plugin(&self, plugin_name: &str, conn_id: Uuid) {
+    /// Register a connection and queue current demand before any live changes.
+    fn register_plugin(&mut self, plugin_name: &str, conn_id: Uuid) {
+        self.plugin_registry.register(plugin_name.to_owned(), conn_id);
+        self.stopped_plugins.remove(plugin_name);
         let entity_types = self.entity_types_for_plugin(plugin_name);
         let Some(conn) = self.connections.get(&conn_id) else {
             return;
@@ -1259,13 +1269,10 @@ impl WaftDaemon {
 
         for entity_type in entity_types {
             let count = self.app_registry.subscriber_count(&entity_type);
-            if let Err(e) = conn
-                .send(&PluginCommand::SubscriberCountChanged {
-                    entity_type: entity_type.clone(),
-                    count,
-                })
-                .await
-            {
+            if let Err(e) = conn.send_batch([PluginCommand::SubscriberCountChanged {
+                entity_type: entity_type.clone(),
+                count,
+            }]) {
                 warn!(
                     "failed to send initial SubscriberCountChanged({entity_type}, {count}) to {plugin_name}: {e}"
                 );
@@ -1295,13 +1302,10 @@ impl WaftDaemon {
         }
     }
 
-    /// Check if any plugin providing this entity type now has zero subscribers.
-    /// If so, send CanStop to that plugin.
-    async fn check_can_stop_for_entity_type(&mut self, entity_type: &str) {
+    fn providers_for_entity_type(&self, entity_type: &str) -> HashSet<String> {
         // A provider can be idle before its first update or after removing
         // its last entity. Keep the cache fallback for undiscovered plugins.
-        let plugin_names: HashSet<String> = self
-            .plugin_spawner
+        self.plugin_spawner
             .all_plugins()
             .into_iter()
             .filter(|(_, types)| types.iter().any(|ty| ty == entity_type))
@@ -1312,9 +1316,12 @@ impl WaftDaemon {
                     .filter(|e| e.entity_type == entity_type)
                     .map(|e| e.urn.plugin().to_string()),
             )
-            .collect();
+            .collect()
+    }
 
-        for plugin_name in plugin_names {
+    /// Ask idle providers to stop after the last subscriber leaves.
+    async fn check_can_stop_for_entity_type(&mut self, entity_type: &str) {
+        for plugin_name in self.providers_for_entity_type(entity_type) {
             // Skip if already pending a CanStop
             if self.pending_can_stops.contains_key(&plugin_name) {
                 continue;
@@ -1522,7 +1529,7 @@ impl WaftDaemon {
 
         // Emit updated plugin-status for the disconnected plugin
         if let Some(ref name) = plugin_name {
-            self.emit_plugin_status(name).await;
+            self.emit_plugin_status(name);
         }
     }
 
@@ -1544,7 +1551,7 @@ impl WaftDaemon {
     }
 
     /// Build and broadcast a plugin-status entity for a single plugin.
-    async fn emit_plugin_status(&self, plugin_name: &str) {
+    fn emit_plugin_status(&self, plugin_name: &str) {
         let state = self.compute_plugin_state(plugin_name);
         let entity_types: Vec<String> = self
             .plugin_spawner
@@ -1577,9 +1584,8 @@ impl WaftDaemon {
 
         let subscribers = self.app_registry.subscribers(plugin_entity::ENTITY_TYPE);
         for app_id in subscribers {
-            if let Err(e) = self
-                .send_app_notification(app_id, notification.clone())
-                .await
+            if let Some(conn) = self.connections.get(&app_id)
+                && let Err(e) = conn.send_batch([self.adapt_app_notification(app_id, notification.clone())])
             {
                 warn!("failed to send plugin-status to {app_id}: {e}");
             }

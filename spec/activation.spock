@@ -1,0 +1,49 @@
+// An app already observing plugin-status subscribes to an on-demand
+// provider. Observe each step after the plugin's demand callback settles.
+struct State {
+    subscribers: 0..=1,
+    connected: Bool,
+    reported_running: Bool,
+    provider_count: Int,
+}
+
+impl State {
+    action init() -> State {
+        State { subscribers: 0, connected: false, reported_running: false, provider_count: -1 }
+    }
+
+    action subscribe(self) -> State {
+        require !self.connected;
+        State { subscribers: 1, connected: true, reported_running: true, provider_count: 1 }
+    }
+
+    action unsubscribe(self) -> State {
+        require self.subscribers == 1;
+        Self {
+            ..self,
+            subscribers: 0,
+            provider_count: 0,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.subscribe(), self.unsubscribe() }
+    }
+
+    fn consistent(self) -> Bool {
+        self.connected == self.reported_running
+        && (self.connected ==> self.provider_count == self.subscribers)
+    }
+
+    fn idle(self) -> Bool {
+        self.connected && self.subscribers == 0
+    }
+}
+
+model activation {
+    init = State::init;
+    next = State::next;
+    invariants = [State::consistent];
+    terminal = State::idle;
+    expect = ok;
+}
