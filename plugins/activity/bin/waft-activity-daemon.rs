@@ -473,8 +473,8 @@ fn spawn_config_watch(
                     // Propagate the other watched fields live, mirroring
                     // what the action handlers do on direct edits:
                     // threshold re-arms the wayland idle timer, retention
-                    // prunes immediately, titles/work-apps feed the next
-                    // interval close.
+                    // prunes immediately, disabling titles clears the mirror.
+                    let clear_title;
                     {
                         let mut st = state.lock_or_recover();
                         if st.idle_threshold_s != cfg.idle_threshold_s {
@@ -486,9 +486,8 @@ fn spawn_config_watch(
                             let _ =
                                 idle_tx.send(idle::IdleCommand::SetThreshold(cfg.idle_threshold_s));
                         }
-                        if st.log_titles != cfg.log_titles {
-                            st.log_titles = cfg.log_titles;
-                        }
+                        clear_title = st.log_titles && !cfg.log_titles;
+                        st.log_titles = cfg.log_titles;
                         if st.work_apps != cfg.work_apps {
                             st.work_apps = cfg.work_apps.clone();
                         }
@@ -503,6 +502,10 @@ fn spawn_config_watch(
                                 cfg.retention_days
                             );
                         }
+                    }
+
+                    if clear_title {
+                        persist.sync_current();
                     }
 
                     // Project list entity may have changed even when no

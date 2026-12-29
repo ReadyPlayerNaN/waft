@@ -5,6 +5,46 @@ use serde_json::json;
 #[path = "../../../../../spec/trace.rs"]
 mod trace;
 
+#[test]
+fn failed_panel_replacement_preserves_last_commit() {
+    let dir = tempfile::tempdir().expect("panel directory");
+    let path = dir.path().join("panel.db");
+    let mut db = open(&path).expect("open");
+    let mut trace = trace::Trace::new("atomic_panel_retry");
+    let mut observe = |db: &Connection, action| {
+        let ids: Vec<_> = load_panel(db)
+            .expect("read")
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        trace.record(action, json!([]), json!({"ids":ids}));
+        ids
+    };
+    let rows: Vec<_> = (1..=3)
+        .map(|id| {
+            let n = crate::tests::make_notification(id);
+            let mut state = State::new();
+            let i18n = waft_i18n::I18n::new(&[("en-US", "")]);
+            process_op(&mut state, NotificationOp::Ingress(Box::new(n)), &i18n);
+            snapshot_panel(&mut state).pop().expect("persisted row")
+        })
+        .collect();
+    write_panel(&db, &rows[..2]).expect("seed");
+    assert_eq!(observe(&db, "init"), [1, 2]);
+    db.execute_batch(
+        "CREATE TEMP TRIGGER fail_second BEFORE INSERT ON panel_notifications
+        WHEN NEW.position = 1 BEGIN SELECT RAISE(ABORT, 'fixture interruption'); END;",
+    )
+    .expect("inject failure");
+    let error = write_panel(&db, &rows[1..]).expect_err("second insert must fail");
+    assert!(error.to_string().contains("fixture interruption"));
+    drop(db);
+    db = open(&path).expect("restart");
+    assert_eq!(observe(&db, "interrupted"), [1, 2]);
+    write_panel(&db, &rows[1..]).expect("retry");
+    assert_eq!(observe(&db, "commit"), [2, 3]);
+}
+
 fn replay(name: &str, inputs: &[(&str, u64)]) {
     let dir = tempfile::tempdir().expect("panel directory");
     let path = dir.path().join("panel.db");

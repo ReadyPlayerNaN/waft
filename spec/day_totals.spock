@@ -1,0 +1,56 @@
+// Query at five seconds past local midnight. A session begins either
+// 60 seconds before midnight or at midnight. Closing it at the same
+// instant must not change its contribution to either counter.
+struct State {
+    active: Int,
+    work: Int,
+    open: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { active: 0, work: 0, open: false }
+    }
+
+    action begin(self, before_midnight: Bool, working: Bool) -> State {
+        require !self.open && self.active == 0;
+        let start = if before_midnight { -60 } else { 0 };
+        let duration = 5 - (if start < 0 { 0 } else { start });
+        State { active: duration, work: if working { duration } else { 0 }, open: true }
+    }
+
+    action finish(self) -> State {
+        require self.open;
+        Self {
+            ..self,
+            open: false,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any prior: Bool {
+                any working: Bool {
+                    self.begin(prior, working)
+                }
+            },
+            self.finish(),
+        }
+    }
+
+    fn clipped(self) -> Bool {
+        0 <= self.work && self.work <= self.active && self.active <= 5
+    }
+
+    fn closed(self) -> Bool {
+        self.active > 0 && !self.open
+    }
+}
+
+model day_totals {
+    init = State::init;
+    next = State::next;
+    invariants = [State::clipped];
+    terminal = State::closed;
+    expect = ok;
+}

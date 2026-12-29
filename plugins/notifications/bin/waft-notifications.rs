@@ -330,9 +330,13 @@ fn main() -> Result<()> {
                         ttl_wake_for_ingress.notify_one();
                     }
                     IngressEvent::CloseNotification { id } => {
-                        {
-                            let mut guard = ingress_state.lock_or_recover();
-                            process_op(&mut guard, NotificationOp::NotificationRetract(id as u64), i18n());
+                        let removed = process_op(
+                            &mut ingress_state.lock_or_recover(),
+                            NotificationOp::NotificationRetract(id as u64),
+                            i18n(),
+                        );
+                        if !removed {
+                            continue;
                         }
                         ingress_persistence.sync();
                         if ingress_outbound_tx

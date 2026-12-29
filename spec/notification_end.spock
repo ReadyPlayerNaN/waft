@@ -1,0 +1,57 @@
+// One non-resident notification. After the first terminal operation,
+// delayed commands must not emit another close or revive its action.
+struct State {
+    visible: Bool,
+    closes: 0..=1,
+    invoked: 0..=1,
+}
+
+impl State {
+    action init() -> State {
+        State { visible: true, closes: 0, invoked: 0 }
+    }
+
+    fn end(self, invoke: Bool) -> State {
+        if self.visible {
+            State { visible: false, closes: 1, invoked: if invoke { 1 } else { 0 } }
+        } else {
+            self
+        }
+    }
+
+    action expire(self) -> State {
+        self.end(false)
+    }
+
+    action dismiss(self) -> State {
+        self.end(false)
+    }
+
+    action retract(self) -> State {
+        self.end(false)
+    }
+
+    action invoke(self) -> State {
+        self.end(true)
+    }
+
+    action next(self) -> State {
+        any { self.expire(), self.dismiss(), self.retract(), self.invoke() }
+    }
+
+    fn consistent(self) -> Bool {
+        self.visible == (self.closes == 0) && self.invoked <= self.closes
+    }
+
+    fn final_signal(self, next: State) -> Bool {
+        !self.visible ==> next == self
+    }
+}
+
+model notification_end {
+    init = State::init;
+    next = State::next;
+    invariants = [State::consistent];
+    step_properties = [State::final_signal];
+    expect = ok;
+}

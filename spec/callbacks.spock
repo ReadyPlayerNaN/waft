@@ -1,0 +1,39 @@
+// An existing listener registers another listener on its first call.
+// A dispatch uses the listeners present at entry, even under reentrancy.
+struct State {
+    original: 0..=2,
+    added: 0..=1,
+    registered: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { original: 0, added: 0, registered: false }
+    }
+
+    action dispatch(self) -> State {
+        require self.original < 2;
+        State {
+            original: self.original + 1,
+            added: if self.registered { self.added + 1 } else { self.added },
+            registered: true,
+        }
+    }
+
+    fn consistent(self) -> Bool {
+        self.registered == (self.original > 0)
+        && self.added == (if self.original == 2 { 1 } else { 0 })
+    }
+
+    fn done(self) -> Bool {
+        self.original == 2
+    }
+}
+
+model callbacks {
+    init = State::init;
+    next = State::dispatch;
+    invariants = [State::consistent];
+    terminal = State::done;
+    expect = ok;
+}

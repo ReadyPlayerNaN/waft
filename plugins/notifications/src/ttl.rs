@@ -45,34 +45,32 @@ pub async fn run_ttl_expiration(
                     }
                 }
 
-                // Expire notifications that have passed their TTL
-                let expired_ids = collect_expired(&state);
-                if !expired_ids.is_empty() {
-                    debug!(
-                        "[notifications/ttl] Expiring {} notifications",
-                        expired_ids.len()
-                    );
-                    let changed = {
-                        let mut guard = state.lock_or_recover();
-                        process_op(&mut guard, NotificationOp::TtlExpiry(expired_ids.clone()), i18n)
-                    };
-                    if changed {
-                        // Report expiration to the senders per the spec.
-                        for id in expired_ids {
-                            if outbound_tx
-                                .send(OutboundEvent::NotificationClosed {
-                                    id: id as u32,
-                                    reason: close_reasons::EXPIRED,
-                                })
-                                .is_err()
-                            {
-                                log::warn!("[notifications/ttl] outbound channel closed");
-                            }
-                        }
-                        persistence.sync();
-                        notifier.notify();
+                // Select and remove under one lock: a concurrent dismissal
+                // must not also be reported as expired by this batch.
+                let expired_ids = {
+                    let mut guard = state.lock_or_recover();
+                    let ids = collect_expired(&guard);
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    process_op(&mut guard, NotificationOp::TtlExpiry(ids.clone()), i18n);
+                    ids
+                };
+                debug!("[notifications/ttl] Expiring {} notifications", expired_ids.len());
+                for id in expired_ids {
+                    if outbound_tx
+                        .send(OutboundEvent::NotificationClosed {
+                            id: id as u32,
+                            reason: close_reasons::EXPIRED,
+                        })
+                        .is_err()
+                    {
+                        log::warn!("[notifications/ttl] outbound channel closed");
+                        break;
                     }
                 }
+                persistence.sync();
+                notifier.notify();
             }
             None => {
                 // No notifications with TTL; wait for wake signal
@@ -122,8 +120,7 @@ fn compute_next_deadline(state: &Arc<StdMutex<State>>) -> Option<Instant> {
 }
 
 /// Collect IDs of notifications whose TTL has expired.
-fn collect_expired(state: &Arc<StdMutex<State>>) -> Vec<u64> {
-    let guard = state.lock_or_recover();
+fn collect_expired(guard: &State) -> Vec<u64> {
 
     let now = SystemTime::now();
     let mut expired = Vec::new();
@@ -221,7 +218,7 @@ mod tests {
                 test_i18n(),
             );
         }
-        let expired = collect_expired(&state);
+        let expired = collect_expired(&state.lock_or_recover());
         assert!(expired.is_empty());
     }
 
@@ -237,7 +234,7 @@ mod tests {
                 test_i18n(),
             );
         }
-        let expired = collect_expired(&state);
+        let expired = collect_expired(&state.lock_or_recover());
         assert!(expired.is_empty());
     }
 
@@ -256,7 +253,7 @@ mod tests {
                 *ts = SystemTime::now() - Duration::from_secs(10);
             }
         }
-        let expired = collect_expired(&state);
+        let expired = collect_expired(&state.lock_or_recover());
         assert_eq!(expired, vec![1]);
     }
 }

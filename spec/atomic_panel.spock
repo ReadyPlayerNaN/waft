@@ -1,0 +1,34 @@
+// After a failed panel replacement and restart, only the previous
+// complete snapshot may be visible. A successful retry replaces it.
+struct State {
+    ids: Seq<Int>,
+}
+
+impl State {
+    action init() -> State {
+        State { ids: [1, 2] }
+    }
+
+    action interrupted(self) -> State {
+        self
+    }
+
+    action commit(self) -> State {
+        State { ids: [2, 3] }
+    }
+
+    action next(self) -> State {
+        any { self.interrupted(), self.commit() }
+    }
+
+    fn whole(self) -> Bool {
+        self.ids == [1, 2] || self.ids == [2, 3]
+    }
+}
+
+model atomic_panel {
+    init = State::init;
+    next = State::next;
+    invariants = [State::whole];
+    expect = ok;
+}

@@ -101,7 +101,8 @@ impl EntityStore {
             }
             AppNotification::ActionSuccess { action_id, data } => {
                 log::debug!("[entity-store] action {action_id} succeeded");
-                for cb in self.action_success_callbacks.borrow().iter() {
+                let callbacks = self.action_success_callbacks.borrow().clone();
+                for cb in callbacks {
                     cb(action_id, data.clone());
                 }
             }
@@ -113,10 +114,13 @@ impl EntityStore {
                 log::warn!("[entity-store] action {action_id} failed: {error}");
                 let details = error_details
                     .unwrap_or_else(|| waft_protocol::error::ProtocolError::action(error.clone()));
-                for cb in self.action_error_details_callbacks.borrow().iter() {
+                // Snapshot both lists before invoking either kind of listener.
+                let detailed = self.action_error_details_callbacks.borrow().clone();
+                let callbacks = self.action_error_callbacks.borrow().clone();
+                for cb in detailed {
                     cb(action_id, details.clone());
                 }
-                for cb in self.action_error_callbacks.borrow().iter() {
+                for cb in callbacks {
                     cb(action_id, error.clone());
                 }
             }
@@ -356,8 +360,10 @@ impl EntityStore {
     }
 
     fn notify_type(&self, entity_type: &str) {
-        let subscribers = self.subscribers.borrow();
-        if let Some(callbacks) = subscribers.get(entity_type) {
+        // A callback can register another listener. Release the map borrow
+        // first and let new listeners join on the next notification.
+        let callbacks = self.subscribers.borrow().get(entity_type).cloned();
+        if let Some(callbacks) = callbacks {
             for cb in callbacks {
                 cb();
             }
@@ -370,6 +376,9 @@ impl Default for EntityStore {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

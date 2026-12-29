@@ -1,0 +1,36 @@
+// One mirrored interval. Moving it to history either commits both changes
+// or leaves the original mirror available for a later startup to retry.
+struct State {
+    current: Bool,
+    archived: 0..=1,
+}
+
+impl State {
+    action init() -> State {
+        State { current: true, archived: 0 }
+    }
+
+    action recover(self) -> State {
+        State { current: false, archived: 1 }
+    }
+
+    action interrupted(self) -> State {
+        require self.current;
+        self
+    }
+
+    action next(self) -> State {
+        any { self.interrupted(), self.recover() }
+    }
+
+    fn exactly_once(self) -> Bool {
+        self.current == (self.archived == 0)
+    }
+}
+
+model interval_recovery {
+    init = State::init;
+    next = State::next;
+    invariants = [State::exactly_once];
+    expect = ok;
+}

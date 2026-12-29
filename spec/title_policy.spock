@@ -1,0 +1,58 @@
+// One active interval with a synthetic window title. Disabling recording
+// clears the mirror. Boot may load a different policy than the last flush.
+struct State {
+    logging: Bool,
+    mirrored: Bool,
+    archived: Bool,
+    finished: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { logging: true, mirrored: true, archived: false, finished: false }
+    }
+
+    action disable(self) -> State {
+        require !self.finished && self.logging;
+        Self {
+            ..self,
+            logging: false,
+            mirrored: false,
+        }
+    }
+
+    action close(self) -> State {
+        require !self.finished;
+        Self {
+            ..self,
+            mirrored: false,
+            archived: self.logging,
+            finished: true,
+        }
+    }
+
+    action recover(self, logging: Bool) -> State {
+        require !self.finished;
+        State { logging, mirrored: false, archived: logging && self.mirrored, finished: true }
+    }
+
+    action next(self) -> State {
+        any { self.disable(), self.close(), self.recover(true), self.recover(false) }
+    }
+
+    fn private(self) -> Bool {
+        !self.logging ==> (!self.mirrored && !self.archived)
+    }
+
+    fn done(self) -> Bool {
+        self.finished
+    }
+}
+
+model title_policy {
+    init = State::init;
+    next = State::next;
+    invariants = [State::private];
+    terminal = State::done;
+    expect = ok;
+}

@@ -16,7 +16,7 @@ pub struct ActivityConfig {
     /// Idle threshold in seconds before the session counts as idle.
     #[serde(default = "default_idle_threshold")]
     pub idle_threshold_s: u64,
-    /// Whether window title changes start a new segment. Titles are logged.
+    /// Store window titles and start a new segment when the title changes.
     #[serde(default = "default_true")]
     pub log_titles: bool,
     /// How many days of log to keep.

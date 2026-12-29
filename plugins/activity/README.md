@@ -19,8 +19,7 @@ Three event-driven sources feed a small state machine; every state transition
 closes the previous interval and opens the next one:
 
 - **Focus + titles** — its own `niri msg --json event-stream` connection.
-  Window title changes start a new segment (essential for telling tasks apart
-  inside one app).
+  When `log_titles` is enabled, window title changes start a new segment.
 - **Idle** — the `ext_idle_notify_v1` Wayland protocol. The plugin arms an
   `ext_idle_notification_v1` with the configured threshold and reacts to
   `Idled`/`Resumed` events. Note: compositors do not re-emit `Idled` for a
@@ -56,10 +55,14 @@ plugin actions used by the settings page and persist automatically:
 ```toml
 enabled = false          # opt-in; nothing records while false
 idle_threshold_s = 300   # seconds without input before the session counts as idle (30-3600)
-log_titles = true        # title changes start a new segment
+log_titles = true        # store window titles and segment on title changes
 retention_days = 30      # older intervals are pruned (1-3650)
 work_apps = []           # app_ids whose active time counts as "work" instead of "other"
 ```
+
+Setting `log_titles = false` clears the open interval's stored title and writes
+`NULL` titles when intervals close or recover after a restart. This does not
+rewrite earlier history or hide the current title from live status consumers.
 
 `work_apps` entries are matched against the focused window's `app_id`
 (exactly as niri reports it, e.g. `"alacritty"`). The category is decided
@@ -74,7 +77,7 @@ Edit it in Waft Settings → Activity, or via the `add-work-app` /
 | `toggle`              | none                          | Flip recording on/off (overview tile)   |
 | `set-enabled`         | `enabled: bool`               | Start/stop recording                    |
 | `set-idle-threshold`  | `seconds: u64`                | Change idle threshold, re-arm monitor   |
-| `set-log-titles`      | `log_titles: bool`            | Toggle title segmentation               |
+| `set-log-titles`      | `log_titles: bool`            | Toggle title recording and segmentation               |
 | `set-retention-days`  | `days: u64`                   | Change retention, prune immediately     |
 | `add-work-app`        | `app_id: string`              | Classify an app as work                 |
 | `remove-work-app`     | `app_id: string`              | Remove the work classification          |

@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use chrono::{Datelike, Local, TimeZone};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use waft_plugin::StateLocker;
 
 use super::state::{ActiveSession, Interval, IntervalKind, Phase, State};
@@ -221,6 +221,12 @@ impl Persist {
     /// Mirror the in-progress interval into the `current` table. Called
     /// periodically; a crash then loses at most one flush window.
     pub fn sync_current(&self) {
+        // Serialize the snapshot with the write so an older flush cannot
+        // restore a title after the settings change has cleared it.
+        let conn_guard = self.conn.lock_or_recover();
+        let Some(conn) = conn_guard.as_ref() else {
+            return;
+        };
         let current = {
             let guard = self.state.lock_or_recover();
             match &guard.phase {
@@ -257,10 +263,6 @@ impl Persist {
                 Phase::None => None,
             }
         };
-        let conn_guard = self.conn.lock_or_recover();
-        let Some(conn) = conn_guard.as_ref() else {
-            return;
-        };
         if let Err(e) = write_current(conn, current.as_ref()) {
             log::warn!("[activity/persist] sync failed: {e}");
         }
@@ -273,7 +275,8 @@ impl Persist {
         let Some(conn) = conn_guard.as_ref() else {
             return;
         };
-        if let Err(e) = recover_current(conn, now_ms) {
+        let log_titles = self.state.lock_or_recover().log_titles;
+        if let Err(e) = recover_current(conn, now_ms, log_titles) {
             log::warn!("[activity/persist] recovery failed: {e}");
         }
     }
@@ -282,13 +285,15 @@ impl Persist {
     /// from the current work-app list; changing the list later does not
     /// reclassify history.
     pub fn insert_interval(&self, interval: &Interval) {
-        let category = {
-            let guard = self.state.lock_or_recover();
-            classify(interval.kind, interval.app_id.as_deref(), &guard.work_apps)
-        };
         let conn_guard = self.conn.lock_or_recover();
         let Some(conn) = conn_guard.as_ref() else {
             return;
+        };
+        let (category, title) = {
+            let guard = self.state.lock_or_recover();
+            let category = classify(interval.kind, interval.app_id.as_deref(), &guard.work_apps);
+            let title = interval.title.as_deref().filter(|_| guard.log_titles);
+            (category, title)
         };
         let result = conn.execute(
             "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category, project)
@@ -296,7 +301,7 @@ impl Persist {
             rusqlite::params![
                 kind_str(interval.kind),
                 interval.app_id,
-                interval.title,
+                title,
                 interval.window_id,
                 interval.workspace_id.map(|w| w as i64),
                 interval.start_ms,
@@ -374,7 +379,12 @@ impl Persist {
                     None => true,
                     Some(cat) => classify(IntervalKind::Active, Some(&a.app_id), &guard.work_apps) == cat,
                 };
-                if matches { (now_ms - a.start_ms).max(0) } else { 0 }
+                if matches {
+                    // Apply the same midnight boundary as the closed rows.
+                    (now_ms - a.start_ms.max(day_start)).max(0)
+                } else {
+                    0
+                }
             }
             _ => 0,
         };
@@ -444,8 +454,11 @@ fn write_current(conn: &Connection, current: Option<&CurrentRow>) -> Result<()> 
     Ok(())
 }
 
-fn recover_current(conn: &Connection, now_ms: i64) -> Result<()> {
-    let row = conn.query_row(
+fn recover_current(conn: &Connection, now_ms: i64, log_titles: bool) -> Result<()> {
+    // Archival and mirror removal must commit together. Otherwise an
+    // interrupted recovery can count the same interval on every retry.
+    let tx = conn.unchecked_transaction()?;
+    let row = tx.query_row(
         "SELECT kind, app_id, title, window_id, workspace_id, start_ms, category, project FROM current WHERE id = 1",
         [],
         |row| {
@@ -461,16 +474,17 @@ fn recover_current(conn: &Connection, now_ms: i64) -> Result<()> {
             })
         },
     );
-    let Ok(row) = row else {
+    let Some(row) = row.optional()? else {
         return Ok(()); // nothing open
     };
     let end = row.start_ms.max(now_ms);
-    conn.execute(
+    tx.execute(
         "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category, project)
-         SELECT kind, app_id, title, window_id, workspace_id, start_ms, ?1, category, project FROM current WHERE id = 1",
-        [end],
+         SELECT kind, app_id, CASE WHEN ?2 THEN title END, window_id, workspace_id, start_ms, ?1, category, project FROM current WHERE id = 1",
+        rusqlite::params![end, log_titles],
     )?;
-    conn.execute("DELETE FROM current WHERE id = 1", [])?;
+    tx.execute("DELETE FROM current WHERE id = 1", [])?;
+    tx.commit()?;
     log::info!(
         "[activity/persist] recovered open {} interval from boot",
         row.kind.as_str()
@@ -663,7 +677,7 @@ mod tests {
         };
         write_current(&conn, Some(&row)).expect("upsert");
         write_current(&conn, Some(&row)).expect("upsert again");
-        recover_current(&conn, 9000).expect("recover");
+        recover_current(&conn, 9000, true).expect("recover");
         let (count, end): (i64, i64) = conn
             .query_row("SELECT COUNT(*), MAX(end_ms) FROM intervals", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))

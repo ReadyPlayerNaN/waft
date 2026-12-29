@@ -207,11 +207,13 @@ impl NotificationsPlugin {
     pub fn process_close(&self, id: u32) {
         {
             let mut guard = self.state.lock_or_recover();
-            process_op(
+            if !process_op(
                 &mut guard,
                 NotificationOp::NotificationRetract(id as u64),
                 self.i18n,
-            );
+            ) {
+                return;
+            }
         }
         self.persistence.sync();
         // Emit the close signal on the D-Bus side
@@ -473,61 +475,37 @@ impl Plugin for NotificationsPlugin {
                 info!("[notifications] recording toggled to {new_active}");
             }
 
-            ("notification", "dismiss") => {
+            ("notification", "dismiss" | "expire") => {
                 let id: u64 = entity_id
                     .parse()
                     .map_err(|e| anyhow::anyhow!("invalid notification id: {e}"))?;
 
-                {
-                    let mut guard = self.state.lock_or_recover();
-                    process_op(
-                        &mut guard,
-                        NotificationOp::NotificationDismiss(id),
-                        self.i18n,
-                    );
-                }
-                self.persistence.sync();
-
-                if self
-                    .outbound_tx
-                    .send(OutboundEvent::NotificationClosed {
-                        id: id as u32,
-                        reason: close_reasons::DISMISSED_BY_USER,
-                    })
-                    .is_err()
-                {
-                    warn!("[notifications] outbound channel closed on dismiss");
-                }
-            }
-
-            ("notification", "expire") => {
-                let id: u64 = entity_id
-                    .parse()
-                    .map_err(|e| anyhow::anyhow!("invalid notification id: {e}"))?;
-
-                let mut guard = self.state.lock_or_recover();
-                if guard.get_notification(&id).is_none() {
-                    debug!("[notifications] expire: notification {id} already gone, skip");
-                    return Ok(serde_json::Value::Null);
-                }
-
-                process_op(
-                    &mut guard,
+                // Only the operation that removed the notification owns the
+                // close signal. A late toast or panel action is a no-op.
+                let removed = process_op(
+                    &mut self.state.lock_or_recover(),
                     NotificationOp::NotificationDismiss(id),
                     self.i18n,
                 );
-                drop(guard);
+                if !removed {
+                    return Ok(serde_json::Value::Null);
+                }
+                let reason = if action == "expire" {
+                    close_reasons::EXPIRED
+                } else {
+                    close_reasons::DISMISSED_BY_USER
+                };
                 self.persistence.sync();
 
                 if self
                     .outbound_tx
                     .send(OutboundEvent::NotificationClosed {
                         id: id as u32,
-                        reason: close_reasons::EXPIRED,
+                        reason,
                     })
                     .is_err()
                 {
-                    warn!("[notifications] outbound channel closed on expire");
+                    warn!("[notifications] outbound channel closed on {action}");
                 }
             }
 
@@ -546,27 +524,23 @@ impl Plugin for NotificationsPlugin {
                 // displayed after an action invocation, so only the signal is
                 // emitted and the store entry is kept.
                 let resident = {
-                    let guard = self.state.lock_or_recover();
-                    guard
-                        .get_notification(&id)
-                        .map(|n| n.resident)
-                        .unwrap_or(false)
-                };
-
-                if !resident {
-                    // Remove notification from store
-                    {
-                        let mut guard = self.state.lock_or_recover();
+                    let mut guard = self.state.lock_or_recover();
+                    let Some(resident) = guard.get_notification(&id).map(|n| n.resident) else {
+                        return Ok(serde_json::Value::Null);
+                    };
+                    if !resident {
                         process_op(
                             &mut guard,
                             NotificationOp::NotificationDismiss(id),
                             self.i18n,
                         );
                     }
+                    resident
+                };
+                if !resident {
                     self.persistence.sync();
                 }
 
-                // Emit ActionInvoked always
                 if self
                     .outbound_tx
                     .send(OutboundEvent::ActionInvoked {
@@ -957,13 +931,16 @@ fn evict_oldest_beyond_cap(
 }
 
 #[cfg(test)]
+mod spock;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::dbus::ingress::IngressedNotification;
     use std::sync::Arc;
     use std::time::SystemTime;
 
-    fn make_notification(id: u64) -> IngressedNotification {
+    pub(super) fn make_notification(id: u64) -> IngressedNotification {
         IngressedNotification {
             app_name: Some(Arc::from("test-app")),
             actions: vec![Arc::from("default"), Arc::from("Open")],
@@ -989,7 +966,7 @@ mod tests {
         &TEST_I18N
     }
 
-    fn make_plugin(
+    pub(super) fn make_plugin(
         state: Arc<StdMutex<State>>,
         tx: flume::Sender<OutboundEvent>,
     ) -> NotificationsPlugin {

@@ -350,6 +350,9 @@ impl waft_plugin::Plugin for ActivityPlugin {
                     let mut guard = self.state.lock_or_recover();
                     guard.log_titles = log_titles;
                 }
+                if !log_titles {
+                    self.persist.sync_current();
+                }
                 config::save_at(&self.config_path, &self.current_config());
                 log::info!("[activity] log_titles set to {log_titles}");
             }

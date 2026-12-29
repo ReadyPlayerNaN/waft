@@ -205,15 +205,12 @@ fn urgency_from_str(s: &str) -> crate::types::NotificationUrgency {
 /// Rows are stored in panel order; on load the tail beyond `MAX_RESTORED` is
 /// dropped so the database never grows beyond the runtime cap.
 fn write_panel(conn: &Connection, rows: &[PersistedNotification]) -> Result<()> {
-    let rows = if rows.len() > MAX_RESTORED {
-        rows[rows.len() - MAX_RESTORED..].to_vec()
-    } else {
-        rows.to_vec()
-    };
-
-    conn.execute("DELETE FROM panel_notifications", [])?;
+    let rows = &rows[rows.len().saturating_sub(MAX_RESTORED)..];
+    // Never expose or restore a partially replaced snapshot after a failed write.
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM panel_notifications", [])?;
     for (position, row) in rows.iter().enumerate() {
-        conn.execute(
+        tx.execute(
             "INSERT INTO panel_notifications (
                  id, position, title, description, app_ident, app_title,
                  urgency, resident, transient, suppress_toast, ttl,
@@ -239,6 +236,7 @@ fn write_panel(conn: &Connection, rows: &[PersistedNotification]) -> Result<()> 
             ],
         )?;
     }
+    tx.commit()?;
     Ok(())
 }
 

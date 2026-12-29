@@ -8,8 +8,8 @@ spock spec/
 mkdir -p target
 export SPOCK_TRACE_DIR="$(mktemp -d "$PWD/target/spock.XXXXXXXX")"
 TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
-    -p waft -p waft-plugin-activity -p waft-plugin-notifications spock
-for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners; do
+    -p waft -p waft-client -p waft-plugin-activity -p waft-plugin-notifications spock
+for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
@@ -29,6 +29,16 @@ done
 - `delivery` feeds daemon frames to the client's `EntityStore`, including reattaching on a fresh socket, removing absent/stale values and checking snapshot ordering with both explicit and derived types. Subscription restoration is driven from `subscribed_types()`, not through desktop activation.
 - `host` exercises SDK cancellation and notifier publication while a handler is blocked. The backoff trace injects a supervisor failure and makes the restart timer due; it checks gating rather than elapsed time.
 - `owners` traces two clients with independent keys and one departing caller. `any_callers` proves the model's pending, cancelled and replied sets remain disjoint for arbitrary caller counts under the one-request-per-caller assumption.
+
+- `callbacks` registers another listener during dispatch. The traces exercise entity updates, action success, both error callbacks and disconnect. The new listener first runs on the next event.
+- `day_totals` compares work and non-work sessions starting before or at local midnight. The test reads the same counters from the open session and after closing it into SQLite at the same instant.
+
+- `interval_recovery` checks that retrying startup cannot archive an open row twice. A temporary SQLite trigger aborts the mirror deletion after insertion, then the test retries recovery with the trigger removed.
+
+- `title_policy` checks that disabling title logging clears the current row and that normal closure and restart respect the policy. Only title presence is traced.
+
+- `notification_end` counts outbound invocation and closure signals for a non-resident notification under delayed actions, expiry and sender retraction. The test stops at the outbound queue, without a desktop bus.
+- `atomic_panel` interrupts a SQLite panel replacement after the first row, checks the previous snapshot on restart and retries the write.
 
 To regenerate the shortest input sequence for the stale-to-outdated case:
 
