@@ -1,0 +1,57 @@
+// Two independent exclusive (URN, action) pairs. Requests 0 and 1
+// compete for the same pair; only 0 has a zero deadline. No clock advance
+// for other requests. Completion covers both success and plugin error.
+type Request = 0..3;
+
+struct State {
+    pending: Set<Request>,
+}
+
+impl State {
+    action init() -> State {
+        State { pending: {} }
+    }
+
+    action submit(self, id: Request) -> State {
+        let busy = id < 2 && (0 in self.pending || 1 in self.pending);
+        Self { pending: if busy { self.pending } else { self.pending | {id} } }
+    }
+
+    action finish(self, id: Request) -> State {
+        require id in self.pending;
+        Self { pending: self.pending - {id} }
+    }
+
+    action expire(self) -> State {
+        Self { pending: self.pending - {0} }
+    }
+
+    action next(self) -> State {
+        any { any id: Request { self.submit(id), self.finish(id) }, self.expire() }
+    }
+
+    fn exclusive(self) -> Bool {
+        !(0 in self.pending && 1 in self.pending)
+    }
+
+    fn independent(self) -> Bool {
+        0 in self.pending && 2 in self.pending
+    }
+
+    fn concurrent() -> Temporal {
+        possibly(State::independent)
+    }
+}
+
+model actions {
+    init = State::init;
+    next = State::next;
+    invariants = [State::exclusive];
+    expect = ok;
+}
+
+model concurrency {
+    ..actions;
+    properties = [State::concurrent];
+    expect = ok;
+}

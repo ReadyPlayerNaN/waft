@@ -160,6 +160,15 @@ impl PluginSpawner {
         }
     }
 
+    /// Restart just the disconnected provider, even if it never published.
+    pub(crate) fn restart_disconnected(&mut self, plugin_name: &str) {
+        if let Some(binary) = self.discovery_cache.binary_for_plugin(plugin_name).cloned()
+            && !self.spawned.contains_key(&binary)
+        {
+            self.spawn_plugin(plugin_name, &binary);
+        }
+    }
+
     /// Description of a plugin: built-in hosted specs take precedence over
     /// discovery (they describe the in-process identity).
     pub fn get_description(&self, plugin_name: &str) -> Option<PluginDescription> {

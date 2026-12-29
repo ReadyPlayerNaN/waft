@@ -1,0 +1,94 @@
+// One connected provider, before or after its first publication. At most
+// one outstanding stop query; a new subscription can race its response.
+type App;
+
+struct State {
+    subscribers: Set<App>,
+    running: Bool,
+    asked: Bool,
+    retry: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { subscribers: {}, running: true, asked: false, retry: false }
+    }
+
+    action subscribe(self, a: App) -> State {
+        require self.running;
+        Self {
+            ..self,
+            subscribers: self.subscribers | {a},
+        }
+    }
+
+    action unsubscribe(self, a: App) -> State {
+        require a in self.subscribers && !self.asked;
+        let remaining = self.subscribers - {a};
+        Self {
+            ..self,
+            subscribers: remaining,
+            asked: remaining.len() == 0 && !self.retry,
+        }
+    }
+
+    action answer(self, willing: Bool) -> State {
+        require self.asked;
+        let idle = self.subscribers.len() == 0;
+        Self {
+            ..self,
+            running: !(idle && willing),
+            asked: false,
+            retry: idle && !willing,
+        }
+    }
+
+    action deadline(self) -> State {
+        require self.retry;
+        Self {
+            ..self,
+            retry: false,
+            asked: self.subscribers.len() == 0,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            any a: App { self.subscribe(a), self.unsubscribe(a) },
+            self.answer(true),
+            self.answer(false),
+            self.deadline(),
+        }
+    }
+
+    fn protected(self) -> Bool {
+        (self.asked || self.retry || self.subscribers.len() != 0) ==> self.running
+    }
+
+    fn last_leaves(self, next: State) -> Bool {
+        (self.subscribers.len() != 0 && next.subscribers.len() == 0) ==> (next.asked || next.retry)
+    }
+
+    fn stopped(self) -> Bool {
+        !self.running
+    }
+}
+
+model demand {
+    type App = {alice, bob};
+    init = State::init;
+    next = State::next;
+    invariants = [State::protected];
+    step_properties = [State::last_leaves];
+    terminal = State::stopped;
+    expect = ok;
+}
+
+model any_apps {
+    init = State::init;
+    next = State::next;
+    invariants = [State::protected];
+    step_properties = [State::last_leaves];
+    deadlock = false;
+    expect = ok;
+}

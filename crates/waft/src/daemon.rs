@@ -91,6 +91,9 @@ pub struct WaftDaemon {
     app_registry: AppRegistry,
     action_tracker: ActionTracker,
     entity_cache: HashMap<String, CachedEntity>,
+    /// Identities only: a later crash may trip the breaker before the
+    /// replacement republishes. Never include stale data in Status snapshots.
+    stale_entities: HashSet<Urn>,
     /// Pending CanStop retries: plugin_name -> retry info.
     pending_can_stops: HashMap<String, PendingCanStop>,
     plugin_spawner: PluginSpawner,
@@ -151,6 +154,7 @@ impl WaftDaemon {
             app_registry: AppRegistry::new(),
             action_tracker: ActionTracker::new(),
             entity_cache: HashMap::new(),
+            stale_entities: HashSet::new(),
             pending_can_stops: HashMap::new(),
             plugin_spawner,
             crash_tracker: CrashTracker::new(),
@@ -753,6 +757,7 @@ impl WaftDaemon {
             } => {
                 let canonical_entity_type =
                     self.validate_plugin_entity_type(conn_id, urn, entity_type.as_deref())?;
+                self.stale_entities.remove(urn);
                 self.entity_cache.insert(
                     urn.as_str().to_string(),
                     CachedEntity {
@@ -779,6 +784,7 @@ impl WaftDaemon {
             } => {
                 let canonical_entity_type =
                     self.validate_plugin_entity_type(conn_id, urn, entity_type.as_deref())?;
+                self.stale_entities.remove(urn);
                 self.entity_cache.remove(urn.as_str());
 
                 self.broadcast_to_subscribers(
@@ -919,6 +925,7 @@ impl WaftDaemon {
 
             AppMessage::Unsubscribe { entity_type } => {
                 self.app_registry.unsubscribe(&entity_type, conn_id);
+                self.forget_unobserved_stale_entities(&entity_type);
                 debug!("app {conn_id} unsubscribed from {entity_type}");
 
                 self.broadcast_subscriber_count_for_entity_type(&entity_type)
@@ -1043,7 +1050,9 @@ impl WaftDaemon {
                                 .exclusive_actions(&name)
                                 .contains(&action)
                         });
-                    let admission_key = exclusive.then(|| format!("{urn}:{action}"));
+                    // Both URNs and action names may contain colons. Prefix the
+                    // URN byte length so the pair has an unambiguous boundary.
+                    let admission_key = exclusive.then(|| format!("{}:{urn}{action}", urn.as_str().len()));
                     let accepted = match admission_key {
                         Some(key) => self.action_tracker.track_with_key(
                             action_id,
@@ -1280,17 +1289,29 @@ impl WaftDaemon {
             .any(|et| self.app_registry.has_subscribers(et))
     }
 
+    fn forget_unobserved_stale_entities(&mut self, entity_type: &str) {
+        if !self.app_registry.has_subscribers(entity_type) {
+            self.stale_entities.retain(|urn| urn.entity_type() != entity_type);
+        }
+    }
+
     /// Check if any plugin providing this entity type now has zero subscribers.
     /// If so, send CanStop to that plugin.
     async fn check_can_stop_for_entity_type(&mut self, entity_type: &str) {
-        // Find all plugin names that provide this entity type
-        let plugin_names: Vec<String> = self
-            .entity_cache
-            .values()
-            .filter(|e| e.entity_type == entity_type)
-            .map(|e| e.urn.plugin().to_string())
-            .collect::<std::collections::HashSet<_>>()
+        // A provider can be idle before its first update or after removing
+        // its last entity. Keep the cache fallback for undiscovered plugins.
+        let plugin_names: HashSet<String> = self
+            .plugin_spawner
+            .all_plugins()
             .into_iter()
+            .filter(|(_, types)| types.iter().any(|ty| ty == entity_type))
+            .map(|(name, _)| name)
+            .chain(
+                self.entity_cache
+                    .values()
+                    .filter(|e| e.entity_type == entity_type)
+                    .map(|e| e.urn.plugin().to_string()),
+            )
             .collect();
 
         for plugin_name in plugin_names {
@@ -1331,7 +1352,7 @@ impl WaftDaemon {
         };
 
         // Collect entity info before removing from cache (needed for notifications)
-        let plugin_entities: Vec<(Urn, String)> = if let Some(ref name) = plugin_name {
+        let mut plugin_entities: Vec<(Urn, String)> = if let Some(ref name) = plugin_name {
             self.entity_cache
                 .values()
                 .filter(|e| e.urn.plugin() == name.as_str())
@@ -1340,12 +1361,9 @@ impl WaftDaemon {
         } else {
             Vec::new()
         };
-        let plugin_entity_types: Vec<String> = {
-            let mut types: Vec<String> = plugin_entities.iter().map(|(_, et)| et.clone()).collect();
-            types.sort();
-            types.dedup();
-            types
-        };
+        let demand = plugin_name
+            .as_deref()
+            .is_some_and(|name| self.plugin_has_subscribers(name));
 
         // Remove cached entities and pending CanStop for disconnected plugin
         if let Some(ref name) = plugin_name {
@@ -1361,12 +1379,34 @@ impl WaftDaemon {
             let graceful = self.graceful_stops.remove(name.as_str());
             if graceful {
                 self.stopped_plugins.insert(name.clone());
+                self.stale_entities.retain(|urn| urn.plugin() != name);
             }
             self.plugin_spawner.mark_disconnected(name);
 
             if !graceful {
                 // Unexpected disconnect: check crash tracker and potentially restart
                 let outcome = self.crash_tracker.record_crash(name);
+
+                // A failed replacement may not have published anything. Escalate
+                // outstanding stale URNs once, without resending stale on retries.
+                match outcome {
+                    CrashOutcome::Restart => {
+                        for (urn, ty) in &plugin_entities {
+                            if self.app_registry.has_subscribers(ty) {
+                                self.stale_entities.insert(urn.clone());
+                            }
+                        }
+                    }
+                    CrashOutcome::CircuitBroken => {
+                        self.stale_entities.retain(|urn| {
+                            if urn.plugin() != name {
+                                return true;
+                            }
+                            plugin_entities.push((urn.clone(), urn.entity_type().to_owned()));
+                            false
+                        });
+                    }
+                }
 
                 // Notify subscribers about stale/outdated entities
                 for (urn, entity_type) in &plugin_entities {
@@ -1393,24 +1433,10 @@ impl WaftDaemon {
 
                 match outcome {
                     CrashOutcome::Restart => {
-                        // Only restart if there are still subscribers for this plugin's entity types
-                        let has_subscribers = plugin_entity_types
-                            .iter()
-                            .any(|et| self.app_registry.has_subscribers(et));
-
-                        if has_subscribers {
-                            if self.hosted.contains_key(name.as_str()) {
-                                // In-process identities restart through the
-                                // hosted backoff scheduler (the HostedExited
-                                // event carries the runtime lifetime).
-                            } else {
-                                info!("plugin {name} crashed, restarting");
-                                for et in &plugin_entity_types {
-                                    self.plugin_spawner.ensure_plugin_for_entity_type(et);
-                                }
-                            }
-                        } else {
-                            info!("plugin {name} crashed but has no subscribers, not restarting");
+                        // HostedExited handles in-process backoff. Only restart
+                        // the failed process, not other providers of its types.
+                        if demand && !self.hosted.contains_key(name) {
+                            self.plugin_spawner.restart_disconnected(name);
                         }
                     }
                     CrashOutcome::CircuitBroken => {
@@ -1426,6 +1452,7 @@ impl WaftDaemon {
         if plugin_name.is_none() {
             if let Some(ref subscriptions) = app_subscriptions {
                 for entity_type in subscriptions {
+                    self.forget_unobserved_stale_entities(entity_type);
                     self.broadcast_subscriber_count_for_entity_type(entity_type)
                         .await;
                 }
@@ -1595,6 +1622,9 @@ impl WaftDaemon {
 }
 
 #[cfg(test)]
+mod spock;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
@@ -1609,7 +1639,7 @@ mod tests {
         daemon
     }
 
-    async fn read_notification(stream: &mut UnixStream) -> AppNotification {
+    pub(super) async fn read_notification(stream: &mut UnixStream) -> AppNotification {
         let mut len_bytes = [0u8; 4];
         stream.read_exact(&mut len_bytes).await.expect("length");
         let len = u32::from_be_bytes(len_bytes) as usize;

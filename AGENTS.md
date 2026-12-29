@@ -8,6 +8,8 @@ Before implementing changes, ask for clarification on DBus ownership, threading 
 
 ## Build & Test Commands
 
+Run `spock spec/` when a protocol, state machine, or implementation changes. If a trace diverges, fix the code or correct and re-prove the spec. Never weaken an invariant to hide a bug. Update instrumentation and trace tests alongside changes to modeled actions or fields.
+
 ```bash
 cargo build --workspace        # Build all crates and plugins
 cargo test --workspace         # Run all tests across workspace

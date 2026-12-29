@@ -1,0 +1,112 @@
+// One discovered process provider, one continuously subscribed app, one URN.
+// All disconnects occur in one 60s window. Spawn requests succeed; a fresh
+// connection is separate from publishing. The last signal belongs to the app,
+// not to the cache: a stale value must never be replayed as current by Status.
+type Signal =
+    | Absent
+    | Fresh
+    | Stale
+    | Outdated
+
+struct State {
+    crashes: 0..=5,
+    connected: Bool,
+    spawned: Bool,
+    failed: Bool,
+    cached: Bool,
+    signal: Signal,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            crashes: 0,
+            connected: true,
+            spawned: true,
+            failed: false,
+            cached: false,
+            signal: Absent,
+        }
+    }
+
+    action publish(self) -> State {
+        require self.connected;
+        Self {
+            ..self,
+            cached: true,
+            signal: Fresh,
+        }
+    }
+
+    action remove(self) -> State {
+        require self.connected;
+        Self {
+            ..self,
+            cached: false,
+            signal: Absent,
+        }
+    }
+
+    action crash(self) -> State {
+        require self.connected;
+        let trip = self.crashes + 1 == 5;
+        let signal = if self.signal == Absent { Absent } else if trip { Outdated } else { Stale };
+        Self {
+            ..self,
+            crashes: self.crashes + 1,
+            connected: false,
+            spawned: !trip,
+            failed: trip,
+            cached: false,
+            signal,
+        }
+    }
+
+    action reconnect(self) -> State {
+        require !self.connected && self.spawned;
+        Self {
+            ..self,
+            connected: true,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.publish(), self.remove(), self.crash(), self.reconnect() }
+    }
+
+    fn supervision(self) -> Bool {
+        self.failed == (self.crashes == 5)
+        && self.spawned == !self.failed
+        && (self.connected ==> self.spawned)
+    }
+
+    fn freshness(self) -> Bool {
+        self.cached == (self.signal == Fresh)
+        && (self.cached ==> self.connected)
+        && (self.failed ==> self.signal != Stale)
+        && (self.signal == Outdated ==> self.failed)
+    }
+
+    fn failed_state(self) -> Bool {
+        self.failed
+    }
+
+    fn early_restart(self) -> Bool {
+        self.crashes == 1 && !self.connected && self.signal == Absent
+    }
+
+    fn escalated(self) -> Bool {
+        self.signal == Outdated
+    }
+}
+
+model recovery {
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::supervision,
+        State::freshness,
+    ];
+    terminal = State::failed_state;
+    expect = ok;
+}

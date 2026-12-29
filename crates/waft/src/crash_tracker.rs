@@ -96,6 +96,11 @@ impl CrashTracker {
             .record_crash(now)
     }
 
+    #[cfg(test)]
+    pub(crate) fn crash_count(&self, plugin_name: &str) -> usize {
+        self.history.get(plugin_name).map_or(0, |h| h.crashes.len())
+    }
+
     /// Check whether a plugin's circuit breaker has tripped.
     #[allow(dead_code)]
     pub fn circuit_broken(&self, plugin_name: &str) -> bool {

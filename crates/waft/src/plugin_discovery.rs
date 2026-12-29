@@ -62,6 +62,24 @@ pub struct PluginDiscoveryCache {
 }
 
 impl PluginDiscoveryCache {
+    /// Exercise spawn bookkeeping without discovering or running desktop services.
+    #[cfg(test)]
+    pub(crate) fn test_provider(name: &str, types: &[&str], exclusive: &[&str]) -> Self {
+        let binary = PathBuf::from("/usr/bin/true");
+        Self {
+            type_to_binaries: types
+                .iter()
+                .map(|ty| (ty.to_string(), vec![(name.to_owned(), binary.clone())]))
+                .collect(),
+            binary_for_plugin: HashMap::from([(name.to_owned(), binary)]),
+            exclusive_actions: HashMap::from([(
+                name.to_owned(),
+                exclusive.iter().map(|s| s.to_string()).collect(),
+            )]),
+            descriptions: HashMap::new(),
+        }
+    }
+
     /// Run plugin discovery and build the cache.
     ///
     /// This queries all `waft-*-daemon` binaries with `provides --describe` to learn
