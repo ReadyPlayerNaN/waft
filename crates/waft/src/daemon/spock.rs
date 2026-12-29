@@ -6,6 +6,8 @@ use std::io::Write;
 use tokio::net::UnixStream;
 use tokio::time::{Duration, timeout};
 
+mod transitions;
+
 const NAME: &str = "fixture";
 const TYPE: &str = "item";
 

@@ -1,0 +1,70 @@
+// One discovered provider, one ordinary URN. Each publication, removal
+// or crash is followed by Status on an unsubscribed app. Zero = absent.
+struct State {
+    connected: Bool,
+    cached: 0..=2,
+    reply: 0..=2,
+    running_report: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { connected: true, cached: 0, reply: 0, running_report: false }
+    }
+
+    action publish(self, version: 1..=2) -> State {
+        require self.connected;
+        Self {
+            ..self,
+            cached: version,
+            reply: version,
+        }
+    }
+
+    action remove(self) -> State {
+        require self.connected;
+        Self {
+            ..self,
+            cached: 0,
+            reply: 0,
+        }
+    }
+
+    action crash(self) -> State {
+        require self.connected;
+        Self {
+            ..self,
+            connected: false,
+            cached: 0,
+            reply: 0,
+        }
+    }
+
+    action inspect(self) -> State {
+        require self.connected;
+        Self {
+            ..self,
+            running_report: true,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.publish(1), self.publish(2), self.remove(), self.crash(), self.inspect() }
+    }
+
+    fn current(self) -> Bool {
+        self.cached == self.reply && (!self.connected ==> self.reply == 0)
+    }
+
+    fn down(self) -> Bool {
+        !self.connected
+    }
+}
+
+model snapshot {
+    init = State::init;
+    next = State::next;
+    invariants = [State::current];
+    terminal = State::down;
+    expect = ok;
+}

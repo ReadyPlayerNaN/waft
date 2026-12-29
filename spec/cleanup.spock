@@ -1,0 +1,118 @@
+// One exclusive action. Count terminal responses and cancellation commands
+// for the original ID. A fresh ID can reuse the same pair after cleanup.
+struct State {
+    pending: Bool,
+    cancelled: 0..=1,
+    errors: 0..=1,
+    caller: Bool,
+    provider: Bool,
+    replacement: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            pending: false,
+            cancelled: 0,
+            errors: 0,
+            caller: true,
+            provider: true,
+            replacement: false,
+        }
+    }
+
+    action start(self) -> State {
+        require self == State {
+            pending: false,
+            cancelled: 0,
+            errors: 0,
+            caller: true,
+            provider: true,
+            replacement: false,
+        };
+        Self {
+            ..self,
+            pending: true,
+        }
+    }
+
+    action send_failure(self) -> State {
+        require !self.pending && self.errors == 0 && self.caller;
+        Self {
+            ..self,
+            errors: 1,
+        }
+    }
+
+    action expire(self) -> State {
+        require self.pending;
+        Self {
+            ..self,
+            pending: false,
+            cancelled: 1,
+            errors: 1,
+        }
+    }
+
+    action late_success(self) -> State {
+        require self.cancelled == 1 && self.caller;
+        self
+    }
+
+    action lose_app(self) -> State {
+        require self.pending;
+        Self {
+            ..self,
+            pending: false,
+            cancelled: 1,
+            caller: false,
+        }
+    }
+
+    action lose_plugin(self) -> State {
+        require self.pending;
+        Self {
+            ..self,
+            pending: false,
+            provider: false,
+            errors: 1,
+        }
+    }
+
+    action retry(self) -> State {
+        require self.errors == 1 && !self.replacement;
+        Self {
+            ..self,
+            provider: true,
+            replacement: true,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.start(),
+            self.send_failure(),
+            self.expire(),
+            self.late_success(),
+            self.lose_app(),
+            self.lose_plugin(),
+            self.retry(),
+        }
+    }
+
+    fn released(self) -> Bool {
+        (self.errors == 1 || !self.caller || self.replacement) ==> !self.pending
+    }
+
+    fn done(self) -> Bool {
+        self.replacement || !self.caller
+    }
+}
+
+model cleanup {
+    init = State::init;
+    next = State::next;
+    invariants = [State::released];
+    terminal = State::done;
+    expect = ok;
+}

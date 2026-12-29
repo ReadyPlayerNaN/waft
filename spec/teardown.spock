@@ -1,0 +1,66 @@
+// One client, one connected provider of two types. Stop at the first
+// outstanding CanStop, except for duplicate cleanup messages. No reply yet.
+type Kind = 0..2;
+
+struct State {
+    active: Set<Kind>,
+    connected: Bool,
+    probes: 0..=1,
+}
+
+impl State {
+    action init() -> State {
+        State { active: {}, connected: true, probes: 0 }
+    }
+
+    action join(self, k: Kind) -> State {
+        require self.connected && self.probes == 0;
+        Self {
+            ..self,
+            active: self.active | {k},
+        }
+    }
+
+    action leave(self, k: Kind) -> State {
+        require self.connected;
+        let remaining = self.active - {k};
+        Self {
+            ..self,
+            active: remaining,
+            probes: if k in self.active && remaining.len() == 0 { 1 } else { self.probes },
+        }
+    }
+
+    action disconnect(self) -> State {
+        Self {
+            ..self,
+            active: {},
+            connected: false,
+            probes: if self.active.len() > 0 { 1 } else { self.probes },
+        }
+    }
+
+    action next(self) -> State {
+        any { any k: Kind { self.join(k), self.leave(k) }, self.disconnect() }
+    }
+
+    fn live(self) -> Bool {
+        self.active.len() > 0 ==> (self.connected && self.probes == 0)
+    }
+
+    fn last(self, next: State) -> Bool {
+        (self.active.len() > 0 && next.active.len() == 0) ==> next.probes == 1
+    }
+
+    fn queried(self) -> Bool {
+        self.probes == 1
+    }
+}
+
+model teardown {
+    init = State::init;
+    next = State::next;
+    invariants = [State::live];
+    step_properties = [State::last];
+    expect = ok;
+}

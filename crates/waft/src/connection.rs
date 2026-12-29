@@ -7,7 +7,7 @@ use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::mpsc;
 use uuid::Uuid;
-use waft_protocol::{CAP_DERIVED_ENTITY_TYPE, PluginCommand};
+use waft_protocol::{CAP_ACTION_CANCELLATION, CAP_DERIVED_ENTITY_TYPE, PluginCommand};
 
 /// Maximum allowed message size (10 MB), matching waft_protocol::transport.
 const MAX_FRAME_SIZE: usize = 10 * 1024 * 1024;
@@ -98,7 +98,12 @@ impl Connection {
         Connection {
             id,
             kind,
-            protocol: ProtocolState::legacy(),
+            // Hosted runtimes implement CancelAction but never negotiate
+            // capabilities over a socket. Keep legacy entity framing.
+            protocol: ProtocolState {
+                capabilities: HashSet::from([CAP_ACTION_CANCELLATION.to_owned()]),
+                ..ProtocolState::legacy()
+            },
             tx,
             control_tx,
             in_process_tx: Some(cmd_tx),

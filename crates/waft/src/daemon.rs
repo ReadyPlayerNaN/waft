@@ -932,22 +932,25 @@ impl WaftDaemon {
             }
 
             AppMessage::Unsubscribe { entity_type } => {
-                self.app_registry.unsubscribe(&entity_type, conn_id);
-                self.forget_unobserved_stale_entities(&entity_type);
-                debug!("app {conn_id} unsubscribed from {entity_type}");
-
-                self.broadcast_subscriber_count_for_entity_type(&entity_type)
-                    .await;
-
+                // Only a membership change can start a new idle period. A
+                // duplicate unsubscribe must not generate a second CanStop.
                 if let Some(conn) = self.connections.get_mut(&conn_id)
                     && let ClientKind::App {
                         subscriptions,
                         in_flight_status,
                     } = &mut conn.kind
                 {
-                    subscriptions.remove(&entity_type);
                     in_flight_status.remove(&entity_type);
+                    if !subscriptions.remove(&entity_type) {
+                        return Ok(());
+                    }
                 }
+                self.app_registry.unsubscribe(&entity_type, conn_id);
+                self.forget_unobserved_stale_entities(&entity_type);
+                debug!("app {conn_id} unsubscribed from {entity_type}");
+
+                self.broadcast_subscriber_count_for_entity_type(&entity_type)
+                    .await;
 
                 // Check if any plugin now has zero subscribers and can be stopped
                 self.check_can_stop_for_entity_type(&entity_type).await;
@@ -975,11 +978,8 @@ impl WaftDaemon {
                     return Ok(());
                 }
 
-                if !self
-                    .entity_cache
-                    .values()
-                    .any(|c| c.entity_type == entity_type)
-                {
+                let meta = entity_type == plugin_entity::ENTITY_TYPE;
+                if !meta && !self.entity_cache.values().any(|c| c.entity_type == entity_type) {
                     self.ensure_plugins_for_entity_type(&entity_type);
                 }
 
@@ -992,15 +992,18 @@ impl WaftDaemon {
                         urn: cached.urn.clone(),
                         entity_type: (!omit_entity_type).then(|| cached.entity_type.clone()),
                         data: cached.data.clone(),
-                    })
-                    .chain(std::iter::once(AppNotification::StatusComplete {
-                        entity_type: entity_type.clone(),
-                    }));
+                    });
+                let complete = std::iter::once(AppNotification::StatusComplete {
+                    entity_type: entity_type.clone(),
+                });
 
                 // One queue entry preserves snapshot/update ordering and lets
                 // the per-connection writer handle socket backpressure.
                 let send_result = match self.connections.get(&conn_id) {
-                    Some(conn) => conn.send_batch(notifications),
+                    Some(conn) if meta => {
+                        conn.send_batch(self.plugin_status_snapshot(conn_id).chain(complete))
+                    }
+                    Some(conn) => conn.send_batch(notifications.chain(complete)),
                     None => Err(ConnectionError::Closed),
                 };
 
@@ -1355,7 +1358,9 @@ impl WaftDaemon {
                 ClientKind::Unknown => (None, None),
             }
         } else {
-            (None, None)
+            // A writer failure may have already removed this connection
+            // before its reader reports EOF. Cleanup must run only once.
+            return;
         };
 
         // Collect entity info before removing from cache (needed for notifications)
@@ -1455,19 +1460,20 @@ impl WaftDaemon {
 
         self.app_registry.remove_connection(conn_id);
 
-        // When an app disconnects, check if any plugins now have zero subscribers
-        if plugin_name.is_none() {
-            if let Some(ref subscriptions) = app_subscriptions {
-                for entity_type in subscriptions {
-                    self.forget_unobserved_stale_entities(entity_type);
-                    self.broadcast_subscriber_count_for_entity_type(entity_type)
-                        .await;
-                }
+        // Only providers that lost demand can have become idle. In particular,
+        // disconnecting after Unsubscribe must not repeat its CanStop.
+        if let Some(ref subscriptions) = app_subscriptions {
+            let mut affected = HashSet::new();
+            for entity_type in subscriptions {
+                self.forget_unobserved_stale_entities(entity_type);
+                self.broadcast_subscriber_count_for_entity_type(entity_type)
+                    .await;
+                affected.extend(self.providers_for_entity_type(entity_type));
             }
 
-            let all_plugins = self.plugin_registry.all_plugin_names();
-            for name in all_plugins {
-                if !self.pending_can_stops.contains_key(&name)
+            for name in self.plugin_registry.all_plugin_names() {
+                if affected.contains(&name)
+                    && !self.pending_can_stops.contains_key(&name)
                     && !self.plugin_has_subscribers(&name)
                     && let Some(plugin_conn_id) = self.plugin_registry.connection_for_plugin(&name)
                 {
@@ -1592,11 +1598,12 @@ impl WaftDaemon {
         }
     }
 
-    /// Emit plugin-status entities for all discovered plugins to a specific app.
-    async fn emit_all_plugin_statuses_to(&self, app_conn_id: Uuid) {
-        let all_plugins = self.plugin_spawner.all_plugins();
-
-        for (plugin_name, entity_types) in all_plugins {
+    /// Meta-entities are computed rather than cached. Both Subscribe and
+    /// Status must see the same lifecycle states and negotiated entity types.
+    fn plugin_status_snapshot(&self, app_conn_id: Uuid) -> impl Iterator<Item = AppNotification> {
+        let omit_type = self.connection_supports_derived_entity_type(app_conn_id);
+        let plugins = self.plugin_spawner.all_plugins();
+        plugins.into_iter().filter_map(move |(plugin_name, entity_types)| {
             let state = self.compute_plugin_state(&plugin_name);
             let status = PluginStatus {
                 name: plugin_name.clone(),
@@ -1609,16 +1616,20 @@ impl WaftDaemon {
                 Ok(d) => d,
                 Err(e) => {
                     error!("failed to serialize plugin-status for {plugin_name}: {e}");
-                    continue;
+                    return None;
                 }
             };
 
-            let notification = AppNotification::EntityUpdated {
+            Some(AppNotification::EntityUpdated {
                 urn,
-                entity_type: Some(plugin_entity::ENTITY_TYPE.to_string()),
+                entity_type: (!omit_type).then(|| plugin_entity::ENTITY_TYPE.to_owned()),
                 data,
-            };
+            })
+        })
+    }
 
+    async fn emit_all_plugin_statuses_to(&self, app_conn_id: Uuid) {
+        for notification in self.plugin_status_snapshot(app_conn_id) {
             if let Err(e) = self.send_app_notification(app_conn_id, notification).await {
                 warn!("failed to send plugin-status to {app_conn_id}: {e}");
                 break;
