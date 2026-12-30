@@ -91,7 +91,9 @@ pub fn run() -> anyhow::Result<()> {
     });
 
     let app = adw::Application::builder()
-        .application_id(waft_protocol::graphical_session::GraphicalSession::application_id("com.waft.launcher"))
+        .application_id(
+            waft_protocol::graphical_session::GraphicalSession::application_id("com.waft.launcher"),
+        )
         .flags(gtk::gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
 
@@ -403,7 +405,9 @@ pub fn run() -> anyhow::Result<()> {
             // run an initial pull once via idle_add (entity-store
             // subscription pattern).
             let sync_project = Rc::new(move || {
-                let Some(store_ref) = store_ref.upgrade() else { return };
+                let Some(store_ref) = store_ref.upgrade() else {
+                    return;
+                };
                 let statuses = store_ref.get_entities_typed::<entity::activity::ActivityStatus>(
                     entity::activity::ACTIVITY_STATUS_ENTITY_TYPE,
                 );
@@ -414,10 +418,9 @@ pub fn run() -> anyhow::Result<()> {
                 win_for_project.set_current_project(project.as_deref());
             });
             let cb_for_sub = sync_project.clone();
-            entity_store.subscribe_type(
-                entity::activity::ACTIVITY_STATUS_ENTITY_TYPE,
-                move || cb_for_sub(),
-            );
+            entity_store.subscribe_type(entity::activity::ACTIVITY_STATUS_ENTITY_TYPE, move || {
+                cb_for_sub()
+            });
             gtk::glib::idle_add_local_once(move || sync_project());
         }
 
@@ -430,54 +433,29 @@ pub fn run() -> anyhow::Result<()> {
             let usage_for_refresh = usage_cache.clone();
             let query_for_refresh = current_query.clone();
             let win_for_refresh = win.clone();
-            // One config save emits several inotify events; even with the
-            // plugin-side burst drain, skip identical lists so redundant
-            // pushes never re-run the query.
-            let last_names: Rc<RefCell<Option<Vec<String>>>> = Rc::new(RefCell::new(None));
-            subscribe_live(
-                &entity_store,
-                entity::activity::PROJECT_CONFIG_ENTITY_TYPE,
-                move |store_ref| {
-                    let lists = store_ref.get_entities_typed::<
-                        entity::activity::ProjectList,
-                    >(entity::activity::PROJECT_CONFIG_ENTITY_TYPE);
-                    let names: Vec<String> = lists
-                        .first()
-                        .map(|(_urn, list)| {
-                            list.projects.iter().map(|p| p.name.clone()).collect()
-                        })
-                        .unwrap_or_default();
-                    // An empty snapshot is authoritative too: deleting the
-                    // last project must clear the search entries.
-                    {
-                        let mut last = last_names.borrow_mut();
-                        if last.as_ref() == Some(&names) {
-                            return;
-                        }
-                        *last = Some(names.clone());
-                    }
-                    index_ref.borrow_mut().set_project_names(&names);
-                    // Re-run the current query so new entries appear
-                    // without user input.
-                    let win = win_for_refresh.clone();
-                    let index_ref = index_ref.clone();
-                    let cmd_index_ref = cmd_index_ref.clone();
-                    let usage = usage_for_refresh.clone();
-                    let query_for_refresh = query_for_refresh.clone();
-                    gtk::glib::idle_add_local_once(move || {
-                        let query = query_for_refresh.borrow().clone();
-                        update_results(
-                            &win,
-                            &index_ref.borrow(),
-                            &cmd_index_ref.borrow(),
-                            &query,
-                            &usage.borrow(),
-                            rank_by_usage,
-                            max_results,
-                        );
-                    });
-                },
-            );
+            let initial = subscribe_projects(&entity_store, move |names| {
+                index_ref.borrow_mut().set_project_names(&names);
+                // Re-run the current query so new entries appear
+                // without user input.
+                let win = win_for_refresh.clone();
+                let index_ref = index_ref.clone();
+                let cmd_index_ref = cmd_index_ref.clone();
+                let usage = usage_for_refresh.clone();
+                let query_for_refresh = query_for_refresh.clone();
+                gtk::glib::idle_add_local_once(move || {
+                    let query = query_for_refresh.borrow().clone();
+                    update_results(
+                        &win,
+                        &index_ref.borrow(),
+                        &cmd_index_ref.borrow(),
+                        &query,
+                        &usage.borrow(),
+                        rank_by_usage,
+                        max_results,
+                    );
+                });
+            });
+            gtk::glib::idle_add_local_once(initial);
         }
 
         // Receive daemon events on glib main loop
@@ -503,6 +481,41 @@ pub fn run() -> anyhow::Result<()> {
 
     let exit_code = app.run();
     std::process::exit(exit_code.into());
+}
+
+/// Subscribe first, then let the caller run the initial pull on GTK idle.
+fn subscribe_projects(
+    store: &Rc<EntityStore>,
+    refresh: impl Fn(Vec<String>) + 'static,
+) -> impl FnOnce() + 'static {
+    use entity::activity::{PROJECT_CONFIG_ENTITY_TYPE, ProjectList};
+    let last_names = RefCell::new(None);
+    let sync = Rc::new(move |source: &EntityStore, initial: bool| {
+        let lists = source.get_entities_typed::<ProjectList>(PROJECT_CONFIG_ENTITY_TYPE);
+        // No snapshot yet: keep the startup fallback. An explicitly empty
+        // list, or a later removal notification, must clear it instead.
+        if initial && lists.is_empty() {
+            return;
+        }
+        let names: Vec<_> = lists
+            .first()
+            .map(|(_, list)| list.projects.iter().map(|p| p.name.clone()).collect())
+            .unwrap_or_default();
+        if last_names.borrow().as_ref() != Some(&names) {
+            *last_names.borrow_mut() = Some(names.clone());
+            refresh(names);
+        }
+    });
+    let live = sync.clone();
+    subscribe_live(store, PROJECT_CONFIG_ENTITY_TYPE, move |source| {
+        live(source, false)
+    });
+    let source = Rc::downgrade(store);
+    move || {
+        if let Some(store) = source.upgrade() {
+            sync(&store, true);
+        }
+    }
 }
 
 fn subscribe_live(store: &Rc<EntityStore>, ty: &str, refresh: impl Fn(&EntityStore) + 'static) {
@@ -611,7 +624,9 @@ fn open_project(name: &str) {
             let name = name.to_owned();
             std::thread::spawn(move || match child.wait() {
                 Ok(status) if status.success() => log::info!("[launcher] project '{name}' opened"),
-                Ok(status) => log::warn!("[launcher] opening project '{name}' exited with {status}"),
+                Ok(status) => {
+                    log::warn!("[launcher] opening project '{name}' exited with {status}")
+                }
                 Err(e) => log::warn!("[launcher] could not wait for project '{name}': {e}"),
             });
         }

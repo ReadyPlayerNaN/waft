@@ -326,6 +326,9 @@ impl SearchIndex {
 }
 
 #[cfg(test)]
+mod spock;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

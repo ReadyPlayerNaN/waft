@@ -7,7 +7,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use adw::prelude::*;
 use crate::i18n::t;
 use crate::keyed_widget_list::reorder_children;
 use crate::search_index::SearchIndex;
@@ -16,13 +15,14 @@ use crate::wifi::available_networks_group::{AvailableNetworksGroup, AvailableNet
 use crate::wifi::known_networks_group::KnownNetworksGroup;
 use crate::wifi::password_dialog::show_password_dialog;
 use crate::wifi::share_dialog::show_share_dialog;
+use adw::prelude::*;
 use waft_client::{EntityActionCallback, EntityStore};
 use waft_protocol::Urn;
-use waft_protocol::entity::network::{
-    ADAPTER_ENTITY_TYPE, AdapterKind, AirplaneMode, NetworkAdapter, TetheringConnection,
-    TETHERING_CONNECTION_ENTITY_TYPE, WiFiNetwork,
-};
 use waft_protocol::entity::network::AIRPLANE_MODE_ENTITY_TYPE;
+use waft_protocol::entity::network::{
+    ADAPTER_ENTITY_TYPE, AdapterKind, AirplaneMode, NetworkAdapter,
+    TETHERING_CONNECTION_ENTITY_TYPE, TetheringConnection, WiFiNetwork,
+};
 
 /// Smart container for the WiFi settings page.
 pub struct WiFiPage {
@@ -37,6 +37,16 @@ struct WiFiPageState {
     search_index: Rc<RefCell<SearchIndex>>,
     navigation_view: adw::NavigationView,
     pending_share_ssid: Rc<RefCell<Option<String>>>,
+}
+
+#[cfg(test)]
+mod spock;
+
+fn available_networks(networks: &[(Urn, WiFiNetwork)]) -> Vec<(Urn, WiFiNetwork)> {
+    // A temporary connection can be active without a saved profile.
+    let mut available: Vec<_> = networks.iter().filter(|(_, n)| !n.known).cloned().collect();
+    available.sort_by_key(|(_, n)| std::cmp::Reverse(n.strength));
+    available
 }
 
 impl WiFiPage {
@@ -69,9 +79,7 @@ impl WiFiPage {
         let airplane_group = adw::PreferencesGroup::builder()
             .title(t("wifi-airplane"))
             .build();
-        let airplane_row = adw::SwitchRow::builder()
-            .title(t("wifi-airplane"))
-            .build();
+        let airplane_row = adw::SwitchRow::builder().title(t("wifi-airplane")).build();
         airplane_group.add(&airplane_row);
         root.append(&airplane_group);
         let airplane_updating = Rc::new(std::cell::Cell::new(false));
@@ -110,8 +118,9 @@ impl WiFiPage {
             .build();
         tethering_group.set_visible(false);
         root.append(&tethering_group);
-        let tethering_rows: Rc<RefCell<HashMap<String, crate::wired::connection_row::WiredConnectionRow>>> =
-            Rc::new(RefCell::new(HashMap::new()));
+        let tethering_rows: Rc<
+            RefCell<HashMap<String, crate::wired::connection_row::WiredConnectionRow>>,
+        > = Rc::new(RefCell::new(HashMap::new()));
 
         // Backfill search entry widgets
         {
@@ -341,14 +350,7 @@ impl WiFiPage {
         let known: Vec<(Urn, WiFiNetwork)> =
             networks.iter().filter(|(_, n)| n.known).cloned().collect();
 
-        let mut available: Vec<(Urn, WiFiNetwork)> = networks
-            .iter()
-            .filter(|(_, n)| !n.known && !n.connected)
-            .cloned()
-            .collect();
-
-        // Sort available networks by strength descending
-        available.sort_by_key(|(_, network)| std::cmp::Reverse(network.strength));
+        let available = available_networks(networks);
 
         let any_scanning = adapters
             .iter()

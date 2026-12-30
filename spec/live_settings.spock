@@ -1,0 +1,34 @@
+// Settings-originated state crossing a config or entity boundary.
+struct State {
+    current: Bool,
+    stale: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { current: false, stale: false }
+    }
+
+    action apply(self) -> State {
+        State { current: true, stale: false }
+    }
+
+    action clear(self) -> State {
+        State { current: false, stale: false }
+    }
+
+    action next(self) -> State {
+        any { self.apply(), self.clear() }
+    }
+
+    fn reconciled(self) -> Bool {
+        !self.stale
+    }
+}
+
+model live_settings {
+    init = State::init;
+    next = State::next;
+    invariants = [State::reconciled];
+    expect = ok;
+}

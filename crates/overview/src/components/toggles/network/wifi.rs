@@ -17,13 +17,13 @@ use waft_ui_gtk::widgets::wifi_network_row::{
     WifiNetworkRow, WifiNetworkRowOutput, WifiNetworkRowProps,
 };
 
-use gtk::prelude::WidgetExt;
 use super::network_menu_logic::{details_text, should_be_expandable};
 use super::{NetworkRow, ToggleEntry, adapter_icon, adapter_title};
 use crate::components::toggles::settings_app_tracker::SettingsAppTracker;
 use crate::layout::types::WidgetFeatureToggle;
 use crate::ui::feature_toggles::menu::FeatureToggleMenuWidget;
 use crate::ui::feature_toggles::menu_settings::FeatureToggleMenuSettingsButtonProps;
+use gtk::prelude::WidgetExt;
 
 /// Dynamic set of toggles for wireless network adapters.
 pub struct WifiToggles {
@@ -265,6 +265,20 @@ impl WifiToggles {
 }
 
 /// Update WiFi network menus for all wireless adapters based on current network entities.
+#[cfg(test)]
+mod spock;
+
+fn adapter_rows<'a>(
+    adapter: &str,
+    networks: &'a [(Urn, entity::network::WiFiNetwork)],
+) -> Vec<&'a (Urn, entity::network::WiFiNetwork)> {
+    let prefix = format!("{adapter}/");
+    networks
+        .iter()
+        .filter(|(urn, _)| urn.as_str().starts_with(&prefix))
+        .collect()
+}
+
 fn update_wifi_menus(
     entries: &Rc<RefCell<Vec<ToggleEntry>>>,
     store: &Rc<EntityStore>,
@@ -279,11 +293,7 @@ fn update_wifi_menus(
 
     for entry in entries_mut.iter() {
         // Find networks for this adapter by checking URN prefix
-        let adapter_urn_prefix = format!("{}/", entry.urn_str);
-        let adapter_networks: Vec<_> = networks
-            .iter()
-            .filter(|(urn, _)| urn.as_str().starts_with(&adapter_urn_prefix))
-            .collect();
+        let adapter_networks = adapter_rows(&entry.urn_str, &networks);
 
         // Update toggle expandable state based on network count or settings availability
         let adapter_networks_owned: Vec<_> = adapter_networks

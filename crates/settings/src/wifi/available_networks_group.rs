@@ -109,42 +109,40 @@ impl AvailableNetworksGroup {
                 ssid: network.ssid.clone(),
                 strength: network.strength,
                 secure: network.secure,
-                connected: false,
+                connected: network.connected,
                 connecting: network.connecting,
                 on_navigate: None,
             };
 
-            if let Some(existing) = self.rows.get(&urn_str) {
-                existing.update(&props);
-            } else {
+            let row = self.rows.entry(urn_str).or_insert_with(|| {
                 let row = NetworkRow::build(&props);
-                let urn_clone = urn.clone();
-                let cb = action_callback.clone();
-                let output_cb = self.output_cb.clone();
-                let is_secure = network.secure;
-                let ssid_for_cb = network.ssid.clone();
-                row.connect_output(move |output| match output {
-                    NetworkRowOutput::Connect => {
-                        if is_secure {
-                            if let Some(ref callback) = *output_cb.borrow() {
-                                callback(AvailableNetworksGroupOutput::ConnectWithPassword {
-                                    urn: urn_clone.clone(),
-                                    ssid: ssid_for_cb.clone(),
-                                });
-                            }
-                        } else {
-                            cb(
-                                urn_clone.clone(),
-                                "connect".to_string(),
-                                serde_json::Value::Null,
-                            );
-                        }
-                    }
-                    NetworkRowOutput::Disconnect => {}
-                });
                 self.root.add(&row.widget());
-                self.rows.insert(urn_str, row);
-            }
+                row
+            });
+            row.update(&props);
+            // connect_output replaces the stored callback, so a reused row
+            // also gets current security and disconnect behavior.
+            let urn = urn.clone();
+            let cb = action_callback.clone();
+            let output_cb = self.output_cb.clone();
+            let secure = network.secure;
+            let ssid = network.ssid.clone();
+            row.connect_output(move |output| {
+                let action = match output {
+                    NetworkRowOutput::Connect if secure => {
+                        if let Some(ref callback) = *output_cb.borrow() {
+                            callback(AvailableNetworksGroupOutput::ConnectWithPassword {
+                                urn: urn.clone(),
+                                ssid: ssid.clone(),
+                            });
+                        }
+                        return;
+                    }
+                    NetworkRowOutput::Connect => "connect",
+                    NetworkRowOutput::Disconnect => "disconnect",
+                };
+                cb(urn.clone(), action.to_string(), serde_json::Value::Null);
+            });
         }
 
         // Remove rows for networks no longer present

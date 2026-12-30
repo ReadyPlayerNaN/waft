@@ -1,0 +1,40 @@
+// A single row is added, updated, then removed. Selection and details follow the visible data.
+struct State {
+    visible: Bool,
+    consistent: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { visible: true, consistent: true }
+    }
+
+    action update(self) -> State {
+        Self {
+            ..self,
+            visible: true,
+        }
+    }
+
+    action remove(self) -> State {
+        Self {
+            ..self,
+            visible: false,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.update(), self.remove() }
+    }
+
+    fn fresh(self) -> Bool {
+        self.consistent
+    }
+}
+
+model view_rows {
+    init = State::init;
+    next = State::next;
+    invariants = [State::fresh];
+    expect = ok;
+}

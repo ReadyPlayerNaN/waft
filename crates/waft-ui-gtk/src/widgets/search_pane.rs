@@ -43,6 +43,21 @@ pub struct SearchPaneWidget {
     items: Rc<RefCell<Vec<AppResultRowProps>>>,
 }
 
+#[cfg(test)]
+mod spock;
+
+fn replace_items(
+    selected: &Cell<usize>,
+    current: &RefCell<Vec<AppResultRowProps>>,
+    items: &[AppResultRowProps],
+    query: &str,
+) -> bool {
+    // A hidden list must not retain a keyboard activation target.
+    selected.set(0);
+    *current.borrow_mut() = items.to_vec();
+    !items.is_empty() || query.is_empty()
+}
+
 impl SearchPaneWidget {
     pub fn new(placeholder: &str) -> Self {
         let root = gtk::Box::builder()
@@ -151,14 +166,13 @@ impl SearchPaneWidget {
     /// Update displayed results. Pass empty vec to show empty state.
     /// Implicitly clears any active loading state.
     pub fn set_results(&self, items: Vec<AppResultRowProps>, query: &str) {
-        if items.is_empty() && !query.is_empty() {
+        let show_results = replace_items(&self.selected, &self.items, &items, query);
+        self.result_list
+            .update(&SearchResultListProps { items, selected: 0 });
+        if !show_results {
             self.empty_state.set_query(query);
             self.stack.set_visible_child_name("empty");
         } else {
-            self.selected.set(0);
-            *self.items.borrow_mut() = items.clone();
-            self.result_list
-                .update(&SearchResultListProps { items, selected: 0 });
             self.scroll.vadjustment().set_value(0.0);
             self.stack.set_visible_child_name("results");
         }
