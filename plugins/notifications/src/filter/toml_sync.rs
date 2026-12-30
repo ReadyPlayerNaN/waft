@@ -157,7 +157,14 @@ pub fn write_sound_config(sound_config: &SoundConfig) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("failed to serialize sound section: {e}"))?;
 
     if let toml::Value::Table(section_table) = section_value {
-        notif_table.insert("sounds".to_string(), toml::Value::Table(section_table));
+        // Settings edits only the master switch and urgency defaults. Leave
+        // per-app rules and other independently authored fields untouched.
+        let sounds = notif_table
+            .entry("sounds")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .ok_or_else(|| anyhow::anyhow!("sounds is not a table"))?;
+        sounds.extend(section_table);
     }
 
     write_config(&root, &path)?;

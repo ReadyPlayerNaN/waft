@@ -57,9 +57,20 @@ fn decide_sound(
     // Group sounds override the requested sound, not the policy's master,
     // DND and sender suppression checks. Never dispatch playback here.
     policy.evaluate(&NotificationContext {
-        sound_file: actions.sound.as_deref().filter(|s| !s.is_empty()).or(ctx.sound_file),
+        sound_file: actions.sound.as_deref()
+            .filter(|s| !s.is_empty())
+            .or(ctx.sound_file),
         ..*ctx
     })
+}
+
+fn startup_profile(
+    saved: Option<String>,
+    profiles: &[waft_protocol::entity::notification_filter::NotificationProfile],
+) -> String {
+    saved.filter(|id| profiles.iter().any(|p| p.id == *id))
+        .or_else(|| profiles.first().map(|p| p.id.clone()))
+        .unwrap_or_else(|| "default".to_string())
 }
 
 fn main() -> Result<()> {
@@ -87,9 +98,7 @@ fn main() -> Result<()> {
         let (groups, profiles) = config::load_filter_config();
 
         // Determine active profile
-        let active_profile_id = filter::load_active_profile()
-            .or_else(|| profiles.first().map(|p| p.id.clone()))
-            .unwrap_or_else(|| "default".to_string());
+        let active_profile_id = startup_profile(filter::load_active_profile(), &profiles);
 
         log::info!(
             "[notifications] loaded {} groups, {} profiles, active: {}",

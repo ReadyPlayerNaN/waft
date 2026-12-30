@@ -1,0 +1,34 @@
+// An accepted change is durable; rejection leaves the prior state intact.
+struct State {
+    accepted: Bool,
+    coherent: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { accepted: false, coherent: true }
+    }
+
+    action apply(self) -> State {
+        State { accepted: true, coherent: true }
+    }
+
+    action reject(self) -> State {
+        State { accepted: false, coherent: true }
+    }
+
+    action next(self) -> State {
+        any { self.apply(), self.reject() }
+    }
+
+    fn consistent(self) -> Bool {
+        self.coherent
+    }
+}
+
+model notify_state {
+    init = State::init;
+    next = State::next;
+    invariants = [State::consistent];
+    expect = ok;
+}

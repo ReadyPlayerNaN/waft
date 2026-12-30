@@ -48,7 +48,7 @@ Freedesktop.org notification server that owns `org.freedesktop.Notifications` on
 | `notification-profile` | `create-profile` | `{profile object}` | Create a new filter profile |
 | `notification-profile` | `update-profile` | `{profile object}` | Update an existing filter profile |
 | `notification-profile` | `delete-profile` | - | Delete a filter profile |
-| `active-profile` | `set-active-profile` | `{"profile_id": "..."}` | Switch the active filter profile |
+| `active-profile` | `set-profile` | `{"profile_id": "..."}` | Switch to an existing filter profile |
 | `sound-config` | `update-sound-config` | `{sound config object}` | Update sound enabled state and per-urgency defaults |
 | `sound-config` | `preview-sound` | `{"reference": "..."}` | Play a sound preview |
 | `notification-sound` | `add-sound` | `{"filename": "...", "data": "base64..."}` | Upload a custom sound file |
@@ -113,7 +113,7 @@ cat "$XDG_RUNTIME_DIR/waft/notifications-recording.jsonl" | jq '.app_name'
 
 **Behavior:**
 - Recording is off by default. Enable it via `config.toml` or the toggle in waft-settings (Notifications page).
-- When toggled on, the log file is truncated to start a fresh recording session.
+- When toggled on, the log file is truncated to start a fresh recording session. Recording requires an absolute `XDG_RUNTIME_DIR` and an owner-only log; if the session cannot start, the toggle remains off.
 - Only notifications that pass filter evaluation are recorded (hidden notifications are excluded).
 - Icon byte data is excluded from the log to avoid bloat.
 - File I/O errors are non-fatal -- a write failure is logged but does not interrupt notification processing.

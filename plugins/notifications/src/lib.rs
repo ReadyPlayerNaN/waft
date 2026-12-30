@@ -248,11 +248,28 @@ impl NotificationsPlugin {
         *matchers_guard = compiled;
     }
 
-    /// Write current sound config to TOML config file.
-    fn sync_sound_config_to_toml(&self) -> anyhow::Result<()> {
-        let sound_cfg = self.sound_config.lock_or_recover().clone();
+    /// Publish profile changes only once the configuration is committed.
+    fn edit_profiles(
+        &self,
+        edit: impl FnOnce(&mut Vec<NotificationProfile>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let groups = self.groups.lock_or_recover();
+        let mut profiles = self.profiles.lock_or_recover();
+        let mut next = profiles.clone();
+        edit(&mut next)?;
+        filter::toml_sync::write_filter_config(&groups, &next)?;
+        *profiles = next;
 
-        filter::toml_sync::write_sound_config(&sound_cfg)
+        let mut active = self.active_profile_id.lock_or_recover();
+        if !profiles.iter().any(|p| p.id == *active) {
+            *active = profiles.first().map_or_else(|| "default".into(), |p| p.id.clone());
+            // Profiles are authoritative. Startup also validates this cache
+            // if the process exits between the two files' atomic renames.
+            if let Err(e) = filter::save_active_profile(&active) {
+                warn!("[notifications] failed to cache fallback profile: {e}");
+            }
+        }
+        Ok(())
     }
 
     /// Write current filter config to TOML config file.
@@ -471,7 +488,7 @@ impl Plugin for NotificationsPlugin {
 
             ("recording", "toggle") => {
                 let new_active = !self.recorder.is_active();
-                self.recorder.set_active(new_active);
+                self.recorder.try_set_active(new_active)?;
                 info!("[notifications] recording toggled to {new_active}");
             }
 
@@ -581,6 +598,7 @@ impl Plugin for NotificationsPlugin {
                     }
                 };
 
+                filter::toml_sync::write_sound_config(&new_config)?;
                 // Update sound config
                 {
                     let mut guard = self.sound_config.lock_or_recover();
@@ -591,10 +609,6 @@ impl Plugin for NotificationsPlugin {
                 {
                     let mut guard = self.sound_policy.lock_or_recover();
                     *guard = sound::policy::SoundPolicy::new(new_config);
-                }
-
-                if let Err(e) = self.sync_sound_config_to_toml() {
-                    warn!("[notifications] failed to write sound config: {e}");
                 }
 
                 info!("[notifications] updated sound config");
@@ -609,12 +623,13 @@ impl Plugin for NotificationsPlugin {
                     .to_string();
 
                 {
+                    let profiles = self.profiles.lock_or_recover();
+                    if !profiles.iter().any(|p| p.id == profile_id) {
+                        anyhow::bail!("profile not found");
+                    }
                     let mut guard = self.active_profile_id.lock_or_recover();
+                    filter::save_active_profile(&profile_id)?;
                     *guard = profile_id.clone();
-                }
-
-                if let Err(e) = filter::save_active_profile(&profile_id) {
-                    warn!("[notifications] failed to save active profile: {e}");
                 }
 
                 info!("[notifications] active profile set to {profile_id}");
@@ -785,48 +800,36 @@ impl Plugin for NotificationsPlugin {
                 let profile: NotificationProfile = serde_json::from_value(params)?;
                 let profile_id = profile.id.clone();
 
-                {
-                    let mut profiles_guard = self.profiles.lock_or_recover();
-                    profiles_guard.push(profile);
-                }
-
-                if let Err(e) = self.sync_config_to_toml() {
-                    warn!("[notifications] failed to write config: {e}");
-                }
-
+                self.edit_profiles(|profiles| {
+                    if profiles.iter().any(|p| p.id == profile_id) {
+                        anyhow::bail!("duplicate profile id");
+                    }
+                    profiles.push(profile);
+                    Ok(())
+                })?;
                 info!("[notifications] created profile {profile_id}");
             }
 
             ("notification-profile", "update-profile") => {
                 let profile: NotificationProfile = serde_json::from_value(params)?;
 
-                {
-                    let mut profiles_guard = self.profiles.lock_or_recover();
-
-                    if let Some(existing) = profiles_guard.iter_mut().find(|p| p.id == entity_id) {
-                        *existing = profile.clone();
-                    } else {
-                        anyhow::bail!("profile not found");
-                    }
+                if profile.id != entity_id {
+                    anyhow::bail!("profile id does not match target");
                 }
-
-                if let Err(e) = self.sync_config_to_toml() {
-                    warn!("[notifications] failed to write config: {e}");
-                }
-
-                info!("[notifications] updated profile {}", profile.id);
+                self.edit_profiles(|profiles| {
+                    let existing = profiles.iter_mut().find(|p| p.id == entity_id)
+                        .ok_or_else(|| anyhow::anyhow!("profile not found"))?;
+                    *existing = profile;
+                    Ok(())
+                })?;
+                info!("[notifications] updated profile {entity_id}");
             }
 
             ("notification-profile", "delete-profile") => {
-                {
-                    let mut profiles_guard = self.profiles.lock_or_recover();
-                    profiles_guard.retain(|p| p.id != entity_id);
-                }
-
-                if let Err(e) = self.sync_config_to_toml() {
-                    warn!("[notifications] failed to write config: {e}");
-                }
-
+                self.edit_profiles(|profiles| {
+                    profiles.retain(|p| p.id != entity_id);
+                    Ok(())
+                })?;
                 info!("[notifications] deleted profile {entity_id}");
             }
 

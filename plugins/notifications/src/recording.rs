@@ -5,6 +5,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,8 +26,17 @@ impl NotificationRecorder {
     /// Resolves the log path from `$XDG_RUNTIME_DIR/waft/notifications-recording.jsonl`.
     /// Creates the `waft/` subdirectory if needed.
     pub fn new(active: bool) -> Self {
-        let runtime_dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
-        let waft_dir = PathBuf::from(&runtime_dir).join("waft");
+        let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        else {
+            warn!("[notifications/recording] no private runtime directory");
+            return Self {
+                active: Default::default(),
+                log_path: PathBuf::new(),
+            };
+        };
+        let waft_dir = runtime_dir.join("waft");
 
         if let Err(e) = fs::create_dir_all(&waft_dir) {
             warn!("[notifications/recording] failed to create waft dir: {e}");
@@ -34,10 +44,17 @@ impl NotificationRecorder {
 
         let log_path = waft_dir.join("notifications-recording.jsonl");
 
-        Self {
-            active: Arc::new(StdMutex::new(active)),
+        let recorder = Self {
+            active: Default::default(),
             log_path,
+        };
+        if active {
+            match recorder.open_log() {
+                Ok(_) => *recorder.active.lock_or_recover() = true,
+                Err(e) => warn!("[notifications/recording] cannot open log: {e}"),
+            }
         }
+        recorder
     }
 
     /// Record a notification to the log file.
@@ -46,9 +63,10 @@ impl NotificationRecorder {
     /// File I/O errors are logged but never propagated -- recording must not
     /// disrupt the notification pipeline.
     pub fn record(&self, notification: &proto::Notification, urn: &str) {
-        let active = *self.active.lock_or_recover();
-
-        if !active {
+        // Keep the session locked through the append: once disable returns,
+        // no record from this session can leak into the next one.
+        let active = self.active.lock_or_recover();
+        if !*active {
             return;
         }
 
@@ -100,18 +118,18 @@ impl NotificationRecorder {
     /// When transitioning from inactive to active, truncates the log file
     /// to start a clean recording session.
     pub fn set_active(&self, new_active: bool) {
-        let mut guard = self.active.lock_or_recover();
-
-        let was_active = *guard;
-        *guard = new_active;
-
-        // Truncate log file when transitioning from inactive to active
-        if !was_active
-            && new_active
-            && let Err(e) = fs::write(&self.log_path, b"")
-        {
-            warn!("[notifications/recording] failed to truncate log file: {e}");
+        if let Err(e) = self.try_set_active(new_active) {
+            warn!("[notifications/recording] failed to start session: {e}");
         }
+    }
+
+    pub(super) fn try_set_active(&self, new_active: bool) -> std::io::Result<()> {
+        let mut guard = self.active.lock_or_recover();
+        if !*guard && new_active {
+            self.open_log()?.set_len(0)?;
+        }
+        *guard = new_active;
+        Ok(())
     }
 
     /// Returns whether recording is currently active.
@@ -119,12 +137,22 @@ impl NotificationRecorder {
         *self.active.lock_or_recover()
     }
 
-    /// Append a single line to the log file.
-    fn append_line(&self, line: &str) -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
+    fn open_log(&self) -> std::io::Result<fs::File> {
+        let file = OpenOptions::new()
             .append(true)
             .create(true)
+            .mode(0o600)
             .open(&self.log_path)?;
+        // Creation mode alone does not protect a log left by an older build.
+        if file.metadata()?.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(file)
+    }
+
+    /// Append a single line to the log file.
+    fn append_line(&self, line: &str) -> std::io::Result<()> {
+        let mut file = self.open_log()?;
         writeln!(file, "{line}")
     }
 }
@@ -150,10 +178,13 @@ fn sanitize_notification(notification: &proto::Notification) -> proto::Notificat
 }
 
 #[cfg(test)]
+mod spock;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn make_test_notification() -> proto::Notification {
+    pub(super) fn make_test_notification() -> proto::Notification {
         proto::Notification {
             title: "Test Title".to_string(),
             description: "Test body".to_string(),

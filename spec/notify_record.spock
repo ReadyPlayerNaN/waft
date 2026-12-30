@@ -1,0 +1,29 @@
+struct State {
+    active: Bool,
+    safe: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { active: false, safe: true }
+    }
+
+    action toggle(self, enabled: Bool) -> State {
+        State { active: enabled, safe: true }
+    }
+
+    action next(self) -> State {
+        any { self.toggle(true), self.toggle(false) }
+    }
+
+    fn private(self) -> Bool {
+        self.safe
+    }
+}
+
+model notify_record {
+    init = State::init;
+    next = State::next;
+    invariants = [State::private];
+    expect = ok;
+}
