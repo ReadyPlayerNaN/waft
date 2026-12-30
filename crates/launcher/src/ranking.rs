@@ -205,8 +205,15 @@ pub fn rank_results(
         }
     }
 
-    // Sort by score descending and truncate to max_results
+    // Adjacent u64 workspace IDs can have identical floating-point scores.
+    // Compare IDs directly for empty-query window ordering before truncation.
     scored.sort_by(|a, b| {
+        if empty
+            && let (ScoredEntry::Window { index: left, .. }, ScoredEntry::Window { index: right, .. }) = (a, b)
+        {
+            return index.windows[*left].window.workspace_id
+                .cmp(&index.windows[*right].window.workspace_id);
+        }
         score_of(b)
             .partial_cmp(&score_of(a))
             .unwrap_or(std::cmp::Ordering::Equal)

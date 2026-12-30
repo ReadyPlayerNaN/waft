@@ -5,6 +5,33 @@ use serde_json::json;
 #[path = "../../../../spec/trace.rs"]
 mod trace;
 
+mod catalog;
+
+#[test]
+fn workspace_ids_keep_integer_order_before_truncation() {
+    let mut trace = trace::Trace::new("launcher_workspaces_precision");
+    let mut index = SearchIndex::new();
+    for (step, low, cap) in [
+        ("init", 3, 2),
+        ("adjacent", 1u64 << 53, 2),
+        ("cap", 1u64 << 53, 1),
+    ] {
+        index.windows = vec![
+            tests::make_window_entry("high", "Second", "x", false, low + 1),
+            tests::make_window_entry("low", "First", "x", false, low),
+        ];
+        let results = rank_results(&index, "", &UsageMap::new(), false, cap);
+        let ascending = results[0].urn().expect("window").id() == "low";
+        trace.record(
+            step,
+            json!([]),
+            json!({"ascending":ascending,"count":results.len()}),
+        );
+        assert_eq!(results.len(), cap);
+        assert!(ascending, "wrong first workspace at {low}");
+    }
+}
+
 #[test]
 fn full_label_order_precedes_truncation() {
     let mut trace = trace::Trace::new("launcher_order_rebuild");

@@ -1,0 +1,34 @@
+// A project rename and an app availability cycle both replace one visible result.
+struct State {
+    old_visible: Bool,
+    new_visible: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { old_visible: true, new_visible: false }
+    }
+
+    action replace(self) -> State {
+        State { old_visible: false, new_visible: true }
+    }
+
+    action remove(self) -> State {
+        State { old_visible: false, new_visible: false }
+    }
+
+    action next(self) -> State {
+        any { self.replace(), self.remove() }
+    }
+
+    fn fresh(self) -> Bool {
+        !(self.old_visible && self.new_visible)
+    }
+}
+
+model launcher_catalog {
+    init = State::init;
+    next = State::next;
+    invariants = [State::fresh];
+    expect = ok;
+}

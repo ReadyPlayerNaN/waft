@@ -52,9 +52,12 @@ pub fn record_launch_in(map: &mut UsageMap, urn: &str) {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let entry = map.entry(urn.to_string()).or_default();
-    entry.launches += 1;
+    entry.launches = entry.launches.saturating_add(1);
     entry.last_used_secs = now;
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,30 @@
+// Lowercase expansion should not move highlights outside the original label.
+struct State {
+    matched: Bool,
+    exact: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { matched: true, exact: true }
+    }
+
+    action expand(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        self.expand()
+    }
+
+    fn aligned(self) -> Bool {
+        self.matched && self.exact
+    }
+}
+
+model launcher_unicode {
+    init = State::init;
+    next = State::next;
+    invariants = [State::aligned];
+    expect = ok;
+}

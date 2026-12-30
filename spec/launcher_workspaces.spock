@@ -1,0 +1,37 @@
+// Empty-query workspace ordering is by integer ID, including beyond 2^53.
+struct State {
+    ascending: Bool,
+    count: 1..=2,
+}
+
+impl State {
+    action init() -> State {
+        State { ascending: true, count: 2 }
+    }
+
+    action adjacent(self) -> State {
+        self
+    }
+
+    action cap(self) -> State {
+        Self {
+            ..self,
+            count: 1,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.adjacent(), self.cap() }
+    }
+
+    fn earliest(self) -> Bool {
+        self.ascending
+    }
+}
+
+model launcher_workspaces {
+    init = State::init;
+    next = State::next;
+    invariants = [State::earliest];
+    expect = ok;
+}

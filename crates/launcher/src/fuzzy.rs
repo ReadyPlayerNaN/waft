@@ -29,43 +29,17 @@ pub fn fuzzy_match_positions(query: &str, target: &str) -> Option<(f64, Vec<usiz
     let query_lower: Vec<char> = query.to_lowercase().chars().collect();
     let target_lower: Vec<char> = target.to_lowercase().chars().collect();
 
-    let mut qi = 0;
-    let mut last_match: Option<usize> = None;
-    let mut contiguous_bonus = 0.0;
-    let mut matched = 0usize;
-    let mut first_match: Option<usize> = None;
-    let mut positions: Vec<usize> = Vec::new();
-
-    for (ti, &tc) in target_lower.iter().enumerate() {
-        if qi < query_lower.len() && tc == query_lower[qi] {
-            if first_match.is_none() {
-                first_match = Some(ti);
-            }
-            // Contiguous bonus
-            if let Some(last) = last_match
-                && last + 1 == ti
-            {
-                contiguous_bonus += 0.1;
-            }
-            last_match = Some(ti);
-            matched += 1;
-            positions.push(ti);
-            qi += 1;
-        }
-    }
-
-    if qi < query_lower.len() {
-        return None; // Not all query chars matched
-    }
-
-    let base_score = matched as f64 / target_lower.len().max(1) as f64;
-    let prefix_bonus = if first_match == Some(0) && last_match == Some(query_lower.len() - 1) {
-        0.5
-    } else {
-        0.0
-    };
-
-    Some((base_score + contiguous_bonus + prefix_bonus, positions))
+    // A single original character (e.g. İ) can lowercase to multiple
+    // characters. Keep whole-string lowercasing for contextual forms.
+    let char_map: Vec<_> = target
+        .chars()
+        .enumerate()
+        .flat_map(|(i, ch)| ch.to_lowercase().map(move |_| i))
+        .collect();
+    let (score, mut positions) =
+        fuzzy_match_positions_chars(&query_lower, &target_lower, &char_map)?;
+    positions.dedup();
+    Some((score, positions))
 }
 
 /// Score how well `query` fuzzy-matches `target` on pre-normalized char slices.
@@ -196,6 +170,9 @@ pub fn build_highlight_markup(text: &str, positions: &[usize]) -> String {
 
     result
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

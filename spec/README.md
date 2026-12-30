@@ -13,7 +13,7 @@ TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked 
     -p waft-plugin-awww -p waft-plugin-sunsetr --bin waft-sunsetr-daemon spock
 TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
     -p waft-launcher -p waft-settings --bin waft-settings spock
-for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue timer_calendar timer_environment timer_limit display_pending; do
+for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue timer_calendar timer_environment timer_limit display_pending launcher_unicode launcher_workspaces launch_count launcher_catalog; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
@@ -64,6 +64,9 @@ done
 
 - `timer_calendar` checks that the minute-resolution picker retains precise or zoned expressions as custom text. `timer_environment` follows the assignment field through editing and invalid input. `timer_limit` checks CPU and memory validation separately, including non-finite numbers.
 - `display_pending` compares outstanding test requests with actual reconciliation callbacks after partial success, disconnect, late failure and repeated disconnect. No display server is used.
+
+- `launcher_unicode` checks original character positions and rendered highlight markup after lowercase expansion. `launcher_workspaces` checks adjacent integer workspace IDs beyond exact floating-point precision, including a one-result cap.
+- `launch_count` checks saturation across JSON save/reload cycles. `launcher_catalog` checks project replacement and application availability/removal independently using synthetic project names and an in-memory client store.
 
 To regenerate the shortest input sequence for the stale-to-outdated case:
 

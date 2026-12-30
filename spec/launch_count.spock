@@ -1,0 +1,36 @@
+struct State {
+    maximum: Bool,
+    completed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { maximum: false, completed: true }
+    }
+
+    action record(self) -> State {
+        Self {
+            ..self,
+            maximum: true,
+        }
+    }
+
+    action reload(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any { self.record(), self.reload() }
+    }
+
+    fn safe(self) -> Bool {
+        self.completed
+    }
+}
+
+model launch_count {
+    init = State::init;
+    next = State::next;
+    invariants = [State::safe];
+    expect = ok;
+}
