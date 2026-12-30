@@ -24,9 +24,9 @@ pub struct NiriOutputInfo {
     pub model: String,
     pub modes: Vec<NiriModeInfo>,
     pub current_mode: Option<usize>,
-    #[serde(alias="vrr_supported")]
+    #[serde(alias = "vrr_supported")]
     pub vrr_support: bool,
-    #[serde(alias="vrr_enabled")]
+    #[serde(alias = "vrr_enabled")]
     pub vrr: bool,
     pub physical_size: Option<[u32; 2]>,
     pub logical: Option<NiriLogicalOutput>,
@@ -57,8 +57,37 @@ pub async fn query_outputs() -> Result<NiriOutputsResponse> {
 
 /// Set the display mode for an output.
 pub async fn set_mode(output_name: &str, mode_idx: usize) -> Result<()> {
-    let idx_str = mode_idx.to_string();
-    commands::niri_output(&[output_name, "mode", &idx_str]).await
+    let modes = response_to_states(&query_outputs().await?);
+    let state = modes.get(output_name).context("output disappeared")?;
+    set_known_mode(output_name, state, mode_idx).await
+}
+
+fn mode_argument(state: &DisplayOutputState, mode_idx: usize) -> Result<String> {
+    let mode = state.modes.get(mode_idx).with_context(|| {
+        format!(
+            "mode_index {} out of range (output {} has {} modes)",
+            mode_idx,
+            state.name,
+            state.modes.len()
+        )
+    })?;
+    // Settings sends an index into the advertised modes. The CLI expects
+    // geometry with a refresh rate in Hz, not the index itself.
+    Ok(format!(
+        "{}x{}@{:.3}",
+        mode.width,
+        mode.height,
+        mode.refresh_rate_hz()
+    ))
+}
+
+async fn set_known_mode(
+    output_name: &str,
+    state: &DisplayOutputState,
+    mode_idx: usize,
+) -> Result<()> {
+    let mode = mode_argument(state, mode_idx)?;
+    commands::niri_output(&[output_name, "mode", &mode]).await
 }
 
 /// Toggle VRR for an output.
@@ -67,9 +96,13 @@ pub async fn toggle_vrr(output_name: &str, enable: bool) -> Result<()> {
     commands::niri_output(&[output_name, "vrr", value]).await
 }
 
+fn scale_argument(scale: f64) -> String {
+    scale.to_string()
+}
+
 /// Set the scale for an output.
 pub async fn set_scale(output_name: &str, scale: f64) -> Result<()> {
-    let scale_str = format!("{scale:.2}");
+    let scale_str = scale_argument(scale);
     commands::niri_output(&[output_name, "scale", &scale_str]).await
 }
 
@@ -110,7 +143,9 @@ pub fn response_to_states(response: &NiriOutputsResponse) -> HashMap<String, Dis
                         preferred: m.preferred,
                     })
                     .collect(),
-                current_mode_idx: info.current_mode.unwrap_or(0),
+                // A disabled output can still advertise modes. Keep None
+                // outside the valid range so to_entity uses its empty mode.
+                current_mode_idx: info.current_mode.unwrap_or(info.modes.len()),
                 custom_mode: false,
                 vrr_support: info.vrr_support,
                 vrr: info.vrr,
@@ -233,16 +268,7 @@ pub async fn handle_action(
                 .context("set-mode action requires 'mode_index' parameter")?
                 as usize;
 
-            if mode_idx >= state.modes.len() {
-                anyhow::bail!(
-                    "mode_index {} out of range (output {} has {} modes)",
-                    mode_idx,
-                    output_name,
-                    state.modes.len()
-                );
-            }
-
-            set_mode(output_name, mode_idx).await
+            set_known_mode(output_name, state, mode_idx).await
         }
         "toggle-vrr" => {
             let new_state = !state.vrr;
@@ -285,6 +311,9 @@ pub async fn handle_action(
         }
     }
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

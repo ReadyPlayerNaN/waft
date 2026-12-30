@@ -1,0 +1,34 @@
+// An applied setting must preserve its meaning, a rejected save its source.
+struct State {
+    accepted: Bool,
+    intact: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { accepted: false, intact: true }
+    }
+
+    action apply(self) -> State {
+        State { accepted: true, intact: true }
+    }
+
+    action reject(self) -> State {
+        State { accepted: false, intact: true }
+    }
+
+    action next(self) -> State {
+        any { self.apply(), self.reject() }
+    }
+
+    fn preserved(self) -> Bool {
+        self.intact
+    }
+}
+
+model monitor_config {
+    init = State::init;
+    next = State::next;
+    invariants = [State::preserved];
+    expect = ok;
+}
