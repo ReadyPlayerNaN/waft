@@ -48,6 +48,7 @@ struct Display {
     name: String,
     display_type: DisplayType,
     brightness: f64,
+    maximum: u32,
     connector: Option<String>,
 }
 
@@ -89,7 +90,10 @@ async fn discover_backlight_devices() -> Result<Vec<Display>> {
         return Ok(Vec::new());
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_backlights(&String::from_utf8_lossy(&output.stdout)))
+}
+
+fn parse_backlights(stdout: &str) -> Vec<Display> {
     let mut displays = Vec::new();
 
     for line in stdout.lines() {
@@ -100,10 +104,10 @@ async fn discover_backlight_devices() -> Result<Vec<Display>> {
         let parts: Vec<&str> = line.split(',').collect();
         if parts.len() >= 5 {
             let device_name = parts[0];
-            let current: u32 = parts[2].parse().unwrap_or(0);
-            let max: u32 = parts[4].parse().unwrap_or(1);
-
-            if max == 0 {
+            let (Ok(current), Ok(max)) = (parts[2].parse::<u32>(), parts[4].parse::<u32>()) else {
+                continue;
+            };
+            if device_name.is_empty() || parts[1] != "backlight" || max == 0 || current > max {
                 continue;
             }
 
@@ -114,13 +118,14 @@ async fn discover_backlight_devices() -> Result<Vec<Display>> {
                 id: format!("backlight:{device_name}"),
                 name: display_name,
                 display_type: DisplayType::Backlight,
+                maximum: max,
                 brightness,
                 connector: None, // resolved later
             });
         }
     }
 
-    Ok(displays)
+    displays
 }
 
 // ---------------------------------------------------------------------------
@@ -137,24 +142,25 @@ async fn parse_ddc_monitors(ddcutil_output: &str) -> Result<Vec<Display>> {
     for line in ddcutil_output.lines() {
         let trimmed = line.trim();
 
-        if trimmed.starts_with("Display ") {
+        if trimmed.starts_with("Display ") || trimmed.starts_with("Invalid display") {
             // Flush previous display
             if let (Some(display_num), Some(model)) = (current_display.take(), current_model.take())
-                && let Ok(brightness) = get_ddc_brightness(display_num).await
+                && let Ok((brightness, maximum)) = get_ddc_brightness(display_num).await
             {
                 displays.push(Display {
                     id: format!("ddc:{display_num}"),
                     name: model,
                     display_type: DisplayType::External,
+                    maximum,
                     brightness,
                     connector: None, // resolved later
                 });
             }
 
-            if let Some(num_str) = trimmed.strip_prefix("Display ") {
-                current_display = num_str.trim().parse().ok();
-                current_model = None;
-            }
+            current_display = trimmed
+                .strip_prefix("Display ")
+                .and_then(|n| n.trim().parse().ok());
+            current_model = None;
         } else if trimmed.starts_with("Model:") {
             current_model = Some(trimmed.trim_start_matches("Model:").trim().to_string());
         } else if current_model.is_none() && trimmed.contains("Monitor") {
@@ -164,9 +170,10 @@ async fn parse_ddc_monitors(ddcutil_output: &str) -> Result<Vec<Display>> {
 
     // Flush last display
     if let (Some(display_num), Some(model)) = (current_display, current_model)
-        && let Ok(brightness) = get_ddc_brightness(display_num).await
+        && let Ok((brightness, maximum)) = get_ddc_brightness(display_num).await
     {
         displays.push(Display {
+            maximum,
             id: format!("ddc:{display_num}"),
             name: model,
             display_type: DisplayType::External,
@@ -179,7 +186,7 @@ async fn parse_ddc_monitors(ddcutil_output: &str) -> Result<Vec<Display>> {
 }
 
 /// Get current brightness for a DDC display (VCP code 0x10).
-async fn get_ddc_brightness(display_num: u32) -> Result<f64> {
+async fn get_ddc_brightness(display_num: u32) -> Result<(f64, u32)> {
     let output = run_command(
         "ddcutil",
         &["getvcp", "10", "--brief", "-d", &display_num.to_string()],
@@ -190,16 +197,19 @@ async fn get_ddc_brightness(display_num: u32) -> Result<f64> {
         return Err(anyhow!("ddcutil getvcp failed"));
     }
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_vcp(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_vcp(stdout: &str) -> Result<(f64, u32)> {
     // Brief format: VCP 10 C 50 100
     for line in stdout.lines() {
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 5 && parts[0] == "VCP" && parts[1] == "10" {
-            let current: f64 = parts[3].parse().unwrap_or(0.0);
-            let max: f64 = parts[4].parse().unwrap_or(100.0);
-            if max > 0.0 {
-                return Ok(current / max);
-            }
+        if let ["VCP", "10", "C", current, max, ..] = parts.as_slice()
+            && let (Ok(current), Ok(max)) = (current.parse::<u32>(), max.parse::<u32>())
+            && max > 0
+            && current <= max
+        {
+            return Ok((f64::from(current) / f64::from(max), max));
         }
     }
 
@@ -211,7 +221,7 @@ async fn get_ddc_brightness(display_num: u32) -> Result<f64> {
 // ---------------------------------------------------------------------------
 
 /// Set brightness for a device identified by its id.
-async fn set_brightness(device_id: &str, value: f64) -> Result<()> {
+async fn set_brightness(device_id: &str, value: f64, maximum: u32) -> Result<()> {
     let value = value.clamp(0.0, 1.0);
 
     if let Some(device_name) = device_id.strip_prefix("backlight:") {
@@ -220,7 +230,7 @@ async fn set_brightness(device_id: &str, value: f64) -> Result<()> {
         let num: u32 = display_num
             .parse()
             .map_err(|_| anyhow!("Invalid DDC display number: {display_num}"))?;
-        set_ddc_brightness(num, value).await
+        set_ddc_brightness(num, value, maximum).await
     } else {
         Err(anyhow!("Unknown device type: {device_id}"))
     }
@@ -244,8 +254,12 @@ async fn set_backlight_brightness(device_name: &str, value: f64) -> Result<()> {
     Ok(())
 }
 
-async fn set_ddc_brightness(display_num: u32, value: f64) -> Result<()> {
-    let brightness = (value * 100.0).round() as u32;
+fn ddc_value(value: f64, maximum: u32) -> u32 {
+    (value * f64::from(maximum)).round() as u32
+}
+
+async fn set_ddc_brightness(display_num: u32, value: f64, maximum: u32) -> Result<()> {
+    let brightness = ddc_value(value, maximum);
     let output = run_command(
         "ddcutil",
         &[
@@ -321,8 +335,11 @@ fn resolve_backlight_connector(device_name: &str) -> Option<String> {
 
     // Look for DRM connector directories under the PCI device's drm subdirectory.
     // Pattern: {pci_path}/drm/card*-{connector}
-    let drm_dir = pci_path.join("drm");
-    let entries = match std::fs::read_dir(&drm_dir) {
+    backlight_connector_in(&pci_path.join("drm"), device_name)
+}
+
+fn backlight_connector_in(drm_dir: &Path, device_name: &str) -> Option<String> {
+    let entries = match std::fs::read_dir(drm_dir) {
         Ok(e) => e,
         Err(e) => {
             debug!("[brightness] Could not read {}: {e}", drm_dir.display());
@@ -330,42 +347,40 @@ fn resolve_backlight_connector(device_name: &str) -> Option<String> {
         }
     };
 
+    // A PCI parent normally contains drm/cardN/cardN-eDP-1. Also
+    // accept a flat class directory, but never guess between panels.
+    let mut candidates = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        // DRM entries look like "card0-eDP-1", "card1-DP-3", etc.
-        // Strip the "cardN-" prefix to get the connector name.
-        if let Some(pos) = name_str.find('-') {
-            let connector = &name_str[pos + 1..];
-            // Check if this is an enabled connector (has `enabled` file with "enabled")
-            let status_path = entry.path().join("status");
-            if let Ok(status) = std::fs::read_to_string(&status_path)
-                && status.trim() == "connected"
-            {
-                debug!("[brightness] Backlight {device_name} → connector {connector}");
-                return Some(connector.to_string());
+        let Some(card) = name.to_str().and_then(|n| n.strip_prefix("card")) else {
+            continue;
+        };
+        if card.parse::<u32>().is_ok() {
+            if let Ok(children) = std::fs::read_dir(entry.path()) {
+                candidates.extend(children.flatten());
             }
+        } else {
+            candidates.push(entry);
         }
     }
-
-    // Fallback: if only one connector exists under the DRM device, use it
-    let entries: Vec<_> = std::fs::read_dir(&drm_dir)
-        .ok()?
-        .flatten()
-        .filter(|e| {
-            let n = e.file_name();
-            n.to_string_lossy().contains('-')
-        })
-        .collect();
-
-    if entries.len() == 1 {
-        let name = entries[0].file_name();
-        let name_str = name.to_string_lossy();
-        if let Some(pos) = name_str.find('-') {
-            let connector = &name_str[pos + 1..];
-            debug!("[brightness] Backlight {device_name} → connector {connector} (sole entry)");
-            return Some(connector.to_string());
-        }
+    let mut panels = candidates.iter().filter_map(|entry| {
+        let name = entry.file_name();
+        let (card, connector) = name.to_str()?.strip_prefix("card")?.split_once('-')?;
+        card.parse::<u32>().ok()?;
+        let internal = ["eDP-", "LVDS-", "DSI-"]
+            .iter()
+            .any(|prefix| connector.starts_with(prefix));
+        (internal
+            && std::fs::read_to_string(entry.path().join("status"))
+                .ok()?
+                .trim()
+                == "connected")
+            .then(|| connector.to_owned())
+    });
+    if let Some(panel) = panels.next()
+        && panels.next().is_none()
+    {
+        return Some(panel);
     }
 
     debug!("[brightness] No connector found for backlight {device_name}");
@@ -392,13 +407,14 @@ fn resolve_ddc_connector(display_num: u32, ddcutil_output: &str) -> Option<Strin
 
 /// Parse the I2C bus number for a given display from `ddcutil detect` output.
 fn parse_i2c_bus_for_display(display_num: u32, output: &str) -> Option<u32> {
-    let target = format!("Display {display_num}");
     let mut in_target_display = false;
 
     for line in output.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with("Display ") {
-            in_target_display = trimmed.starts_with(&target);
+        if let Some(number) = trimmed.strip_prefix("Display ") {
+            in_target_display = number.trim().parse::<u32>() == Ok(display_num);
+        } else if trimmed.starts_with("Invalid display") {
+            in_target_display = false;
         }
         if in_target_display {
             // Look for "I2C bus:  /dev/i2c-N" or "I2C bus: /dev/i2c-N"
@@ -479,8 +495,8 @@ async fn watch_backlight_brightness(
     displays: Arc<StdMutex<Vec<Display>>>,
     notifier: EntityNotifier,
 ) -> Result<()> {
-    use tokio::io::unix::AsyncFd;
     use tokio::io::Interest;
+    use tokio::io::unix::AsyncFd;
 
     let mut fds: Vec<AsyncFd<std::fs::File>> = Vec::new();
     for device_name in &backlight_devices {
@@ -491,7 +507,10 @@ async fn watch_backlight_brightness(
             .map_err(|e| anyhow!("Could not open {}: {e}", path.display()))?;
         let fd = AsyncFd::with_interest(file, Interest::READABLE | Interest::PRIORITY)
             .map_err(|e| anyhow!("Could not poll {}: {e}", path.display()))?;
-        debug!("[brightness] Watching {} via poll notification", path.display());
+        debug!(
+            "[brightness] Watching {} via poll notification",
+            path.display()
+        );
         fds.push(fd);
     }
     if fds.is_empty() {
@@ -517,8 +536,7 @@ async fn watch_backlight_brightness(
                     if display.display_type != DisplayType::Backlight {
                         continue;
                     }
-                    let device_name =
-                        display.id.strip_prefix("backlight:").unwrap_or(&display.id);
+                    let device_name = display.id.strip_prefix("backlight:").unwrap_or(&display.id);
                     if let Some(brightness) = read_sysfs_brightness(device_name)
                         && (display.brightness - brightness).abs() > 0.001
                     {
@@ -675,15 +693,11 @@ impl Plugin for BrightnessPlugin {
         params: serde_json::Value,
     ) -> anyhow::Result<serde_json::Value> {
         if action == "set-brightness" {
-            let new_brightness = params
-                .get("value")
-                .and_then(waft_plugin::serde_json::Value::as_f64)
-                .unwrap_or(0.0)
-                .clamp(0.0, 1.0);
-
             let device_id = urn.id().to_string();
+            let (new_brightness, maximum) =
+                brightness_request(&self.displays.lock_or_recover(), &device_id, &params)?;
 
-            if let Err(e) = set_brightness(&device_id, new_brightness).await {
+            if let Err(e) = set_brightness(&device_id, new_brightness, maximum).await {
                 log::error!("[brightness] Failed to set brightness for {device_id}: {e}");
                 return Err(e);
             }
@@ -706,6 +720,25 @@ impl Plugin for BrightnessPlugin {
 // ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod spock;
+
+fn brightness_request(
+    displays: &[Display],
+    id: &str,
+    params: &serde_json::Value,
+) -> Result<(f64, u32)> {
+    let display = displays
+        .iter()
+        .find(|d| d.id == id)
+        .ok_or_else(|| anyhow!("Unknown display: {id}"))?;
+    let value = params
+        .get("value")
+        .and_then(serde_json::Value::as_f64)
+        .ok_or_else(|| anyhow!("Missing numeric brightness value"))?;
+    Ok((value.clamp(0.0, 1.0), display.maximum))
+}
 
 fn main() -> Result<()> {
     PluginRunner::new("brightness", &[entity::display::DISPLAY_ENTITY_TYPE])
@@ -749,6 +782,7 @@ mod tests {
             name: id.to_string(),
             display_type: dt,
             brightness,
+            maximum: 100,
             connector: None,
         }
     }
@@ -888,6 +922,7 @@ Display 2
                 name: "Built-in Display".to_string(),
                 display_type: DisplayType::Backlight,
                 brightness: 0.7,
+                maximum: 100,
                 connector: Some("eDP-1".to_string()),
             }])),
         };

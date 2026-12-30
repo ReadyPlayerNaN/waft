@@ -1,0 +1,34 @@
+// A synthetic probe or action either resolves exactly or is rejected.
+struct State {
+    accepted: Bool,
+    correct: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { accepted: false, correct: true }
+    }
+
+    action resolve(self) -> State {
+        State { accepted: true, correct: true }
+    }
+
+    action reject(self) -> State {
+        State { accepted: false, correct: true }
+    }
+
+    action next(self) -> State {
+        any { self.resolve(), self.reject() }
+    }
+
+    fn targeted(self) -> Bool {
+        self.correct
+    }
+}
+
+model monitor_probe {
+    init = State::init;
+    next = State::next;
+    invariants = [State::targeted];
+    expect = ok;
+}

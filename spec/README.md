@@ -16,7 +16,8 @@ TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked 
 TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
     -p waft-overview --bin waft-overview -p waft-ui-gtk spock
 TMPDIR="$SPOCK_TRACE_DIR" TZ=UTC cargo test --locked -p waft-activity-viewer --bin waft-activity-viewer spock
-for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue timer_calendar timer_environment timer_limit display_pending launcher_unicode launcher_workspaces launch_count launcher_catalog client_gate client_soak config_commit view_rows live_settings phase_span record_policy viewer_edit civil_day notify_choice notify_output notify_state notify_record; do
+TMPDIR="$SPOCK_TRACE_DIR" cargo test --locked -p waft-plugin-brightness --bin waft-brightness-daemon spock
+for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue timer_calendar timer_environment timer_limit display_pending launcher_unicode launcher_workspaces launch_count launcher_catalog client_gate client_soak config_commit view_rows live_settings phase_span record_policy viewer_edit civil_day notify_choice notify_output notify_state notify_record monitor_probe; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
@@ -91,6 +92,8 @@ done
 
 - `notify_state` covers active profile selection, editing without changing identity, deletion fallback, stale startup selection, bad TOML and preserving per-app sounds. The tests use child processes with private config, state and runtime paths for real Settings-style plugin actions.
 - `notify_record` observes the recording entity, stopping and restarting a session, private file permissions and failure to open a fresh log. It does not model OS scheduling or durability after a power loss.
+
+- `monitor_probe` covers exact DDC display sections, invalid sections, nested and disconnected DRM connectors, malformed backlight and VCP readings, non-percent VCP maxima, and request validation. The tests use fixture strings and temporary DRM trees, never hardware commands.
 
 To regenerate the shortest input sequence for the stale-to-outdated case:
 
