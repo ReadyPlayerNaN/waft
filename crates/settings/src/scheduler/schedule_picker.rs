@@ -332,6 +332,9 @@ impl SchedulePicker {
 
 // ── Parser ─────────────────────────────────────────────────────────────────
 
+#[cfg(test)]
+mod spock;
+
 enum ParsedSpec {
     Minutely,
     EveryNMinutes(u32),
@@ -417,12 +420,13 @@ fn parse_daily_time(spec: &str) -> Option<(u32, u32)> {
     parse_hhmm(time)
 }
 
-/// Parse "HH:MM[:SS]" → (h, m).
+/// Structured controls only emit whole minutes. Leave additional precision,
+/// timezone suffixes and other expressions in the custom field verbatim.
 fn parse_hhmm(time: &str) -> Option<(u32, u32)> {
     let mut parts = time.split(':');
     let h: u32 = parts.next()?.parse().ok()?;
     let m: u32 = parts.next()?.parse().ok()?;
-    if h <= 23 && m <= 59 {
+    if h <= 23 && m <= 59 && matches!(parts.next(), None | Some("00")) && parts.next().is_none() {
         Some((h, m))
     } else {
         None

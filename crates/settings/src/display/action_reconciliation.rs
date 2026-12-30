@@ -61,6 +61,9 @@ pub(super) fn reconciled_actions(
 }
 
 #[cfg(test)]
+mod spock;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;

@@ -207,14 +207,9 @@ impl TimerDialog {
                 memory_limit_row.set_text(ml);
             }
 
-            // Environment as KEY=VALUE lines
+            // One editable line of quoted KEY=VALUE assignments.
             if !timer.environment.is_empty() {
-                let env_str: Vec<String> = timer
-                    .environment
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect();
-                env_row.set_text(&env_str.join(" "));
+                env_row.set_text(&format_environment(&timer.environment));
             }
             if !timer.after.is_empty() {
                 after_row.set_text(&timer.after.join(" "));
@@ -305,10 +300,7 @@ impl TimerDialog {
                 set_row_error(&mem_ref, !mem_ok);
 
                 let env_text = env_ref.text();
-                let env_ok = env_text.trim().is_empty()
-                    || env_text
-                        .split_whitespace()
-                        .all(|t| t.contains('=') && !t.starts_with('='));
+                let env_ok = valid_environment(&env_text);
                 set_row_error(&env_ref, !env_ok);
 
                 let valid = name_ok
@@ -384,7 +376,9 @@ impl TimerDialog {
                 let working_directory = non_empty_string(&workdir_row.text());
                 let cpu_quota = non_empty_string(&cpu_quota_row.text());
                 let memory_limit = non_empty_string(&memory_limit_row.text());
-                let environment = parse_env_vars(&env_row.text());
+                let Some(environment) = parse_env_vars(&env_row.text()) else {
+                    return;
+                };
                 let after = parse_space_list(&after_row.text());
 
                 let restart = match restart_row.selected() {
@@ -453,17 +447,30 @@ fn non_empty_string(text: &str) -> Option<String> {
     }
 }
 
-fn parse_env_vars(text: &str) -> Vec<(String, String)> {
-    text.split_whitespace()
-        .filter_map(|pair| {
-            let mut parts = pair.splitn(2, '=');
-            let key = parts.next()?.trim().to_string();
-            let value = parts.next().unwrap_or("").trim().to_string();
-            if key.is_empty() {
-                None
-            } else {
-                Some((key, value))
+#[cfg(test)]
+mod spock;
+
+fn format_environment(environment: &[(String, String)]) -> String {
+    let assignments: Vec<_> = environment
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    crate::startup::entry_dialog::format_arguments(&assignments)
+}
+
+fn valid_environment(text: &str) -> bool {
+    parse_env_vars(text).is_some()
+}
+
+fn parse_env_vars(text: &str) -> Option<Vec<(String, String)>> {
+    crate::startup::entry_dialog::shell_words_split(text)
+        .into_iter()
+        .map(|pair| {
+            let (key, value) = pair.split_once('=')?;
+            if key.is_empty() || key.contains(char::is_whitespace) {
+                return None;
             }
+            Some((key.to_string(), value.to_string()))
         })
         .collect()
 }
@@ -486,9 +493,9 @@ fn set_row_error(row: &adw::EntryRow, has_error: bool) {
 /// Accept "50%" or an integer number of CPU milliseconds per second (0–1000000).
 fn is_valid_cpu_quota(s: &str) -> bool {
     if let Some(pct) = s.strip_suffix('%') {
-        pct.parse::<f64>().map(|v| v > 0.0).unwrap_or(false)
+        pct.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0)
     } else {
-        s.parse::<u64>().is_ok()
+        s.parse::<u64>().is_ok_and(|v| v <= 1_000_000)
     }
 }
 
@@ -507,5 +514,7 @@ fn is_valid_memory_size(s: &str) -> bool {
     matches!(
         suffix.to_uppercase().as_str(),
         "" | "K" | "M" | "G" | "T" | "P" | "KB" | "MB" | "GB" | "TB" | "PB"
-    ) && num_part.parse::<f64>().map(|v| v >= 0.0).unwrap_or(false)
+    ) && num_part
+        .parse::<f64>()
+        .is_ok_and(|v| v.is_finite() && v >= 0.0)
 }

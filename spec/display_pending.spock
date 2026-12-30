@@ -1,0 +1,43 @@
+// Two in-flight controls. One succeeds; disconnect reconciles the remaining one once.
+struct State {
+    pending: 0..=2,
+    reconciled: 0..=2,
+}
+
+impl State {
+    action init() -> State {
+        State { pending: 2, reconciled: 0 }
+    }
+
+    action success(self) -> State {
+        require self.pending == 2;
+        Self {
+            ..self,
+            pending: 1,
+        }
+    }
+
+    action disconnect(self) -> State {
+        State { pending: 0, reconciled: 1 }
+    }
+
+    action late_error(self) -> State {
+        require self.pending == 0;
+        self
+    }
+
+    action next(self) -> State {
+        any { self.success(), self.disconnect(), self.late_error() }
+    }
+
+    fn once(self) -> Bool {
+        self.reconciled == (if self.pending == 0 { 1 } else { 0 })
+    }
+}
+
+model display_pending {
+    init = State::init;
+    next = State::next;
+    invariants = [State::once];
+    expect = ok;
+}

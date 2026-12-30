@@ -1,0 +1,43 @@
+struct State {
+    valid: Bool,
+    intact: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { valid: true, intact: true }
+    }
+
+    action reopen(self) -> State {
+        self
+    }
+
+    action incomplete(self) -> State {
+        Self {
+            ..self,
+            valid: false,
+        }
+    }
+
+    action repair(self) -> State {
+        Self {
+            ..self,
+            valid: true,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.reopen(), self.incomplete(), self.repair() }
+    }
+
+    fn unchanged(self) -> Bool {
+        self.intact
+    }
+}
+
+model timer_environment {
+    init = State::init;
+    next = State::next;
+    invariants = [State::unchanged];
+    expect = ok;
+}

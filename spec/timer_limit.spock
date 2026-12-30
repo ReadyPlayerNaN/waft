@@ -1,0 +1,34 @@
+// Independent CPU and memory fields. Invalid input must block saving.
+struct State {
+    invalid: Bool,
+    accepted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { invalid: false, accepted: true }
+    }
+
+    action reject(self) -> State {
+        State { invalid: true, accepted: false }
+    }
+
+    action correct(self) -> State {
+        State { invalid: false, accepted: true }
+    }
+
+    action next(self) -> State {
+        any { self.reject(), self.correct() }
+    }
+
+    fn gated(self) -> Bool {
+        self.invalid != self.accepted
+    }
+}
+
+model timer_limit {
+    init = State::init;
+    next = State::next;
+    invariants = [State::gated];
+    expect = ok;
+}

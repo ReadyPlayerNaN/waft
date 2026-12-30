@@ -1,0 +1,40 @@
+// The picker emits whole minutes. Keep richer calendar expressions verbatim.
+struct State {
+    custom: Bool,
+    intact: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { custom: false, intact: true }
+    }
+
+    action precise(self) -> State {
+        Self {
+            ..self,
+            custom: true,
+        }
+    }
+
+    action simple(self) -> State {
+        Self {
+            ..self,
+            custom: false,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.precise(), self.simple() }
+    }
+
+    fn lossless(self) -> Bool {
+        self.intact
+    }
+}
+
+model timer_calendar {
+    init = State::init;
+    next = State::next;
+    invariants = [State::lossless];
+    expect = ok;
+}
