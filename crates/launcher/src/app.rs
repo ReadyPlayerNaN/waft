@@ -567,7 +567,7 @@ fn activate_result(
 
     match &result {
         RankedResult::App { urn, .. } => {
-            launch_app(usage, tx, urn, in_project);
+            launch_app(usage, tx, urn, in_project, &usage_file_path());
         }
         RankedResult::Window { urn, .. } => {
             focus_window(tx, urn);
@@ -610,21 +610,16 @@ fn open_project(name: &str) {
     }
 }
 
+#[cfg(test)]
+mod spock;
+
 fn launch_app(
     usage: &Rc<RefCell<UsageMap>>,
     tx: &std::sync::mpsc::Sender<(Urn, String, serde_json::Value)>,
     urn: &Urn,
     in_project: Option<&str>,
+    usage_path: &std::path::Path,
 ) {
-    // Record usage in cache and persist to disk
-    {
-        let mut u = usage.borrow_mut();
-        record_launch_in(&mut u, &urn.to_string());
-        if let Err(e) = save_usage_to(&usage_file_path(), &u) {
-            log::warn!("[launcher] failed to save usage data: {e}");
-        }
-    }
-
     // Dispatch open action through daemon. With an active project
     // (Ctrl+Enter), the params tell the app provider to run the app
     // inside that project container.
@@ -634,6 +629,14 @@ fn launch_app(
     };
     if let Err(e) = tx.send((urn.clone(), "open".to_string(), params)) {
         log::warn!("[launcher] failed to send open action: {e}");
+        return;
+    }
+
+    // Count queued requests, not attempts rejected by a closed writer.
+    let mut u = usage.borrow_mut();
+    record_launch_in(&mut u, &urn.to_string());
+    if let Err(e) = save_usage_to(usage_path, &u) {
+        log::warn!("[launcher] failed to save usage data: {e}");
     }
 }
 

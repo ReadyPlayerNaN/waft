@@ -1,0 +1,36 @@
+// The observable boundary is the outbound queue, not process startup.
+struct State {
+    queued: 0..=1,
+    cached: 0..=2,
+    saved: 0..=2,
+}
+
+impl State {
+    action init() -> State {
+        State { queued: 0, cached: 0, saved: 0 }
+    }
+
+    action send(self) -> State {
+        require self.queued == 0;
+        State { queued: 1, cached: 1, saved: 1 }
+    }
+
+    action rejected(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any { self.send(), self.rejected() }
+    }
+
+    fn counted(self) -> Bool {
+        self.cached == self.queued && self.saved == self.queued
+    }
+}
+
+model launch_queue {
+    init = State::init;
+    next = State::next;
+    invariants = [State::counted];
+    expect = ok;
+}

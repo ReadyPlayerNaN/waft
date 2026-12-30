@@ -144,47 +144,37 @@ fn parse_bind_node(key_chord: &str, node: &kdl::KdlNode) -> Option<BindEntry> {
 
     let key = key?;
 
-    // Check for cooldown-ms or other complex properties we don't support
-    for entry in node.entries() {
-        if let Some(name) = entry.name() {
-            let name_val = name.value();
-            if name_val == "cooldown-ms" {
-                return None;
-            }
-        }
-    }
-
-    // Parse optional properties from entries
+    // Leave anything the editor cannot represent in the read-only list.
     let mut hotkey_overlay_title = None;
     let mut allow_when_locked = false;
     let mut repeat = None;
 
     for entry in node.entries() {
-        if let Some(name) = entry.name() {
-            match name.value() {
-                "hotkey-overlay-title" => {
-                    hotkey_overlay_title = entry
-                        .value()
-                        .as_string()
-                        .map(std::string::ToString::to_string);
-                }
-                "allow-when-locked" => {
-                    if let Some(v) = entry.value().as_bool() {
-                        allow_when_locked = v;
-                    }
-                }
-                "repeat" => {
-                    repeat = entry.value().as_bool();
-                }
-                _ => {}
+        match entry.name()?.value() {
+            "hotkey-overlay-title" => {
+                hotkey_overlay_title = Some(entry.value().as_string()?.to_string())
             }
+            "allow-when-locked" => allow_when_locked = entry.value().as_bool()?,
+            "repeat" => repeat = Some(entry.value().as_bool()?),
+            _ => return None,
         }
     }
 
     // Parse the action from the child document
     let children = node.children()?;
-    let action_node = children.nodes().first()?;
+    let [action_node] = children.nodes() else {
+        return None;
+    };
     let action_name = action_node.name().value();
+    if action_node.children().is_some()
+        || action_node.entries().iter().any(|e| {
+            e.name().is_some()
+                || (e.value().as_string().is_none()
+                    && (action_name == "spawn" || e.value().as_integer().is_none()))
+        })
+    {
+        return None;
+    }
 
     let action = if action_name == "spawn" {
         let args: Vec<String> = action_node
@@ -240,10 +230,29 @@ pub fn save_binds(
 ) -> Result<(), String> {
     let mut config = KdlConfigFile::load(config_path)?;
 
-    config.remove_nodes_by_name("binds");
+    // The page keeps only the labels of read-only shortcuts. Recover their
+    // full nodes from disk, including properties and the action subtree.
+    let nodes = config.doc_mut().nodes_mut();
+    let index = nodes.iter().position(|node| node.name().value() == "binds");
+    let mut binds_node = match index {
+        Some(i) => nodes.remove(i),
+        None => kdl::KdlNode::new("binds"),
+    };
+    let raw: Vec<_> = binds_node
+        .children()
+        .into_iter()
+        .flat_map(|doc| doc.nodes())
+        .filter(|node| parse_bind_node(node.name().value(), node).is_none())
+        .cloned()
+        .collect();
+    if !raw
+        .iter()
+        .map(|node| node.name().value())
+        .eq(raw_nodes.iter().map(String::as_str))
+    {
+        return Err("Read-only keyboard shortcuts changed on disk; reload before saving".into());
+    }
 
-    // Build new binds block
-    let mut binds_node = kdl::KdlNode::new("binds");
     let mut binds_children = kdl::KdlDocument::new();
 
     for entry in entries {
@@ -293,14 +302,9 @@ pub fn save_binds(
         binds_children.nodes_mut().push(bind_node);
     }
 
-    // Append raw (unparseable) nodes
-    for raw_name in raw_nodes {
-        let raw_node = kdl::KdlNode::new(raw_name.as_str());
-        binds_children.nodes_mut().push(raw_node);
-    }
-
+    binds_children.nodes_mut().extend(raw);
     binds_node.set_children(binds_children);
-    config.doc_mut().nodes_mut().push(binds_node);
+    nodes.insert(index.unwrap_or(nodes.len()), binds_node);
 
     config.save()
 }
@@ -516,6 +520,9 @@ pub fn all_action_names() -> Vec<&'static str> {
     }
     names
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

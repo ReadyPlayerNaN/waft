@@ -132,6 +132,7 @@ pub fn rank_results(
     max_results: usize,
 ) -> Vec<RankedResult> {
     let query_norm = normalize_for_search(query);
+    let empty = query_norm.chars.is_empty();
 
     // Pass 1: score all items (no position tracking)
     let mut scored: Vec<ScoredEntry> = Vec::new();
@@ -141,7 +142,7 @@ pub fn rank_results(
             continue;
         }
 
-        let score = if query.is_empty() {
+        let score = if empty {
             let boost = if rank_by_usage {
                 usage_boost(&entry.urn, usage)
             } else {
@@ -176,7 +177,7 @@ pub fn rank_results(
             continue;
         }
 
-        let score = if query.is_empty() {
+        let score = if empty {
             Some(-(entry.window.workspace_id as f64))
         } else {
             let title_score = fuzzy_score_chars(&query_norm.chars, &entry.title_norm.chars);
@@ -194,7 +195,7 @@ pub fn rank_results(
     // real app wins ties. Empty query hides them (they are opt-in via
     // [[projects]] config; typing the name is the explicit intent).
     for (i, entry) in index.projects.iter().enumerate() {
-        if query_norm.chars.is_empty() {
+        if empty {
             continue;
         }
         if let Some(score) =
@@ -218,7 +219,7 @@ pub fn rank_results(
         .map(|entry| match entry {
             ScoredEntry::App { index: i, score } => {
                 let e = &index.apps[i];
-                let highlight_positions = if query.is_empty() {
+                let highlight_positions = if empty {
                     vec![]
                 } else {
                     // Try name match first for positions
@@ -255,7 +256,7 @@ pub fn rank_results(
             }
             ScoredEntry::Window { index: i, score } => {
                 let e = &index.windows[i];
-                let highlight_positions = if query.is_empty() {
+                let highlight_positions = if empty {
                     vec![]
                 } else {
                     let title_positions = fuzzy_match_positions_chars(
@@ -318,12 +319,13 @@ pub fn rank_commands(
     max_results: usize,
 ) -> Vec<RankedResult> {
     let query_norm = normalize_for_search(query);
+    let empty = query_norm.chars.is_empty();
 
     // Pass 1: score all commands
     let mut scored: Vec<ScoredEntry> = Vec::new();
 
     for (i, entry) in command_index.commands.iter().enumerate() {
-        let score = if query.is_empty() {
+        let score = if empty {
             Some(0.0)
         } else {
             fuzzy_score_chars(&query_norm.chars, &entry.label_norm.chars)
@@ -335,7 +337,7 @@ pub fn rank_commands(
     }
 
     // Compare the entire normalized label before truncation, not just its initial.
-    if query.is_empty() {
+    if empty {
         scored.sort_by_key(|entry| {
             let ScoredEntry::Command { index, .. } = entry else {
                 unreachable!()
@@ -353,7 +355,7 @@ pub fn rank_commands(
         .map(|entry| match entry {
             ScoredEntry::Command { index: i, score } => {
                 let e = &command_index.commands[i];
-                let highlight_positions = if query.is_empty() {
+                let highlight_positions = if empty {
                     vec![]
                 } else {
                     fuzzy_match_positions_chars(
@@ -442,7 +444,7 @@ mod tests {
         }
     }
 
-    fn make_window_entry(
+    pub(super) fn make_window_entry(
         id: &str,
         title: &str,
         app_id: &str,

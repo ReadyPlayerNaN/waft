@@ -1,0 +1,30 @@
+// Opening and accepting an unchanged argument field preserves the vector.
+struct State {
+    same: Bool,
+    count: 0..=8,
+}
+
+impl State {
+    action init() -> State {
+        State { same: true, count: 4 }
+    }
+
+    action confirm(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        self.confirm()
+    }
+
+    fn exact(self) -> Bool {
+        self.same && self.count == 4
+    }
+}
+
+model editor_args {
+    init = State::init;
+    next = State::next;
+    invariants = [State::exact];
+    expect = ok;
+}

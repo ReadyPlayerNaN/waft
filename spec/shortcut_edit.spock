@@ -1,0 +1,40 @@
+// An editable shortcut changes; the read-only one is never reconstructed from its name.
+struct State {
+    edited: Bool,
+    intact: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { edited: false, intact: true }
+    }
+
+    action edit(self) -> State {
+        Self {
+            ..self,
+            edited: true,
+        }
+    }
+
+    action restore(self) -> State {
+        Self {
+            ..self,
+            edited: false,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.edit(), self.restore() }
+    }
+
+    fn unchanged(self) -> Bool {
+        self.intact
+    }
+}
+
+model shortcut_edit {
+    init = State::init;
+    next = State::next;
+    invariants = [State::unchanged];
+    expect = ok;
+}

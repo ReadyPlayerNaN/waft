@@ -143,7 +143,7 @@ impl BindEditor {
                 BindAction::Spawn { command, args } => {
                     action_row.set_selected(0);
                     spawn_command_row.set_text(command);
-                    spawn_args_row.set_text(&args.join(" "));
+                    spawn_args_row.set_text(&crate::startup::entry_dialog::format_arguments(args));
                     spawn_group.set_visible(true);
                 }
                 BindAction::NiriAction { name, .. } => {

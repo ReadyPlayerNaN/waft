@@ -29,6 +29,35 @@ fn full_label_order_precedes_truncation() {
 }
 
 #[test]
+fn normalized_empty_query_keeps_empty_result_order() {
+    let mut trace = trace::Trace::new("empty_search_combining");
+    let mut commands = CommandIndex::new();
+    for (id, label) in [("b", "Beta"), ("a", "Alpha")] {
+        commands.commands.push(tests::make_command_entry(
+            "fixture", "control", id, "toggle", label, "icon", None,
+        ));
+    }
+    let mut windows = SearchIndex::new();
+    windows.windows = vec![
+        tests::make_window_entry("b", "Beta", "b", false, 2),
+        tests::make_window_entry("a", "Alpha", "a", false, 1),
+    ];
+    for (step, query) in [("init", ""), ("accent", "\u{301}"), ("clear", "")] {
+        let sorted = |results: Vec<RankedResult>| {
+            results.len() == 2 && results[0].urn().expect("URN").id() == "a"
+        };
+        let commands_sorted = sorted(rank_commands(&commands, query, 2));
+        let windows_sorted = sorted(rank_results(&windows, query, &UsageMap::new(), false, 2));
+        trace.record(
+            step,
+            json!([]),
+            json!({"commands_sorted":commands_sorted,"windows_sorted":windows_sorted}),
+        );
+        assert_eq!((commands_sorted, windows_sorted), (true, true));
+    }
+}
+
+#[test]
 fn only_a_real_prefix_earns_the_bonus() {
     let mut trace = trace::Trace::new("launcher_match_prefix");
     let query = normalize_for_search("ab");

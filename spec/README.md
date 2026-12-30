@@ -13,7 +13,7 @@ TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked 
     -p waft-plugin-awww -p waft-plugin-sunsetr --bin waft-sunsetr-daemon spock
 TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
     -p waft-launcher -p waft-settings --bin waft-settings spock
-for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout; do
+for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
@@ -58,6 +58,9 @@ done
 
 - `launcher_order` compares empty-query command ordering before and after reversing provider order and limiting the result count. `launcher_match` checks agreement between scoring and highlighting, including the prefix bonus, on three equal-length targets.
 - `settings_layout` changes window gaps twice in a temporary Niri document and checks that nested shadow and tab options and private file permissions survive both saves.
+
+- `shortcut_edit` checks that changing an unrelated shortcut twice leaves read-only KDL properties and actions intact. `editor_args` round-trips the argument field shared by startup and shortcut editors without starting GTK.
+- `empty_search` checks window and command ordering for a query consisting only of a stripped combining mark. `launch_queue` compares queued open requests with cached and saved launch counts after a writer disconnect; it does not assert that a queued app actually started.
 
 To regenerate the shortest input sequence for the stale-to-outdated case:
 

@@ -1,0 +1,34 @@
+// A combining mark alone normalizes to the same query as an empty string.
+struct State {
+    commands_sorted: Bool,
+    windows_sorted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { commands_sorted: true, windows_sorted: true }
+    }
+
+    action accent(self) -> State {
+        self
+    }
+
+    action clear(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any { self.accent(), self.clear() }
+    }
+
+    fn stable(self) -> Bool {
+        self.commands_sorted && self.windows_sorted
+    }
+}
+
+model empty_search {
+    init = State::init;
+    next = State::next;
+    invariants = [State::stable];
+    expect = ok;
+}

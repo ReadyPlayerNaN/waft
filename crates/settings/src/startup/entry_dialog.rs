@@ -48,7 +48,7 @@ impl EntryDialog {
 
         if let Some(entry) = initial {
             command_row.set_text(&entry.command);
-            args_row.set_text(&entry.args.join(" "));
+            args_row.set_text(&format_arguments(&entry.args));
         }
 
         dialog.set_extra_child(Some(&content));
@@ -106,6 +106,21 @@ impl EntryDialog {
     }
 }
 
+/// Render argv for both editable argument fields, not for execution by a shell.
+pub(crate) fn format_arguments(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if arg.is_empty() || arg.contains([' ', '\t', '\'', '"', '\\']) {
+                let escaped = arg.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("\"{escaped}\"")
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Simple shell-like word splitting (handles quoted strings).
 pub fn shell_words_split(s: &str) -> Vec<String> {
     let mut words = Vec::new();
@@ -113,6 +128,7 @@ pub fn shell_words_split(s: &str) -> Vec<String> {
     let mut in_single_quote = false;
     let mut in_double_quote = false;
     let mut escape_next = false;
+    let mut started = false;
 
     for ch in s.chars() {
         if escape_next {
@@ -120,6 +136,15 @@ pub fn shell_words_split(s: &str) -> Vec<String> {
             escape_next = false;
             continue;
         }
+        if matches!(ch, ' ' | '\t') && !in_single_quote && !in_double_quote {
+            if started {
+                words.push(std::mem::take(&mut current));
+                started = false;
+            }
+            continue;
+        }
+        // A quoted empty string is an argument even when no characters follow.
+        started = true;
         match ch {
             '\\' if !in_single_quote => {
                 escape_next = true;
@@ -130,17 +155,15 @@ pub fn shell_words_split(s: &str) -> Vec<String> {
             '"' if !in_single_quote => {
                 in_double_quote = !in_double_quote;
             }
-            ' ' | '\t' if !in_single_quote && !in_double_quote => {
-                if !current.is_empty() {
-                    words.push(std::mem::take(&mut current));
-                }
-            }
             _ => {
                 current.push(ch);
             }
         }
     }
-    if !current.is_empty() {
+    if escape_next {
+        current.push('\\');
+    }
+    if started {
         words.push(current);
     }
     words
