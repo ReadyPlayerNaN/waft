@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use log::{info, warn};
 use waft_plugin::{EntityNotifier, StateLocker};
-use waft_plugin_activity::store::{self, Event, Phase, State};
+use waft_plugin_activity::store::{self, Event, State};
 use waft_plugin_activity::{config, event_stream, idle, i18n, logind, project_for_pid, ActivityPlugin};
 
 fn main() -> anyhow::Result<()> {
@@ -190,11 +190,9 @@ async fn build(notifier: EntityNotifier) -> anyhow::Result<ActivityPlugin> {
         match logind::spawn_logind_monitor(conn).await {
             Ok((hints, rx)) => {
                 logind_rx = Some(rx);
-                let mut guard = state.lock_or_recover();
-                if hints.locked {
-                    guard.phase = Phase::Locked;
-                } else if hints.idle {
-                    guard.phase = Phase::Idle;
+                if hints.locked || hints.idle {
+                    let event = if hints.locked { Event::Locked } else { Event::Idled };
+                    waft_plugin_activity::process_event(&state, &persist, &notifier, event);
                 }
                 info!(
                     "[activity] initial hints: idle={} locked={}",

@@ -1,0 +1,36 @@
+struct State {
+    protected: Bool,
+    expired: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { protected: true, expired: false }
+    }
+
+    action age(self) -> State {
+        State {
+            ..self,
+            expired: true,
+        }
+    }
+
+    action enforce(self) -> State {
+        State { protected: true, expired: false }
+    }
+
+    action next(self) -> State {
+        any { self.age(), self.enforce() }
+    }
+
+    fn respects_policy(self) -> Bool {
+        self.protected
+    }
+}
+
+model record_policy {
+    init = State::init;
+    next = State::next;
+    invariants = [State::respects_policy];
+    expect = ok;
+}

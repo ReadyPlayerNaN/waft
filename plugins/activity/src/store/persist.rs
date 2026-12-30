@@ -177,6 +177,9 @@ fn classify(kind: IntervalKind, app_id: Option<&str>, work_apps: &[String]) -> &
 pub struct Persist {
     conn: Arc<std::sync::Mutex<Option<Connection>>>,
     state: Arc<std::sync::Mutex<State>>,
+    // Phase::Idle and Phase::Locked carry no timestamp. Serialize their
+    // observed start with transitions and flushes across all handle clones.
+    away_since: Arc<std::sync::Mutex<Option<i64>>>,
 }
 
 impl Persist {
@@ -186,10 +189,7 @@ impl Persist {
             Some(path) => Self::open_at(&path, state),
             None => {
                 log::warn!("[activity/persist] no state dir, running without persistence");
-                Self {
-                    state,
-                    conn: Arc::new(std::sync::Mutex::new(None)),
-                }
+                Self::disabled(state)
             }
         }
     }
@@ -207,6 +207,7 @@ impl Persist {
         Self {
             state,
             conn: Arc::new(std::sync::Mutex::new(conn)),
+            away_since: Default::default(),
         }
     }
 
@@ -215,25 +216,68 @@ impl Persist {
         Self {
             state,
             conn: Arc::new(std::sync::Mutex::new(None)),
+            away_since: Default::default(),
         }
     }
 
     /// Mirror the in-progress interval into the `current` table. Called
     /// periodically; a crash then loses at most one flush window.
     pub fn sync_current(&self) {
-        // Serialize the snapshot with the write so an older flush cannot
-        // restore a title after the settings change has cleared it.
-        let conn_guard = self.conn.lock_or_recover();
-        let Some(conn) = conn_guard.as_ref() else {
-            return;
-        };
-        if let Err(e) = write_current(conn, self.current_row().as_ref()) {
+        let mut since = self.away_since.lock_or_recover();
+        if let Err(e) = self.commit_phase(None, &mut since, chrono::Utc::now().timestamp_millis()) {
             log::warn!("[activity/persist] sync failed: {e}");
         }
     }
 
-    fn current_row(&self) -> Option<CurrentRow> {
+    /// Run one event and its write as a unit relative to other events and
+    /// flushes. Never hold the state guard while acquiring the database.
+    pub(crate) fn transition(
+        &self,
+        state: &std::sync::Mutex<State>,
+        now_ms: i64,
+        change: impl FnOnce(&mut State) -> Option<Interval>,
+    ) {
+        let mut since = self.away_since.lock_or_recover();
+        let closed = {
+            let mut guard = state.lock_or_recover();
+            let before = away_kind(&guard);
+            let closed = change(&mut guard);
+            if before == away_kind(&guard) {
+                closed
+            } else {
+                // The public state machine has no clock for these phases.
+                // Its threshold estimate is not an observed interval; resume
+                // and unlock also return no interval of their own.
+                match (before, since.take()) {
+                    (Some(kind), Some(start_ms)) => Some(Interval {
+                        kind,
+                        start_ms,
+                        end_ms: now_ms.max(start_ms),
+                        app_id: None,
+                        title: None,
+                        window_id: None,
+                        workspace_id: None,
+                        project: None,
+                    }),
+                    _ => closed,
+                }
+            }
+        };
+        if let Err(e) = self.commit_phase(closed.as_ref(), &mut since, now_ms) {
+            log::warn!("[activity] failed to persist interval transition: {e}");
+        } else if let Some(interval) = closed {
+            log::info!(
+                "[activity] recorded {} interval {} -> {}",
+                interval.kind.as_str(), interval.start_ms, interval.end_ms
+            );
+        }
+    }
+
+    fn current_row(&self, since: &mut Option<i64>, now_ms: i64) -> Option<CurrentRow> {
         let guard = self.state.lock_or_recover();
+        if !guard.enabled {
+            return None;
+        }
         match &guard.phase {
             Phase::Active(a) => Some(current_from_active(a, guard.log_titles, &guard.work_apps)),
             Phase::Idle | Phase::Locked => {
@@ -250,7 +294,7 @@ impl Persist {
                     window_id: None,
                     workspace_id: None,
                     project: None,
-                    start_ms: now_less_threshold(&guard),
+                    start_ms: *since.get_or_insert(now_ms),
                 })
             }
             Phase::None => None,
@@ -259,12 +303,20 @@ impl Persist {
 
     /// Commit the outgoing interval and its successor (or no current row)
     /// together. A failed write must leave the previous mirror recoverable.
-    pub(crate) fn close_interval(&self, interval: &Interval) -> Result<()> {
+    fn commit_phase(
+        &self,
+        closed: Option<&Interval>,
+        since: &mut Option<i64>,
+        now_ms: i64,
+    ) -> Result<()> {
         let conn_guard = self.conn.lock_or_recover();
         let Some(conn) = conn_guard.as_ref() else {
             return Ok(());
         };
-        let current = self.current_row();
+        let current = self.current_row(since, now_ms);
+        let Some(interval) = closed else {
+            return write_current(conn, current.as_ref());
+        };
         let tx = conn.unchecked_transaction()?;
         self.write_interval(&tx, interval)?;
         write_current(&tx, current.as_ref())?;
@@ -429,9 +481,12 @@ impl Persist {
     }
 }
 
-fn now_less_threshold(state: &State) -> i64 {
-    let now = chrono::Utc::now().timestamp_millis();
-    now.saturating_sub(state.idle_threshold_s as i64 * 1000)
+fn away_kind(state: &State) -> Option<IntervalKind> {
+    match state.phase {
+        Phase::Idle if state.enabled => Some(IntervalKind::Idle),
+        Phase::Locked if state.enabled => Some(IntervalKind::Locked),
+        _ => None,
+    }
 }
 
 fn write_current(conn: &Connection, current: Option<&CurrentRow>) -> Result<()> {

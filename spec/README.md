@@ -15,7 +15,7 @@ TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked 
     -p waft-launcher -p waft-settings --bin waft-settings spock
 TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
     -p waft-overview --bin waft-overview -p waft-ui-gtk spock
-for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue timer_calendar timer_environment timer_limit display_pending launcher_unicode launcher_workspaces launch_count launcher_catalog client_gate client_soak config_commit view_rows live_settings; do
+for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue timer_calendar timer_environment timer_limit display_pending launcher_unicode launcher_workspaces launch_count launcher_catalog client_gate client_soak config_commit view_rows live_settings phase_span record_policy; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
@@ -77,6 +77,9 @@ done
 
 - `view_rows` checks the shared search pane selection cache, unsaved Wi-Fi membership, dynamic Settings search entries and Overview's per-adapter Wi-Fi menu projection. These tests exercise reconciliation logic without rendering GTK widgets.
 - `live_settings` checks the shared project config writer against Launcher's startup loader, the project subscription on both sides of initial publication, and dark-mode command metadata. The tests inject activity and dark-mode notifications into an in-memory client store, not a live desktop.
+
+- `phase_span` checks the daemon's event-to-SQLite path: idle/resume, lock/unlock, lock taking over idle, and suspend/wake from locked and active. `exact` compares the mirror and full archived spans with synthetic event times, including a threshold change and flush. The clock belongs to the persistence handle, not the public phase enum.
+- `record_policy` checks that disabled hints leave no recoverable record, opting out preserves previously archived titles only, and pruning retains intervals ending exactly on or crossing the cutoff.
 
 To regenerate the shortest input sequence for the stale-to-outdated case:
 

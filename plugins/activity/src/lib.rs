@@ -18,7 +18,7 @@ use waft_protocol::entity::activity::{ProjectEntry, ProjectList, PROJECT_CONFIG_
 use waft_protocol::Urn;
 use waft_protocol::entity::activity::{ActivityStatus, ACTIVITY_STATUS_ENTITY_TYPE};
 
-use crate::store::{Event, Interval, IntervalKind, Phase, State};
+use crate::store::{Event, Phase, State};
 
 pub fn i18n() -> &'static waft_i18n::I18n {
     use std::sync::LazyLock;
@@ -196,45 +196,16 @@ impl ActivityPlugin {
         if was == enabled {
             return;
         }
-        let closed: Option<Interval> = {
-            let mut guard = self.state.lock_or_recover();
-            guard.enabled = enabled;
-            if enabled {
+        self.persist.transition(&self.state, now_ms, |state| {
+            // Disabling, like suspend, ends the phase without a successor.
+            let closed = if enabled {
                 None
             } else {
-                let idle_closed = |kind: IntervalKind, start_ms: i64| Interval {
-                    kind,
-                    start_ms,
-                    end_ms: now_ms,
-                    app_id: None,
-                    title: None,
-                    window_id: None,
-                    workspace_id: None,
-                    project: None,
-                };
-                match std::mem::take(&mut guard.phase) {
-                    Phase::Active(a) => Some(Interval {
-                        kind: IntervalKind::Active,
-                        app_id: Some(a.app_id.clone()),
-                        title: Some(a.title.clone()),
-                        window_id: a.window_id.clone(),
-                        workspace_id: a.workspace_id,
-                        project: a.project.clone(),
-                        start_ms: a.start_ms,
-                        end_ms: now_ms,
-                    }),
-                    Phase::Idle => Some(idle_closed(IntervalKind::Idle, now_ms.saturating_sub(guard.idle_threshold_s as i64 * 1000))),
-                    _ => Some(idle_closed(IntervalKind::Idle, now_ms)),
-                }
-            }
-        };
-        if let Some(interval) = closed {
-            if interval.start_ms == interval.end_ms {
-                self.persist.clear_current();
-            } else if let Err(e) = self.persist.close_interval(&interval) {
-                log::warn!("[activity] failed to persist final interval: {e}");
-            }
-        }
+                store::apply(state, Event::Sleep, now_ms)
+            };
+            state.enabled = enabled;
+            closed
+        });
         config::save_at(&self.config_path, &self.current_config());
         if enabled {
             self.seed_initial_phase();
@@ -249,16 +220,21 @@ impl ActivityPlugin {
             return;
         };
         let state = self.state.clone();
+        let persist = self.persist.clone();
         tokio::spawn(async move {
             let hints = logind::initial_hints(&conn).await;
-            let mut guard = state.lock_or_recover();
-            guard.phase = if hints.locked {
-                Phase::Locked
-            } else if hints.idle {
-                Phase::Idle
-            } else {
-                Phase::None
-            };
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            persist.transition(&state, now_ms, |guard| {
+                if guard.enabled && matches!(guard.phase, Phase::None) {
+                    if hints.locked {
+                        guard.phase = Phase::Locked;
+                    } else if hints.idle {
+                        guard.phase = Phase::Idle;
+                    }
+                }
+                None
+            });
+            log::debug!("[activity] initial phase task finished");
         });
     }
 
@@ -282,26 +258,17 @@ pub fn process_event(
     notifier: &EntityNotifier,
     event: Event,
 ) {
-    let now_ms = chrono::Utc::now().timestamp_millis();
-    let closed = {
-        let mut guard = state.lock_or_recover();
-        store::apply(&mut guard, event, now_ms)
-    };
-    if let Some(interval) = closed {
-        match persist.close_interval(&interval) {
-            Ok(()) => log::info!(
-                "[activity] recorded {} interval {} -> {} ({})",
-                interval.kind.as_str(),
-                interval.start_ms,
-                interval.end_ms,
-                interval.app_id.as_deref().unwrap_or("-"),
-            ),
-            Err(e) => log::warn!("[activity] failed to persist interval transition: {e}"),
-        }
-    } else {
-        persist.sync_current();
-    }
+    process_at(state, persist, event, chrono::Utc::now().timestamp_millis());
     notifier.notify();
+}
+
+fn process_at(
+    state: &Arc<StdMutex<State>>,
+    persist: &store::persist::Persist,
+    event: Event,
+    now_ms: i64,
+) {
+    persist.transition(state, now_ms, |guard| store::apply(guard, event, now_ms));
 }
 
 #[async_trait::async_trait]

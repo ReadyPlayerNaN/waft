@@ -1,0 +1,39 @@
+// An observed phase starts at the event, not one threshold before a flush.
+struct State {
+    mirrored: Bool,
+    archived: Bool,
+    exact: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { mirrored: false, archived: false, exact: true }
+    }
+
+    action enter(self) -> State {
+        State { mirrored: true, archived: false, exact: true }
+    }
+
+    action flush(self) -> State {
+        self
+    }
+
+    action close(self, successor: Bool) -> State {
+        State { mirrored: successor, archived: true, exact: true }
+    }
+
+    action next(self) -> State {
+        any { self.enter(), self.flush(), self.close(true), self.close(false) }
+    }
+
+    fn preserved(self) -> Bool {
+        self.exact
+    }
+}
+
+model phase_span {
+    init = State::init;
+    next = State::next;
+    invariants = [State::preserved];
+    expect = ok;
+}

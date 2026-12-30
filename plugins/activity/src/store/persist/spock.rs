@@ -3,6 +3,7 @@ use crate::store::{Event, WindowRef, apply};
 use serde_json::json;
 #[path = "../../../../../spec/trace.rs"]
 mod trace;
+mod boundaries;
 
 #[tokio::test]
 async fn title_policy_at_close_and_recovery() {
