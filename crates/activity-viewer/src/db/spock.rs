@@ -3,6 +3,71 @@ use rusqlite::Connection;
 use serde_json::json;
 #[path = "../../../../spec/trace.rs"]
 mod trace;
+#[path = "../../../../spec/zone.rs"]
+mod zone;
+
+fn day(name: &str, zone: &str, utc: &str) {
+    zone::under(zone, || {
+        let mut trace = trace::Trace::new(name);
+        trace.record("init", json!([]), json!({"measured":false,"correct":true}));
+        let boundary = chrono::DateTime::parse_from_rfc3339(utc)
+            .unwrap()
+            .timestamp_millis();
+        let today = local_date_from_ms(boundary);
+        let yesterday = local_date_from_ms(boundary - 1);
+        assert_ne!(today, yesterday);
+        let f = Fixture::new("calendar_fixture");
+        f.writer
+            .execute(
+                "UPDATE intervals SET start_ms=?1,end_ms=?2 WHERE id=1",
+                [boundary - 5000, boundary + 7000],
+            )
+            .unwrap();
+        f.writer
+            .execute(
+                "UPDATE intervals SET start_ms=?1,end_ms=?2 WHERE id=2",
+                [boundary, boundary + 1000],
+            )
+            .unwrap();
+        let load = |date| load_range_at(&f.path, Some(date), Some(date), &[], &ProjectFilter::Any);
+        let previous = load(yesterday);
+        let current = load(today);
+        let all = load_range_at(&f.path, None, None, &[], &ProjectFilter::Any);
+        let report: Vec<_> = project_report_rows(&all.intervals)
+            .into_iter()
+            .map(|r| (r.date, r.duration_ms))
+            .collect();
+        let removed = delete_range_at(&f.path, Some(today), Some(today)).unwrap();
+        let correct = previous.active_other_ms == 12000
+            && previous.interval_count() == 1
+            && current.interval_count() == 1
+            && current.idle_ms == 1000
+            && report == [(yesterday, 5000), (today, 7000)]
+            && removed == 1
+            && fetch_full_at(&f.path, &[1]).len() == 1;
+        trace.record(
+            "measure",
+            json!([]),
+            json!({"measured":true,"correct":correct}),
+        );
+        assert!(
+            correct,
+            "before={previous:?} current={current:?} report={report:?} removed={removed}"
+        );
+    });
+}
+#[test]
+fn fractional_offset_midnight() {
+    day("civil_day_offset", "Asia/Kathmandu", "2024-06-01T18:15:00Z");
+}
+#[test]
+fn skipped_midnight() {
+    day("civil_day_gap", "America/Santiago", "2024-09-08T04:00:00Z");
+}
+#[test]
+fn repeated_midnight() {
+    day("civil_day_fold", "America/Havana", "2024-11-03T04:00:00Z");
+}
 
 struct Fixture {
     path: PathBuf,

@@ -1,6 +1,40 @@
 use super::*;
 #[path = "../../../../../../spec/trace.rs"]
 mod observations;
+#[path = "../../../../../../spec/zone.rs"]
+mod zone;
+
+#[test]
+fn daily_totals_start_at_first_real_instant() {
+    totals("America/Santiago", "civil_day_daemon_gap", 9, 8);
+}
+
+#[test]
+fn daily_totals_include_first_repeated_hour() {
+    totals("America/Havana", "civil_day_daemon_fold", 11, 3);
+}
+
+fn totals(zone: &str, name: &str, month: u32, day: u32) {
+    zone::under(zone, || {
+        let db = fixture(true);
+        let mut trace = observations::Trace::new(name);
+        trace.record("init", json!([]), json!({"measured":false,"correct":true}));
+        let boundary = chrono::Utc
+            .with_ymd_and_hms(2024, month, day, 4, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        crate::process_at(&db.state, &db, focus(), boundary - 5000);
+        let open = db.today_active_seconds(boundary + 7000);
+        crate::process_at(&db.state, &db, Event::FocusClosed, boundary + 7000);
+        let closed = db.today_active_seconds(boundary + 9000);
+        trace.record(
+            "measure",
+            json!([]),
+            json!({"measured":true,"correct":(open,closed)==(7,7)}),
+        );
+        assert_eq!((open, closed), (7, 7));
+    });
+}
 
 fn fixture(enabled: bool) -> Persist {
     Persist::open_at(

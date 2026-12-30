@@ -1,0 +1,30 @@
+// Range membership and daily clipping must use the first instant of the date.
+struct State {
+    measured: Bool,
+    correct: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { measured: false, correct: true }
+    }
+
+    action measure(self) -> State {
+        State { measured: true, correct: true }
+    }
+
+    action next(self) -> State {
+        self.measure()
+    }
+
+    fn local(self) -> Bool {
+        self.correct
+    }
+}
+
+model civil_day {
+    init = State::init;
+    next = State::next;
+    invariants = [State::local];
+    expect = ok;
+}

@@ -559,10 +559,12 @@ fn recover_current(conn: &Connection, now_ms: i64, log_titles: bool) -> Result<(
 fn local_day_start(now_ms: i64) -> Option<i64> {
     let start = Local.timestamp_opt(now_ms / 1000, 0).single()?;
     let day = start.date_naive();
-    let day_start = Local
-        .with_ymd_and_hms(day.year(), day.month(), day.day(), 0, 0, 0)
-        .single()?;
-    Some(day_start.timestamp_millis())
+    // A midnight repeated by a clock change starts at its first occurrence.
+    match Local.with_ymd_and_hms(day.year(), day.month(), day.day(), 0, 0, 0) {
+        chrono::LocalResult::Single(dt) => Some(dt.timestamp_millis()),
+        chrono::LocalResult::Ambiguous(a, b) => Some(a.min(b).timestamp_millis()),
+        chrono::LocalResult::None => None,
+    }
 }
 
 /// Snapshot of the open active session for the current-row mirror.

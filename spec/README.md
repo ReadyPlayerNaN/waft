@@ -16,7 +16,7 @@ TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked 
 TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
     -p waft-overview --bin waft-overview -p waft-ui-gtk spock
 TMPDIR="$SPOCK_TRACE_DIR" TZ=UTC cargo test --locked -p waft-activity-viewer --bin waft-activity-viewer spock
-for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue timer_calendar timer_environment timer_limit display_pending launcher_unicode launcher_workspaces launch_count launcher_catalog client_gate client_soak config_commit view_rows live_settings phase_span record_policy viewer_edit; do
+for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue timer_calendar timer_environment timer_limit display_pending launcher_unicode launcher_workspaces launch_count launcher_catalog client_gate client_soak config_commit view_rows live_settings phase_span record_policy viewer_edit civil_day; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
@@ -83,6 +83,8 @@ done
 - `record_policy` checks that disabled hints leave no recoverable record, opting out preserves previously archived titles only, and pruning retains intervals ending exactly on or crossing the cutoff.
 
 - `viewer_edit` uses independent SQLite WAL connections in isolated directories. It covers visibility across a writer commit, pruning between selection and editing (notes/categories, tags, grouping), interrupted range deletion, link cleanup, project attribution on split and undo after an intervening recording. The `accepted` flag concerns the selected row, not other surviving rows of a batch.
+
+- `civil_day` runs isolated test processes using the system timezone database. It checks Kathmandu's fractional offset, Santiago's skipped midnight and Havana's repeated midnight. Viewer ranges and deletion select by start day; project reports split at day boundaries. The daemon clips both open and archived time to the current day. Its gap and fold examples are separate traces of the same totals check.
 
 To regenerate the shortest input sequence for the stale-to-outdated case:
 

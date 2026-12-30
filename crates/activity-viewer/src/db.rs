@@ -99,11 +99,7 @@ impl RangeData {
 /// Local epoch-ms bounds `[start, end)` of one inclusive date range.
 fn range_bounds_ms(from: Option<NaiveDate>, to: Option<NaiveDate>) -> (Option<i64>, Option<i64>) {
     let to_ms = |t: chrono::NaiveDateTime| {
-        chrono::Local
-            .from_local_datetime(&t)
-            .single()
-            .map(|dt| dt.timestamp_millis())
-            .unwrap_or_else(|| t.and_utc().timestamp_millis())
+        local_boundary_ms(t).unwrap_or_else(|| t.and_utc().timestamp_millis())
     };
     let lower = from.and_then(|d| d.and_hms_opt(0, 0, 0)).map(to_ms);
     // `to` is inclusive: upper bound is the next day's midnight.
@@ -1273,24 +1269,25 @@ pub struct ReportRow {
     pub duration_ms: i64,
 }
 
-/// Aggregate the shown intervals into sorted (day, project) duration rows.
-/// Pure function over already-filtered rows, so the report respects the
-/// funnel and project filters exactly like the record list.
-/// Timestamp of the next local midnight strictly after `ms` (DST-aware:
-/// resolves non-existent/ambiguous midnight via earliest/latest).
-fn next_local_midnight_ms(ms: i64) -> Option<i64> {
-    let local = chrono::Local.timestamp_millis_opt(ms).single()?;
-    let next = local.date_naive().succ_opt()?.and_hms_opt(0, 0, 0)?;
-    match chrono::Local.from_local_datetime(&next) {
+/// Range selection, deletion and report splitting must use the same
+/// midnight. Local can return the two candidates in reverse epoch order.
+fn local_boundary_ms(t: chrono::NaiveDateTime) -> Option<i64> {
+    match chrono::Local.from_local_datetime(&t) {
         chrono::LocalResult::Single(dt) => Some(dt.timestamp_millis()),
-        // Ambiguous (fall-back overlap): the first occurrence is midnight.
-        chrono::LocalResult::Ambiguous(dt, _) => Some(dt.timestamp_millis()),
-        // Non-existent (skipped midnight, rare DST-at-00:00): no split
-        // boundary — the caller falls back to the interval end.
+        chrono::LocalResult::Ambiguous(a, b) => Some(a.min(b).timestamp_millis()),
         chrono::LocalResult::None => None,
     }
 }
 
+fn next_local_midnight_ms(ms: i64) -> Option<i64> {
+    let local = chrono::Local.timestamp_millis_opt(ms).single()?;
+    let next = local.date_naive().succ_opt()?.and_hms_opt(0, 0, 0)?;
+    local_boundary_ms(next)
+}
+
+/// Aggregate the shown intervals into sorted (day, project) duration rows.
+/// Pure function over already-filtered rows, so the report respects the
+/// funnel and project filters exactly like the record list.
 pub fn project_report_rows(intervals: &[IntervalRow]) -> Vec<ReportRow> {
     use std::collections::BTreeMap;
     let mut totals: BTreeMap<(NaiveDate, Option<String>), i64> = BTreeMap::new();
