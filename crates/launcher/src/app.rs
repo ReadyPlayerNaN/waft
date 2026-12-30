@@ -282,13 +282,12 @@ pub fn run() -> anyhow::Result<()> {
         // Entity store subscriptions -- rebuild search index, then re-rank
         {
             let win_ref = win.clone();
-            let store_ref = Rc::clone(&entity_store);
             let index_ref = search_index.clone();
             let cmd_index_ref = command_index.clone();
             let query_ref = current_query.clone();
             let usage_for_subscribe = usage_cache.clone();
-            entity_store.subscribe_type(entity::app::ENTITY_TYPE, move || {
-                index_ref.borrow_mut().rebuild_apps(&store_ref);
+            subscribe_live(&entity_store, entity::app::ENTITY_TYPE, move |store| {
+                index_ref.borrow_mut().rebuild_apps(store);
                 let query = query_ref.borrow().clone();
                 update_results(
                     &win_ref,
@@ -303,13 +302,12 @@ pub fn run() -> anyhow::Result<()> {
         }
         {
             let win_ref = win.clone();
-            let store_ref = Rc::clone(&entity_store);
             let index_ref = search_index.clone();
             let cmd_index_ref = command_index.clone();
             let query_ref = current_query.clone();
             let usage_for_subscribe = usage_cache.clone();
-            entity_store.subscribe_type(entity::window::ENTITY_TYPE, move || {
-                index_ref.borrow_mut().rebuild_windows(&store_ref);
+            subscribe_live(&entity_store, entity::window::ENTITY_TYPE, move |store| {
+                index_ref.borrow_mut().rebuild_windows(store);
                 let query = query_ref.borrow().clone();
                 update_results(
                     &win_ref,
@@ -326,13 +324,12 @@ pub fn run() -> anyhow::Result<()> {
         // Command entity type subscriptions -- rebuild command index, then re-rank
         for &entity_type in command_entity_types() {
             let win_ref = win.clone();
-            let store_ref = Rc::clone(&entity_store);
             let index_ref = search_index.clone();
             let cmd_index_ref = command_index.clone();
             let query_ref = current_query.clone();
             let usage_for_subscribe = usage_cache.clone();
-            entity_store.subscribe_type(entity_type, move || {
-                cmd_index_ref.borrow_mut().rebuild(&store_ref);
+            subscribe_live(&entity_store, entity_type, move |store| {
+                cmd_index_ref.borrow_mut().rebuild(store);
                 let query = query_ref.borrow().clone();
                 update_results(
                     &win_ref,
@@ -398,7 +395,7 @@ pub fn run() -> anyhow::Result<()> {
         // Current project pill from activity-status.
         {
             let win_for_project = win.clone();
-            let store_ref = Rc::clone(&entity_store);
+            let store_ref = Rc::downgrade(&entity_store);
             let project_slot = current_project.clone();
             // Subscription callbacks run on every activity-status update.
             // The connection task subscribes BEFORE these callbacks are
@@ -406,6 +403,7 @@ pub fn run() -> anyhow::Result<()> {
             // run an initial pull once via idle_add (entity-store
             // subscription pattern).
             let sync_project = Rc::new(move || {
+                let Some(store_ref) = store_ref.upgrade() else { return };
                 let statuses = store_ref.get_entities_typed::<entity::activity::ActivityStatus>(
                     entity::activity::ACTIVITY_STATUS_ENTITY_TYPE,
                 );
@@ -427,7 +425,6 @@ pub fn run() -> anyhow::Result<()> {
         // entity: the activity plugin watches the config file and
         // re-emits on change, so settings edits reach the launcher live.
         {
-            let store_ref = Rc::clone(&entity_store);
             let index_ref = Rc::clone(&search_index);
             let cmd_index_ref = Rc::clone(&command_index);
             let usage_for_refresh = usage_cache.clone();
@@ -437,9 +434,10 @@ pub fn run() -> anyhow::Result<()> {
             // plugin-side burst drain, skip identical lists so redundant
             // pushes never re-run the query.
             let last_names: Rc<RefCell<Option<Vec<String>>>> = Rc::new(RefCell::new(None));
-            entity_store.subscribe_type(
+            subscribe_live(
+                &entity_store,
                 entity::activity::PROJECT_CONFIG_ENTITY_TYPE,
-                move || {
+                move |store_ref| {
                     let lists = store_ref.get_entities_typed::<
                         entity::activity::ProjectList,
                     >(entity::activity::PROJECT_CONFIG_ENTITY_TYPE);
@@ -505,6 +503,17 @@ pub fn run() -> anyhow::Result<()> {
 
     let exit_code = app.run();
     std::process::exit(exit_code.into());
+}
+
+fn subscribe_live(store: &Rc<EntityStore>, ty: &str, refresh: impl Fn(&EntityStore) + 'static) {
+    // The store owns this closure. A strong back-reference would retain the
+    // store, all other subscribers and their captured windows indefinitely.
+    let source = Rc::downgrade(store);
+    store.subscribe_type(ty, move || {
+        if let Some(store) = source.upgrade() {
+            refresh(&store);
+        }
+    });
 }
 
 fn update_results(

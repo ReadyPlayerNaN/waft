@@ -31,17 +31,19 @@ impl ActionGate {
             let Some(key) = action_key(&urn, &action) else {
                 return callback(urn, action, params);
             };
-            if !gate.try_reserve(&key) {
-                return None;
-            }
+            // Dispatch can re-enter this gate or clear it on disconnect. Hold
+            // a unique reservation, never a RefCell borrow, across the call.
+            let ticket = gate.try_reserve(&key)?;
             let action_id = callback(urn, action, params);
-            match action_id {
-                Some(action_id) => {
-                    gate.pending.borrow_mut().insert(key, action_id);
-                    Some(action_id)
+            let mut pending = gate.pending.borrow_mut();
+            if pending.get(&key) == Some(&ticket) {
+                if let Some(id) = action_id {
+                    pending.insert(key, id);
+                } else {
+                    pending.remove(&key);
                 }
-                None => None,
             }
+            action_id
         })
     }
 
@@ -53,13 +55,14 @@ impl ActionGate {
         self.pending.borrow_mut().clear();
     }
 
-    fn try_reserve(&self, key: &str) -> bool {
-        if self.pending.borrow().contains_key(key) {
-            return false;
+    fn try_reserve(&self, key: &str) -> Option<Uuid> {
+        let mut pending = self.pending.borrow_mut();
+        if pending.contains_key(key) {
+            return None;
         }
-        // Reserve with a sentinel only for the duration of callback dispatch.
-        // The caller replaces it with the real action ID immediately afterward.
-        true
+        let ticket = Uuid::new_v4();
+        pending.insert(key.to_owned(), ticket);
+        Some(ticket)
     }
 }
 
@@ -86,6 +89,9 @@ fn action_key(urn: &Urn, action: &str) -> Option<String> {
     )
     .then(|| format!("{urn}:{action}"))
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

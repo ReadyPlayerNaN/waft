@@ -1,0 +1,40 @@
+// At each completed batch, no duplicate remote subscriptions, stale rows or pending actions.
+struct State {
+    clean: Bool,
+    active: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { clean: true, active: false }
+    }
+
+    action batch(self) -> State {
+        Self {
+            ..self,
+            active: true,
+        }
+    }
+
+    action drop_owner(self) -> State {
+        Self {
+            ..self,
+            active: false,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.batch(), self.drop_owner() }
+    }
+
+    fn bounded(self) -> Bool {
+        self.clean
+    }
+}
+
+model client_soak {
+    init = State::init;
+    next = State::next;
+    invariants = [State::bounded];
+    expect = ok;
+}

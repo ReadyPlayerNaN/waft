@@ -1,0 +1,64 @@
+// Count accepted backend requests for one transition key, not wrapper calls.
+struct State {
+    pending: Bool,
+    sent: 0..=3,
+}
+
+impl State {
+    action init() -> State {
+        State { pending: false, sent: 0 }
+    }
+
+    action send(self) -> State {
+        require !self.pending && self.sent < 3;
+        State { pending: true, sent: self.sent + 1 }
+    }
+
+    action nested(self) -> State {
+        require !self.pending && self.sent < 3;
+        State { pending: true, sent: self.sent + 1 }
+    }
+
+    action reset_during_send(self) -> State {
+        require !self.pending && self.sent < 3;
+        State { pending: false, sent: self.sent + 1 }
+    }
+
+    action rejected(self) -> State {
+        require !self.pending;
+        self
+    }
+
+    action disconnect(self) -> State {
+        Self {
+            ..self,
+            pending: false,
+        }
+    }
+
+    action stale_reply(self) -> State {
+        self
+    }
+
+    action next(self) -> State {
+        any {
+            self.send(),
+            self.nested(),
+            self.reset_during_send(),
+            self.rejected(),
+            self.disconnect(),
+            self.stale_reply(),
+        }
+    }
+
+    fn accountable(self) -> Bool {
+        self.pending ==> self.sent > 0
+    }
+}
+
+model client_gate {
+    init = State::init;
+    next = State::next;
+    invariants = [State::accountable];
+    expect = ok;
+}

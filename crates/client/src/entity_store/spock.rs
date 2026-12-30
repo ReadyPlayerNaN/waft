@@ -5,6 +5,59 @@ use std::cell::Cell;
 #[path = "../../../../spec/trace.rs"]
 mod trace;
 
+#[test]
+fn many_listeners_request_one_remote_subscription() {
+    let mut trace = trace::Trace::new("client_soak_subscribers");
+    let store = EntityStore::new();
+    let requests = Rc::new(Cell::new(0));
+    let sent = requests.clone();
+    store.set_subscription_requester(move |_| sent.set(sent.get() + 1));
+    let calls = Rc::new(Cell::new(0));
+    trace.record(
+        "init",
+        json!([]),
+        json!({"active":false,"clean":store.subscribed_types().is_empty()}),
+    );
+    for i in 1..=4 {
+        for _ in 0..32 {
+            let n = calls.clone();
+            store.subscribe_type("item", move || n.set(n.get() + 1));
+        }
+        calls.set(0);
+        Listener::Entity.dispatch(&store, i);
+        let clean = requests.get() == 1
+            && calls.get() == 32 * usize::from(i)
+            && store.subscribed_types() == ["item"];
+        trace.record("batch", json!([]), json!({"active":true,"clean":clean}));
+        assert!(clean);
+    }
+}
+
+#[test]
+fn reconnect_churn_releases_missing_snapshot_members() {
+    let mut trace = trace::Trace::new("client_soak_cache");
+    let store = EntityStore::new();
+    let clean =
+        || store.unconfirmed.borrow().is_empty() && store.get_entities_raw("item").is_empty();
+    trace.record("init", json!([]), json!({"active":false,"clean":clean()}));
+    for batch in 0..4 {
+        for i in 0..128 {
+            store.handle_notification(AppNotification::EntityUpdated {
+                urn: Urn::new("fixture", "item", &format!("{batch}-{i}")),
+                entity_type: None,
+                data: json!(i),
+            });
+        }
+        store.handle_disconnect();
+        assert_eq!(store.get_entities_raw("item").len(), 128);
+        store.handle_notification(AppNotification::StatusComplete {
+            entity_type: "item".into(),
+        });
+        trace.record("batch", json!([]), json!({"active":true,"clean":clean()}));
+        assert!(clean());
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Listener {
     Entity,
