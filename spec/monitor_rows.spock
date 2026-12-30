@@ -1,0 +1,36 @@
+// Cached bindings must track current entities, not just the connector label.
+struct State {
+    output: Bool,
+    slider: Bool,
+    stale: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { output: false, slider: false, stale: false }
+    }
+
+    action snapshot(self, output: Bool, slider: Bool) -> State {
+        State { output, slider, stale: false }
+    }
+
+    action next(self) -> State {
+        any {
+            self.snapshot(false, false),
+            self.snapshot(true, false),
+            self.snapshot(false, true),
+            self.snapshot(true, true),
+        }
+    }
+
+    fn live(self) -> Bool {
+        !self.stale
+    }
+}
+
+model monitor_rows {
+    init = State::init;
+    next = State::next;
+    invariants = [State::live];
+    expect = ok;
+}

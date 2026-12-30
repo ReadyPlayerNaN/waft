@@ -37,6 +37,7 @@ pub struct DisplayPage {
 /// Widgets for a unified display group (brightness + output in one PreferencesGroup).
 struct UnifiedDisplayGroup {
     group: adw::PreferencesGroup,
+    targets: RowTargets,
     /// Brightness row, present when a Display entity matched.
     brightness: Option<BrightnessWidgets>,
     /// Output control widgets, present when a DisplayOutput entity matched.
@@ -45,7 +46,6 @@ struct UnifiedDisplayGroup {
 
 struct BrightnessWidgets {
     scale: gtk::Scale,
-    #[allow(dead_code)] // Kept for ownership; row is added to the group
     row: adw::ActionRow,
     updating: Rc<Cell<bool>>,
 }
@@ -270,6 +270,10 @@ impl DisplayPage {
     ) {
         let mut map = groups_map.borrow_mut();
         let mut seen = HashSet::new();
+        retain_live_changes(
+            &mut pending.borrow_mut(),
+            outputs.iter().map(|(urn, _)| urn),
+        );
         let pending_map = pending.borrow();
 
         // Build lookups for correlation
@@ -300,7 +304,25 @@ impl DisplayPage {
             let urn_str = output_urn.as_str().to_string();
             let output_pending = pending_map.get(&urn_str);
 
-            if let Some(existing) = map.get(&key) {
+            let targets = RowTargets {
+                output: Some(output_urn.clone()),
+                slider: matching_display.map(|(u, _)| (*u).clone()),
+            };
+            if let Some(existing) = map
+                .get_mut(&key)
+                .filter(|old| old.targets.output == targets.output)
+            {
+                // A brightness backend may arrive, disappear or be renumbered
+                // without changing the output. Preserve pending output widgets.
+                if !existing.targets.reuse(&targets) {
+                    if let Some(old) = existing.brightness.take() {
+                        existing.group.remove(&old.row);
+                    }
+                    existing.brightness = matching_display.map(|(urn, display)| {
+                        Self::create_brightness_row(&existing.group, urn, display, action_callback)
+                    });
+                    existing.targets = targets;
+                }
                 // Update existing group
                 let title = display_title(output);
                 existing.group.set_title(&title);
@@ -310,9 +332,6 @@ impl DisplayPage {
                     bw.updating.set(true);
                     bw.scale.set_value(display.brightness);
                     bw.updating.set(false);
-                } else if existing.brightness.is_none() && matching_display.is_some() {
-                    // Display appeared after output — would need to add brightness row.
-                    // This is rare; full rebuild on next reconcile handles it.
                 }
 
                 // Update output widgets
@@ -320,7 +339,10 @@ impl DisplayPage {
                     update_output_group(ow, output, enabled_count, output_pending);
                 }
             } else {
-                // Create new unified group
+                // Replacing a standalone slider with a unified group.
+                if let Some(old) = map.remove(&key) {
+                    content_box.remove(&old.group);
+                }
                 let group = adw::PreferencesGroup::builder()
                     .title(display_title(output))
                     .build();
@@ -350,6 +372,7 @@ impl DisplayPage {
                     key,
                     UnifiedDisplayGroup {
                         group,
+                        targets,
                         brightness,
                         output: Some(output_widgets),
                     },
@@ -365,7 +388,11 @@ impl DisplayPage {
             }
             seen.insert(key.clone());
 
-            if let Some(existing) = map.get(&key) {
+            let targets = RowTargets {
+                output: None,
+                slider: Some(display_urn.clone()),
+            };
+            if let Some(existing) = map.get(&key).filter(|old| old.targets.reuse(&targets)) {
                 // Update brightness
                 if let Some(bw) = &existing.brightness {
                     bw.updating.set(true);
@@ -379,6 +406,9 @@ impl DisplayPage {
                     bw.updating.set(false);
                 }
             } else {
+                if let Some(old) = map.remove(&key) {
+                    content_box.remove(&old.group);
+                }
                 let subtitle = match display.kind {
                     DisplayKind::Backlight => t("display-builtin"),
                     DisplayKind::External => t("display-external"),
@@ -396,6 +426,7 @@ impl DisplayPage {
                     key,
                     UnifiedDisplayGroup {
                         group,
+                        targets,
                         brightness: Some(brightness),
                         output: None,
                     },
@@ -626,6 +657,27 @@ impl DisplayPage {
             }
         }
     }
+}
+
+#[cfg(test)]
+mod spock;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct RowTargets {
+    output: Option<Urn>,
+    slider: Option<Urn>,
+}
+impl RowTargets {
+    fn reuse(&self, next: &Self) -> bool {
+        self == next
+    }
+}
+fn retain_live_changes<'a>(
+    pending: &mut HashMap<String, PendingOutputChanges>,
+    live: impl Iterator<Item = &'a Urn>,
+) {
+    let outputs: HashSet<_> = live.map(Urn::as_str).collect();
+    pending.retain(|urn, _| outputs.contains(urn.as_str()));
 }
 
 /// Determine the group key for a display entity.

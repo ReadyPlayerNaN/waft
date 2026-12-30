@@ -33,18 +33,31 @@ pub struct BrightnessSlidersComponent {
     base: EntityKeyedContainer<SliderEntry>,
 }
 
+#[cfg(test)]
+mod spock;
+
+fn subscribe_displays(
+    store: &Rc<EntityStore>,
+    refresh: impl Fn(Vec<(waft_protocol::Urn, entity::display::Display)>) + 'static,
+) -> impl FnOnce() + 'static {
+    let source = Rc::downgrade(store);
+    let reconcile = Rc::new(move || {
+        if let Some(store) = source.upgrade() {
+            refresh(store.get_entities_typed(entity::display::DISPLAY_ENTITY_TYPE));
+        }
+    });
+    let live = reconcile.clone();
+    store.subscribe_type(entity::display::DISPLAY_ENTITY_TYPE, move || live());
+    move || reconcile()
+}
+
 impl BrightnessSlidersComponent {
     pub fn new(store: &Rc<EntityStore>, action_callback: &EntityActionCallback) -> Self {
         let base = EntityKeyedContainer::<SliderEntry>::new(8);
         let (container, entries) = base.refs();
 
-        let store_ref = store.clone();
         let cb = action_callback.clone();
-
-        store.subscribe_type(entity::display::DISPLAY_ENTITY_TYPE, move || {
-            let entities: Vec<(waft_protocol::Urn, entity::display::Display)> =
-                store_ref.get_entities_typed(entity::display::DISPLAY_ENTITY_TYPE);
-
+        let initial = subscribe_displays(store, move |entities| {
             let desired_keys: Vec<String> = entities
                 .iter()
                 .map(|(urn, _)| urn.as_str().to_string())
@@ -116,6 +129,7 @@ impl BrightnessSlidersComponent {
             );
         });
 
+        gtk::glib::idle_add_local_once(initial);
         Self { base }
     }
 
