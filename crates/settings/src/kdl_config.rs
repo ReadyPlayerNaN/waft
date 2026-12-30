@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 pub struct KdlConfigFile {
     path: PathBuf,
     doc: kdl::KdlDocument,
+    original: Option<String>,
 }
 
 impl KdlConfigFile {
@@ -25,6 +26,7 @@ impl KdlConfigFile {
                 return Ok(Self {
                     path: path.to_path_buf(),
                     doc: kdl::KdlDocument::new(),
+                    original: None,
                 });
             }
             Err(e) => return Err(format!("Failed to read config: {e}")),
@@ -37,6 +39,7 @@ impl KdlConfigFile {
         Ok(Self {
             path: path.to_path_buf(),
             doc,
+            original: Some(content),
         })
     }
 
@@ -80,12 +83,20 @@ impl KdlConfigFile {
             ));
         }
 
-        // Backup existing file
-        if self.path.exists() {
+        // Reject documents already stale at save time. This is an optimistic
+        // check, not a lock against another process writing after the check.
+        let current = match std::fs::read_to_string(&self.path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("Failed to re-read config: {e}")),
+        };
+        if current != self.original {
+            return Err("Configuration changed on disk; reload before saving".into());
+        }
+        if let Some(original) = &current {
             let backup_path = self.path.with_extension("kdl.bak");
-            if let Err(e) = std::fs::copy(&self.path, &backup_path) {
-                log::warn!("[kdl-config] Failed to create backup: {e}");
-            }
+            crate::atomic_file::write(&backup_path, original)
+                .map_err(|e| format!("Failed to create config backup: {e}"))?;
         }
 
         // Ensure parent directory exists
@@ -98,7 +109,9 @@ impl KdlConfigFile {
         // Write to a sibling temporary file, then atomically rename over the
         // target (see `atomic_file`).
         crate::atomic_file::write(&self.path, &output)
-            .map_err(|e| format!("Failed to write config: {e}"))
+            .map_err(|e| format!("Failed to write config: {e}"))?;
+        self.original = Some(output);
+        Ok(())
     }
 }
 
@@ -110,6 +123,9 @@ pub fn niri_config_path() -> PathBuf {
         .join("niri")
         .join("config.kdl")
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

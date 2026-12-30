@@ -1,0 +1,44 @@
+// An interrupted or conflicted save cannot replace the last authoritative edit.
+struct State {
+    other: Bool,
+    ours: Bool,
+    accepted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { other: false, ours: false, accepted: false }
+    }
+
+    action external(self) -> State {
+        State { other: true, ours: false, accepted: false }
+    }
+
+    action blocked(self) -> State {
+        require !self.ours;
+        self
+    }
+
+    action commit(self) -> State {
+        Self {
+            ..self,
+            ours: true,
+            accepted: true,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.external(), self.blocked(), self.commit() }
+    }
+
+    fn complete(self) -> Bool {
+        self.ours == self.accepted
+    }
+}
+
+model config_commit {
+    init = State::init;
+    next = State::next;
+    invariants = [State::complete];
+    expect = ok;
+}
