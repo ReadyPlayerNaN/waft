@@ -10,13 +10,13 @@ export SPOCK_TRACE_DIR="$(mktemp -d "$PWD/target/spock.XXXXXXXX")"
 TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
     -p waft -p waft-client -p waft-plugin-activity -p waft-plugin-notifications \
     -p waft-plugin-networkmanager -p waft-plugin-bluetooth -p waft-plugin-audio \
-    -p waft-plugin-awww -p waft-plugin-sunsetr --bin waft-sunsetr-daemon spock
+    -p waft-plugin-awww -p waft-plugin-sunsetr --bin waft-sunsetr-daemon --bin waft-notifications-daemon spock
 TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
     -p waft-launcher -p waft-settings --bin waft-settings spock
 TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
     -p waft-overview --bin waft-overview -p waft-ui-gtk spock
 TMPDIR="$SPOCK_TRACE_DIR" TZ=UTC cargo test --locked -p waft-activity-viewer --bin waft-activity-viewer spock
-for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue timer_calendar timer_environment timer_limit display_pending launcher_unicode launcher_workspaces launch_count launcher_catalog client_gate client_soak config_commit view_rows live_settings phase_span record_policy viewer_edit civil_day; do
+for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout shortcut_edit editor_args empty_search launch_queue timer_calendar timer_environment timer_limit display_pending launcher_unicode launcher_workspaces launch_count launcher_catalog client_gate client_soak config_commit view_rows live_settings phase_span record_policy viewer_edit civil_day notify_choice notify_output; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
@@ -85,6 +85,9 @@ done
 - `viewer_edit` uses independent SQLite WAL connections in isolated directories. It covers visibility across a writer commit, pruning between selection and editing (notes/categories, tags, grouping), interrupted range deletion, link cleanup, project attribution on split and undo after an intervening recording. The `accepted` flag concerns the selected row, not other surviving rows of a batch.
 
 - `civil_day` runs isolated test processes using the system timezone database. It checks Kathmandu's fractional offset, Santiago's skipped midnight and Havana's repeated midnight. Viewer ranges and deletion select by start day; project reports split at day boundaries. The daemon clips both open and archived time to the current day. Its gap and fold examples are separate traces of the same totals check.
+
+- `notify_choice` compares actual group selection against ordered fixtures for nested regexes, short-circuiting, invalid negative regexes, localized titles and competing groups.
+- `notify_output` checks custom group sound decisions under master, DND and sender suppression, plus Overview's critical-toast exception and explicit suppression. No audio or UI is started.
 
 To regenerate the shortest input sequence for the stale-to-outdated case:
 

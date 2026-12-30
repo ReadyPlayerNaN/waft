@@ -35,6 +35,28 @@ fn manager() -> (Rc<ToastManager>, gtk::Box, Actions) {
     (manager, container, actions)
 }
 
+#[path = "../../../../../spec/trace.rs"]
+mod trace;
+
+#[test]
+fn spock_toast_suppression_precedes_critical_dnd_exception() {
+    use serde_json::json;
+    let mut t = trace::Trace::new("notify_output_toast");
+    t.record("init", json!([]), json!({"blocked":false,"emitted":false}));
+    let mut n = notification(None);
+    for (urgency, suppress, blocked) in [
+        (NotificationUrgency::Normal, false, true),
+        (NotificationUrgency::Critical, false, false),
+        (NotificationUrgency::Critical, true, true),
+    ] {
+        n.urgency = urgency;
+        n.suppress_toast = suppress;
+        let emitted = super::toast_manager::should_show_toast(&n, true);
+        t.record("decide", json!([blocked]), json!({"blocked":blocked,"emitted":emitted}));
+        assert_ne!(emitted, blocked);
+    }
+}
+
 fn notification(ttl: Option<u64>) -> Notification {
     Notification {
         title: "Test".into(),

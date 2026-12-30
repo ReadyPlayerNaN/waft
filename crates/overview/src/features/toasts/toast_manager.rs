@@ -339,7 +339,7 @@ impl ToastManager {
     }
 }
 
-fn should_show_toast(notification: &Notification, dnd_active: bool) -> bool {
+pub(super) fn should_show_toast(notification: &Notification, dnd_active: bool) -> bool {
     if notification.suppress_toast {
         return false;
     }

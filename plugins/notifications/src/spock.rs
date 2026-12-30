@@ -3,6 +3,7 @@ use serde_json::json;
 use waft_plugin::Plugin;
 #[path = "../../../spec/trace.rs"]
 mod trace;
+mod choices;
 
 async fn replay(name: &str, steps: &[&str]) {
     let state = Arc::new(StdMutex::new(State::new()));

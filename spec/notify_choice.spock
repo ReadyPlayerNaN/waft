@@ -1,0 +1,30 @@
+// An ordered filter picks the expected group, or rejects all candidates.
+struct State {
+    matched: Bool,
+    wrong: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { matched: false, wrong: false }
+    }
+
+    action evaluate(self, eligible: Bool) -> State {
+        State { matched: eligible, wrong: false }
+    }
+
+    action next(self) -> State {
+        any { self.evaluate(true), self.evaluate(false) }
+    }
+
+    fn ordered(self) -> Bool {
+        !self.wrong
+    }
+}
+
+model notify_choice {
+    init = State::init;
+    next = State::next;
+    invariants = [State::ordered];
+    expect = ok;
+}

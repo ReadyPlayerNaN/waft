@@ -63,8 +63,8 @@ pub fn matches_pattern(
     let field_value = extract_field(pattern.field, notification);
 
     match pattern.operator {
-        MatchOperator::Equals => field_value.eq_ignore_ascii_case(&pattern.value),
-        MatchOperator::NotEquals => !field_value.eq_ignore_ascii_case(&pattern.value),
+        MatchOperator::Equals => field_value.to_lowercase() == pattern.value.to_lowercase(),
+        MatchOperator::NotEquals => field_value.to_lowercase() != pattern.value.to_lowercase(),
         MatchOperator::Contains => field_value
             .to_lowercase()
             .contains(&pattern.value.to_lowercase()),
@@ -101,7 +101,7 @@ pub fn matches_pattern(
                 Regex::new(&pattern.value)
                     .ok()
                     .map(|r| !r.is_match(&field_value))
-                    .unwrap_or(true)
+                    .unwrap_or(false)
             }
         }
     }
@@ -113,33 +113,41 @@ pub fn matches_combinator(
     notification: &IngressedNotification,
     compiled_cache: &HashMap<usize, Regex>,
 ) -> bool {
-    match combinator.operator {
-        CombinatorOperator::And => combinator
-            .children
-            .iter()
-            .enumerate()
-            .all(|(idx, child)| matches_node(child, notification, compiled_cache, idx)),
-        CombinatorOperator::Or => combinator
-            .children
-            .iter()
-            .enumerate()
-            .any(|(idx, child)| matches_node(child, notification, compiled_cache, idx)),
+    evaluate(combinator, notification, compiled_cache, &mut 0)
+}
+
+// The compiler numbers pattern leaves in depth-first order, not siblings.
+// A short-circuited branch still occupies its full span in the cache.
+fn pattern_count(node: &RuleNode) -> usize {
+    match node {
+        RuleNode::Pattern(_) => 1,
+        RuleNode::Combinator(c) => c.children.iter().map(pattern_count).sum(),
     }
 }
 
-fn matches_node(
-    node: &RuleNode,
+fn evaluate(
+    combinator: &RuleCombinator,
     notification: &IngressedNotification,
-    compiled_cache: &HashMap<usize, Regex>,
-    node_idx: usize,
+    cache: &HashMap<usize, Regex>,
+    index: &mut usize,
 ) -> bool {
-    match node {
-        RuleNode::Pattern(p) => {
-            let regex = compiled_cache.get(&node_idx);
-            matches_pattern(p, notification, regex)
+    let all = matches!(combinator.operator, CombinatorOperator::And);
+    let mut children = combinator.children.iter();
+    while let Some(node) = children.next() {
+        let matched = match node {
+            RuleNode::Pattern(p) => {
+                let regex = cache.get(index);
+                *index += 1;
+                matches_pattern(p, notification, regex)
+            }
+            RuleNode::Combinator(c) => evaluate(c, notification, cache, index),
+        };
+        if matched != all {
+            *index += children.map(pattern_count).sum::<usize>();
+            return matched;
         }
-        RuleNode::Combinator(c) => matches_combinator(c, notification, compiled_cache),
     }
+    all
 }
 
 #[cfg(test)]

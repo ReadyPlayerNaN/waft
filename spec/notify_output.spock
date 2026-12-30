@@ -1,0 +1,30 @@
+// A custom presentation may not override a suppression gate.
+struct State {
+    blocked: Bool,
+    emitted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { blocked: false, emitted: false }
+    }
+
+    action decide(self, blocked: Bool) -> State {
+        State { blocked, emitted: !blocked }
+    }
+
+    action next(self) -> State {
+        any { self.decide(true), self.decide(false) }
+    }
+
+    fn suppressed(self) -> Bool {
+        !self.blocked || !self.emitted
+    }
+}
+
+model notify_output {
+    init = State::init;
+    next = State::next;
+    invariants = [State::suppressed];
+    expect = ok;
+}

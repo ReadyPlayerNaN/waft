@@ -43,6 +43,25 @@ use waft_protocol::entity::notification_filter::{
 };
 use waft_protocol::entity::notification_sound::NOTIFICATION_SOUND_ENTITY_TYPE;
 
+#[cfg(test)]
+mod spock;
+
+fn decide_sound(
+    policy: &waft_plugin_notifications::sound::policy::SoundPolicy,
+    ctx: &NotificationContext<'_>,
+    actions: &waft_plugin_notifications::FilterActions,
+) -> SoundDecision {
+    if actions.no_sound {
+        return SoundDecision::Silent;
+    }
+    // Group sounds override the requested sound, not the policy's master,
+    // DND and sender suppression checks. Never dispatch playback here.
+    policy.evaluate(&NotificationContext {
+        sound_file: actions.sound.as_deref().filter(|s| !s.is_empty()).or(ctx.sound_file),
+        ..*ctx
+    })
+}
+
 fn main() -> Result<()> {
     PluginRunner::new("notifications", &[
         NOTIFICATION_ENTITY_TYPE,
@@ -154,11 +173,7 @@ fn main() -> Result<()> {
                         }
 
                         // 4. Evaluate sound policy (check no_sound filter action, per-group sound)
-                        let sound_decision = if filter_actions.no_sound {
-                            SoundDecision::Silent
-                        } else if let Some(ref custom_sound) = filter_actions.sound {
-                            SoundDecision::Play(custom_sound.clone())
-                        } else {
+                        let sound_decision = {
                             let guard = ingress_state.lock_or_recover();
                             let ctx = NotificationContext {
                                 app_name: notification
@@ -185,7 +200,7 @@ fn main() -> Result<()> {
                                 dnd_active: guard.dnd,
                             };
                             let policy = ingress_sound_policy.lock_or_recover();
-                            policy.evaluate(&ctx)
+                            decide_sound(&policy, &ctx, &filter_actions)
                         };
 
                         // 4.5 Convert raw image-data pixels to a PNG file in
