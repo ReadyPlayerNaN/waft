@@ -324,14 +324,7 @@ pub fn rank_commands(
 
     for (i, entry) in command_index.commands.iter().enumerate() {
         let score = if query.is_empty() {
-            // Alphabetical: use negative ASCII value of first char for stable sort
-            let alpha = entry
-                .label_norm
-                .chars
-                .first()
-                .map(|c| -(*c as i32 as f64))
-                .unwrap_or(0.0);
-            Some(alpha)
+            Some(0.0)
         } else {
             fuzzy_score_chars(&query_norm.chars, &entry.label_norm.chars)
         };
@@ -341,12 +334,17 @@ pub fn rank_commands(
         }
     }
 
-    // Sort by score descending and truncate
-    scored.sort_by(|a, b| {
-        score_of(b)
-            .partial_cmp(&score_of(a))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    // Compare the entire normalized label before truncation, not just its initial.
+    if query.is_empty() {
+        scored.sort_by_key(|entry| {
+            let ScoredEntry::Command { index, .. } = entry else {
+                unreachable!()
+            };
+            &command_index.commands[*index].label_norm.chars
+        });
+    } else {
+        scored.sort_by(|a, b| score_of(b).total_cmp(&score_of(a)));
+    }
     scored.truncate(max_results);
 
     // Pass 2: compute highlight positions for top results
@@ -389,6 +387,9 @@ fn usage_boost(urn: &Urn, usage: &UsageMap) -> f64 {
         .map(|u: &AppUsage| (u.launches as f64 + 1.0).log2() * 0.1)
         .unwrap_or(0.0)
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {
@@ -741,7 +742,7 @@ mod tests {
         Urn::new(plugin, entity_type, id)
     }
 
-    fn make_command_entry(
+    pub(super) fn make_command_entry(
         plugin: &str,
         entity_type: &str,
         id: &str,

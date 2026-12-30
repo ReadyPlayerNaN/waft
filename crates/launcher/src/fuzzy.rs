@@ -59,7 +59,11 @@ pub fn fuzzy_match_positions(query: &str, target: &str) -> Option<(f64, Vec<usiz
     }
 
     let base_score = matched as f64 / target_lower.len().max(1) as f64;
-    let prefix_bonus = if first_match == Some(0) { 0.5 } else { 0.0 };
+    let prefix_bonus = if first_match == Some(0) && last_match == Some(query_lower.len() - 1) {
+        0.5
+    } else {
+        0.0
+    };
 
     Some((base_score + contiguous_bonus + prefix_bonus, positions))
 }
@@ -100,7 +104,11 @@ pub fn fuzzy_score_chars(query: &[char], target: &[char]) -> Option<f64> {
     }
 
     let base_score = matched as f64 / target.len().max(1) as f64;
-    let prefix_bonus = if first_match == Some(0) { 0.5 } else { 0.0 };
+    let prefix_bonus = if first_match == Some(0) && last_match == Some(query.len() - 1) {
+        0.5
+    } else {
+        0.0
+    };
     Some(base_score + contiguous_bonus + prefix_bonus)
 }
 
@@ -146,7 +154,11 @@ pub fn fuzzy_match_positions_chars(
     }
 
     let base_score = matched as f64 / target.len().max(1) as f64;
-    let prefix_bonus = if first_match == Some(0) { 0.5 } else { 0.0 };
+    let prefix_bonus = if first_match == Some(0) && last_match == Some(query.len() - 1) {
+        0.5
+    } else {
+        0.0
+    };
     Some((base_score + contiguous_bonus + prefix_bonus, positions))
 }
 

@@ -447,6 +447,19 @@ fn ensure_child_node(parent: &mut kdl::KdlNode, name: &str) -> usize {
     }
 }
 
+/// Replace only the fields Settings owns. Optional fields absent from the
+/// new document must be removed too, without discarding unrelated options.
+fn update_section(section: &mut kdl::KdlNode, mut fields: kdl::KdlDocument, optional: &[&str]) {
+    let children = section.ensure_children();
+    children.nodes_mut().retain(|node| {
+        let name = node.name().value();
+        !matches!(name, "on" | "off")
+            && !optional.contains(&name)
+            && !fields.nodes().iter().any(|field| field.name().value() == name)
+    });
+    children.nodes_mut().append(fields.nodes_mut());
+}
+
 /// Save layout configuration to a niri config file.
 ///
 /// Uses in-place editing: loads the existing document, finds or creates the
@@ -484,7 +497,11 @@ pub fn save_layout_config(path: &Path, config: &NiriLayoutConfig) -> Result<(), 
         &config.focus_ring.inactive_color,
         &config.focus_ring.urgent_color,
     );
-    layout.ensure_children().nodes_mut()[idx].set_children(fr_children);
+    update_section(
+        &mut layout.ensure_children().nodes_mut()[idx],
+        fr_children,
+        &["urgent-color"],
+    );
 
     // Update border
     let idx = ensure_child_node(layout, "border");
@@ -495,17 +512,29 @@ pub fn save_layout_config(path: &Path, config: &NiriLayoutConfig) -> Result<(), 
         &config.border.inactive_color,
         &config.border.urgent_color,
     );
-    layout.ensure_children().nodes_mut()[idx].set_children(border_children);
+    update_section(
+        &mut layout.ensure_children().nodes_mut()[idx],
+        border_children,
+        &["urgent-color"],
+    );
 
     // Update shadow
     let idx = ensure_child_node(layout, "shadow");
     let shadow_children = build_shadow_children(&config.shadow);
-    layout.ensure_children().nodes_mut()[idx].set_children(shadow_children);
+    update_section(
+        &mut layout.ensure_children().nodes_mut()[idx],
+        shadow_children,
+        &["inactive-color"],
+    );
 
     // Update tab-indicator
     let idx = ensure_child_node(layout, "tab-indicator");
     let ti_children = build_tab_indicator_children(&config.tab_indicator);
-    layout.ensure_children().nodes_mut()[idx].set_children(ti_children);
+    update_section(
+        &mut layout.ensure_children().nodes_mut()[idx],
+        ti_children,
+        &["urgent-color"],
+    );
 
     // Update gaps (replace the whole node since it's just a single arg)
     let idx = ensure_child_node(layout, "gaps");
@@ -514,7 +543,7 @@ pub fn save_layout_config(path: &Path, config: &NiriLayoutConfig) -> Result<(), 
     // Update struts
     let idx = ensure_child_node(layout, "struts");
     let struts_children = build_struts_children(&config.struts);
-    layout.ensure_children().nodes_mut()[idx].set_children(struts_children);
+    update_section(&mut layout.ensure_children().nodes_mut()[idx], struts_children, &[]);
 
     kdl_config.save()
 }
@@ -615,6 +644,9 @@ pub fn save_background_color(path: &Path, color: Option<&str>) -> Result<(), Str
 
     kdl_config.save()
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

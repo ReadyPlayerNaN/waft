@@ -1,0 +1,41 @@
+// A capped command list must have the same head after a provider reorder.
+struct State {
+    reversed: Bool,
+    first: Bool,
+    count: 1..=2,
+}
+
+impl State {
+    action init() -> State {
+        State { reversed: false, first: true, count: 2 }
+    }
+
+    action reverse(self) -> State {
+        Self {
+            ..self,
+            reversed: !self.reversed,
+        }
+    }
+
+    action limit(self) -> State {
+        Self {
+            ..self,
+            count: 1,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.reverse(), self.limit() }
+    }
+
+    fn alphabetical(self) -> Bool {
+        self.first
+    }
+}
+
+model launcher_order {
+    init = State::init;
+    next = State::next;
+    invariants = [State::alphabetical];
+    expect = ok;
+}

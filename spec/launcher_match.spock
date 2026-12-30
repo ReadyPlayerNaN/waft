@@ -1,0 +1,47 @@
+// Equally long targets: a true prefix outranks a contiguous middle
+// match, which outranks a scattered match beginning at index zero.
+struct State {
+    prefix: Bool,
+    contiguous: Bool,
+    agrees: Bool,
+    bonus: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { prefix: true, contiguous: true, agrees: true, bonus: true }
+    }
+
+    action middle(self) -> State {
+        Self {
+            ..self,
+            prefix: false,
+            contiguous: true,
+            bonus: false,
+        }
+    }
+
+    action scattered(self) -> State {
+        Self {
+            ..self,
+            prefix: false,
+            contiguous: false,
+            bonus: false,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.middle(), self.scattered() }
+    }
+
+    fn correct(self) -> Bool {
+        self.agrees && (self.prefix == self.bonus) && (self.prefix ==> self.contiguous)
+    }
+}
+
+model launcher_match {
+    init = State::init;
+    next = State::next;
+    invariants = [State::correct];
+    expect = ok;
+}

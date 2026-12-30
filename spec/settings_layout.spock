@@ -1,0 +1,41 @@
+// Editing gaps must not remove other settings or change private file access.
+struct State {
+    gaps: 4..=8,
+    nested: Bool,
+    private_file: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { gaps: 4, nested: true, private_file: true }
+    }
+
+    action widen(self) -> State {
+        Self {
+            ..self,
+            gaps: 8,
+        }
+    }
+
+    action reset(self) -> State {
+        Self {
+            ..self,
+            gaps: 4,
+        }
+    }
+
+    action next(self) -> State {
+        any { self.widen(), self.reset() }
+    }
+
+    fn preserved(self) -> Bool {
+        self.nested && self.private_file
+    }
+}
+
+model settings_layout {
+    init = State::init;
+    next = State::next;
+    invariants = [State::preserved];
+    expect = ok;
+}

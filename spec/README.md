@@ -11,7 +11,9 @@ TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked 
     -p waft -p waft-client -p waft-plugin-activity -p waft-plugin-notifications \
     -p waft-plugin-networkmanager -p waft-plugin-bluetooth -p waft-plugin-audio \
     -p waft-plugin-awww -p waft-plugin-sunsetr --bin waft-sunsetr-daemon spock
-for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit; do
+TMPDIR="$SPOCK_TRACE_DIR" XDG_STATE_HOME="$SPOCK_TRACE_DIR" cargo test --locked --lib \
+    -p waft-launcher -p waft-settings --bin waft-settings spock
+for model in demand activation recovery actions teardown snapshot cleanup activity delivery host panel owners callbacks day_totals interval_recovery title_policy notification_end atomic_panel wifi_scan bluez_tree audio_device audio_cards wifi_scope bluez_charge wpctl_label night_mode night_clock wallpaper_outputs vpn_edit launcher_order launcher_match settings_layout; do
     spock trace "spec/$model.spock" "$SPOCK_TRACE_DIR"/"${model}"_*.ndjson \
         --model "$model" --require-all-actions --require-all-fields-every-state
 done
@@ -53,6 +55,9 @@ done
 - `night_mode` checks preserved field values while changing editability. `night_clock` checks the follow handler across a malformed UTF-8 time field (valid text with a non-ASCII digit position) and a subsequent valid event.
 - `wallpaper_outputs` checks two query rows alongside a diagnostic and an image-to-color change.
 - `vpn_edit` checks first-peer edits on a two-peer WireGuard profile and rejection of malformed IPv4 settings. Only counts, preservation and acceptance are traced; no network or profile service is used.
+
+- `launcher_order` compares empty-query command ordering before and after reversing provider order and limiting the result count. `launcher_match` checks agreement between scoring and highlighting, including the prefix bonus, on three equal-length targets.
+- `settings_layout` changes window gaps twice in a temporary Niri document and checks that nested shadow and tab options and private file permissions survive both saves.
 
 To regenerate the shortest input sequence for the stale-to-outdated case:
 

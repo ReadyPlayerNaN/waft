@@ -5,7 +5,8 @@
 //! save (crash, power loss mid-write) can never truncate the live file —
 //! the previous content stays intact until the rename succeeds.
 
-use std::io;
+use std::io::{self, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Atomically replace `path` with `contents`.
@@ -18,7 +19,21 @@ pub fn write(path: &Path, contents: &str) -> Result<(), io::Error> {
     temp_name.push(format!(".tmp-{}", std::process::id()));
     let temp_path = PathBuf::from(temp_name);
 
-    if let Err(e) = std::fs::write(&temp_path, contents) {
+    // Do not expose private configuration under a more permissive umask,
+    // even briefly while the staging file is visible.
+    let mode = match std::fs::metadata(path) {
+        Ok(metadata) => metadata.permissions().mode() & 0o777,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => 0o600,
+        Err(e) => return Err(e),
+    };
+    let mut file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&temp_path)?;
+    if let Err(e) = file.write_all(contents.as_bytes()).and_then(|()| {
+        file.set_permissions(std::fs::Permissions::from_mode(mode))
+    }) {
         let _ = std::fs::remove_file(&temp_path);
         return Err(e);
     }
