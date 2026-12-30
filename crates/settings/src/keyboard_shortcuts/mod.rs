@@ -152,7 +152,7 @@ fn parse_bind_node(key_chord: &str, node: &kdl::KdlNode) -> Option<BindEntry> {
     for entry in node.entries() {
         match entry.name()?.value() {
             "hotkey-overlay-title" => {
-                hotkey_overlay_title = Some(entry.value().as_string()?.to_string())
+                hotkey_overlay_title = Some(entry.value().as_string()?.to_string());
             }
             "allow-when-locked" => allow_when_locked = entry.value().as_bool()?,
             "repeat" => repeat = Some(entry.value().as_bool()?),
@@ -241,7 +241,7 @@ pub fn save_binds(
     let raw: Vec<_> = binds_node
         .children()
         .into_iter()
-        .flat_map(|doc| doc.nodes())
+        .flat_map(kdl::KdlDocument::nodes)
         .filter(|node| parse_bind_node(node.name().value(), node).is_none())
         .cloned()
         .collect();

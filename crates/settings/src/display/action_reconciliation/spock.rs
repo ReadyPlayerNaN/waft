@@ -1,10 +1,9 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
 use std::cell::Cell;
 use uuid::Uuid;
 use waft_protocol::{AppNotification, Urn};
-#[path = "../../../../../spec/trace.rs"]
-mod trace;
 
 #[test]
 fn partial_success_disconnect_and_late_error_reconcile_once() {

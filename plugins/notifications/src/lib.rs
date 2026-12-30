@@ -937,6 +937,10 @@ fn evict_oldest_beyond_cap(
 mod spock;
 
 #[cfg(test)]
+#[path = "../../../spec/trace.rs"]
+mod trace;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::dbus::ingress::IngressedNotification;

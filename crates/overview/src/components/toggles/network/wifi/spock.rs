@@ -1,8 +1,8 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
 use waft_protocol::AppNotification;
-#[path = "../../../../../../../spec/trace.rs"]
-mod trace;
+
 #[test]
 fn overview_menu_tracks_only_its_own_adapter() {
     let mut trace = trace::Trace::new("view_rows_overview");

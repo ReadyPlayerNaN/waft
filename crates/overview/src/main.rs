@@ -13,6 +13,10 @@ mod layout;
 mod menu_state;
 pub mod store;
 mod ui;
+
+#[cfg(test)]
+#[path = "../../../spec/trace.rs"]
+mod trace;
 // Re-export the set_field! macro from waft-core so feature plugins
 // can continue to use `use crate::set_field;`.
 pub use waft_core::set_field;

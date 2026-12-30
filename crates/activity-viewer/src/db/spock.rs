@@ -11,7 +11,7 @@ fn day(name: &str, zone: &str, utc: &str) {
         let mut trace = trace::Trace::new(name);
         trace.record("init", json!([]), json!({"measured":false,"correct":true}));
         let boundary = chrono::DateTime::parse_from_rfc3339(utc)
-            .unwrap()
+            .expect("parse UTC fixture boundary")
             .timestamp_millis();
         let today = local_date_from_ms(boundary);
         let yesterday = local_date_from_ms(boundary - 1);
@@ -22,13 +22,13 @@ fn day(name: &str, zone: &str, utc: &str) {
                 "UPDATE intervals SET start_ms=?1,end_ms=?2 WHERE id=1",
                 [boundary - 5000, boundary + 7000],
             )
-            .unwrap();
+            .expect("seed interval crossing midnight");
         f.writer
             .execute(
                 "UPDATE intervals SET start_ms=?1,end_ms=?2 WHERE id=2",
                 [boundary, boundary + 1000],
             )
-            .unwrap();
+            .expect("seed interval starting at midnight");
         let load = |date| load_range_at(&f.path, Some(date), Some(date), &[], &ProjectFilter::Any);
         let previous = load(yesterday);
         let current = load(today);
@@ -37,7 +37,8 @@ fn day(name: &str, zone: &str, utc: &str) {
             .into_iter()
             .map(|r| (r.date, r.duration_ms))
             .collect();
-        let removed = delete_range_at(&f.path, Some(today), Some(today)).unwrap();
+        let removed = delete_range_at(&f.path, Some(today), Some(today))
+            .expect("delete today's fixture intervals");
         let correct = previous.active_other_ms == 12000
             && previous.interval_count() == 1
             && current.interval_count() == 1
@@ -77,15 +78,15 @@ struct Fixture {
 impl Fixture {
     fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("waft-{name}-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
+        std::fs::create_dir(&dir).expect("create activity fixture directory");
         let path = dir.join("activity.db");
-        let writer = Connection::open(&path).unwrap();
+        let writer = Connection::open(&path).expect("open activity fixture database");
         writer.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE intervals(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,app_id TEXT,title TEXT,window_id TEXT,workspace_id INTEGER,start_ms INTEGER,end_ms INTEGER,category TEXT DEFAULT 'other',project TEXT,note TEXT,group_id INTEGER);
         CREATE TABLE current(id INTEGER PRIMARY KEY,start_ms INTEGER);
         INSERT INTO current VALUES(1,13000);
-        INSERT INTO intervals(kind,app_id,start_ms,end_ms,project,note) VALUES('active','editor',1000,9000,'alpha','first'),('idle',NULL,9000,12000,NULL,NULL);").unwrap();
-        ensure_tag_tables(&writer).unwrap();
+        INSERT INTO intervals(kind,app_id,start_ms,end_ms,project,note) VALUES('active','editor',1000,9000,'alpha','first'),('idle',NULL,9000,12000,NULL,NULL);").expect("seed activity fixture database");
+        ensure_tag_tables(&writer).expect("create fixture tag tables");
         let mut f = Self {
             path,
             writer,
@@ -102,7 +103,7 @@ impl Fixture {
                 [],
                 |r| r.get(0),
             )
-            .unwrap();
+            .expect("check for fixture interval");
         self.trace.record(
             step,
             json!([]),
@@ -121,30 +122,37 @@ impl Fixture {
         assert_eq!(
             self.writer
                 .execute("DELETE FROM intervals WHERE id=1", [])
-                .unwrap(),
+                .expect("prune fixture interval"),
             1
         );
         self.observe("remove", false, true);
     }
     fn tag(&self) {
         assert_eq!(
-            set_tags_many_at(&self.path, &[1], &["client".into()]).unwrap(),
+            set_tags_many_at(&self.path, &[1], &["client".into()]).expect("tag fixture interval"),
             1
         );
     }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(self.path.parent().unwrap()).expect("remove isolated database");
+        std::fs::remove_dir_all(self.path.parent().expect("fixture database directory"))
+            .expect("remove isolated database");
     }
 }
 #[test]
 fn writer_commit_becomes_visible_after_wal_snapshot() {
     let mut f = Fixture::new("viewer_edit_wal");
-    f.writer.execute_batch("BEGIN IMMEDIATE; INSERT INTO intervals(kind,start_ms,end_ms) VALUES('active',13000,18000);").unwrap();
+    f.writer
+        .execute_batch(
+            "BEGIN IMMEDIATE; INSERT INTO intervals(kind,start_ms,end_ms) VALUES('active',13000,18000);",
+        )
+        .expect("begin uncommitted activity write");
     let load = || load_range_at(&f.path, None, None, &[], &ProjectFilter::Any);
     let before = load();
-    f.writer.execute_batch("COMMIT").unwrap();
+    f.writer
+        .execute_batch("COMMIT")
+        .expect("commit activity write");
     let after = load();
     f.observe(
         "edit",
@@ -166,7 +174,8 @@ fn stale_editor_cannot_report_success() {
 fn tagging_pruned_selection_counts_only_live_rows() {
     let mut f = Fixture::new("viewer_edit_tags");
     f.prune();
-    let count = set_tags_many_at(&f.path, &[1, 2], &["audit".into()]).unwrap();
+    let count =
+        set_tags_many_at(&f.path, &[1, 2], &["audit".into()]).expect("tag remaining interval");
     f.observe(
         "edit",
         count > 1,
@@ -189,7 +198,11 @@ fn grouping_stale_selection_never_creates_singleton() {
 #[test]
 fn failed_range_clear_rolls_back_history() {
     let mut f = Fixture::new("viewer_edit_range");
-    f.writer.execute_batch("CREATE TRIGGER interrupted BEFORE DELETE ON current BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+    f.writer
+        .execute_batch(
+            "CREATE TRIGGER interrupted BEFORE DELETE ON current BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+        )
+        .expect("install trigger that aborts deletion");
     let result = delete_range_at(&f.path, None, None);
     f.observe(
         "rollback",
@@ -201,15 +214,24 @@ fn failed_range_clear_rolls_back_history() {
 fn deletion_cleans_tag_links_and_preserves_dictionary() {
     let mut f = Fixture::new("viewer_edit_delete");
     f.tag();
-    assert_eq!(delete_many_at(&f.path, &[1]).unwrap(), 1);
-    let clean:bool=f.writer.query_row("SELECT NOT EXISTS(SELECT 1 FROM interval_tags) AND EXISTS(SELECT 1 FROM tags WHERE name='client')",[],|r|r.get(0)).unwrap();
+    assert_eq!(
+        delete_many_at(&f.path, &[1]).expect("delete tagged interval"),
+        1
+    );
+    let clean: bool = f.writer
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM interval_tags) AND EXISTS(SELECT 1 FROM tags WHERE name='client')",
+            [],
+            |r| r.get(0),
+        )
+        .expect("check tag links and dictionary after deletion");
     f.observe("remove", false, clean);
 }
 #[test]
 fn split_preserves_project_time_and_tag_but_not_note() {
     let mut f = Fixture::new("viewer_edit_split");
     f.tag();
-    let second = split_interval_at(&f.path, 1, 3000).unwrap();
+    let second = split_interval_at(&f.path, 1, 3000).expect("split tagged interval");
     let rows = fetch_full_at(&f.path, &[1, second]);
     let consistent = rows.len() == 2
         && rows[0].end_ms == 3000
@@ -227,12 +249,12 @@ fn undo_retains_intervening_recording() {
     let mut f = Fixture::new("viewer_edit_undo");
     f.tag();
     let saved = fetch_full_at(&f.path, &[1]);
-    assert!(delete_interval_at(&f.path, 1).unwrap());
+    assert!(delete_interval_at(&f.path, 1).expect("delete saved interval"));
     f.observe("remove", false, true);
     f.writer
         .execute_batch("INSERT INTO intervals(kind,start_ms,end_ms) VALUES('active',13000,15000);")
-        .unwrap();
-    let restored = restore_full_at(&f.path, &saved).unwrap();
+        .expect("write intervening recording");
+    let restored = restore_full_at(&f.path, &saved).expect("restore saved interval");
     let rows = fetch_full_at(&f.path, &[1, 2, 3]);
     f.observe(
         "restore",

@@ -1,7 +1,7 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
-#[path = "../../../../../spec/trace.rs"]
-mod trace;
+
 fn output() -> Urn {
     Urn::new("niri", "display-output", "DP-1")
 }

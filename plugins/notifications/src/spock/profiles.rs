@@ -6,12 +6,12 @@ use waft_protocol::Urn;
 // in a child with private paths rather than changing the test runner's env.
 fn isolated() -> bool {
     let thread = std::thread::current();
-    let name = thread.name().unwrap();
+    let name = thread.name().expect("named test thread");
     if std::env::var("WAFT_NOTIFICATION_FIXTURE").as_deref() == Ok(name) {
         return true;
     }
-    let dir = tempfile::tempdir().unwrap();
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
+    let dir = tempfile::tempdir().expect("create isolated notification fixture");
+    let out = std::process::Command::new(std::env::current_exe().expect("find test binary"))
         .args(["--exact", name])
         .env("WAFT_NOTIFICATION_FIXTURE", name)
         .env("WAFT_CONFIG_PATH", dir.path().join("config.toml"))
@@ -19,7 +19,7 @@ fn isolated() -> bool {
         .env("XDG_STATE_HOME", dir.path())
         .env("XDG_RUNTIME_DIR", dir.path())
         .output()
-        .unwrap();
+        .expect("run isolated notification test");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         out.status.success() && stdout.contains("1 passed"),
@@ -39,8 +39,8 @@ fn fixture() -> NotificationsPlugin {
     let p = tests::make_plugin(Arc::new(StdMutex::new(State::new())), flume::unbounded().0);
     *p.profiles.lock_or_recover() = vec![profile("work"), profile("home")];
     *p.active_profile_id.lock_or_recover() = "work".into();
-    filter::save_active_profile("work").unwrap();
-    p.sync_config_to_toml().unwrap();
+    filter::save_active_profile("work").expect("seed active notification profile");
+    p.sync_config_to_toml().expect("persist fixture profiles");
     p
 }
 fn selected(p: &NotificationsPlugin, id: &str) -> bool {
@@ -164,8 +164,8 @@ async fn unparseable_config_rejects_profile_edit() {
     }
     let p = fixture();
     let mut t = begin("notify_state_invalid");
-    let path = waft_config::Config::config_path().unwrap();
-    fs::write(&path, "broken = [").unwrap();
+    let path = waft_config::Config::config_path().expect("isolated notification config path");
+    fs::write(&path, "broken = [").expect("seed invalid notification config");
     let mut changed = profile("work");
     changed.name = "renamed".into();
     let ok = action(&p, "work", "update-profile", json!(changed)).await;
@@ -173,7 +173,7 @@ async fn unparseable_config_rejects_profile_edit() {
         &mut t,
         "reject",
         ok,
-        fs::read_to_string(path).unwrap() == "broken = ["
+        fs::read_to_string(path).expect("read rejected config") == "broken = ["
             && p.profiles.lock_or_recover()[0].name == "work",
     );
 }
@@ -183,8 +183,12 @@ fn sound_defaults_preserve_per_app_rules() {
         return;
     }
     let mut t = begin("notify_state_rules");
-    let path = waft_config::Config::config_path().unwrap();
-    fs::write(&path,"[[plugins]]\nid='plugin::notifications'\n[plugins.sounds]\nenabled=true\n[[plugins.sounds.rules]]\napp_name='mail'\nsound='silent'\n").unwrap();
+    let path = waft_config::Config::config_path().expect("isolated notification config path");
+    fs::write(
+        &path,
+        "[[plugins]]\nid='plugin::notifications'\n[plugins.sounds]\nenabled=true\n[[plugins.sounds.rules]]\napp_name='mail'\nsound='silent'\n",
+    )
+    .expect("seed per-app sound rule");
     let mut sound = config::load_sound_config();
     assert_eq!(sound.rules.len(), 1);
     sound.enabled = false;
@@ -212,7 +216,7 @@ async fn recording_toggle_reaches_settings_entity() {
                 json!({}),
             )
             .await
-            .unwrap();
+            .expect("toggle notification recording");
         }
         let active = p.recorder().is_active();
         let safe = p

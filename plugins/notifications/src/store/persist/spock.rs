@@ -1,9 +1,8 @@
 use super::*;
 use crate::dbus::ingress::IngressedNotification;
 use crate::store::{NotificationOp, State, process_op, restore_notification};
+use crate::trace;
 use serde_json::json;
-#[path = "../../../../../spec/trace.rs"]
-mod trace;
 
 #[test]
 fn failed_panel_replacement_preserves_last_commit() {

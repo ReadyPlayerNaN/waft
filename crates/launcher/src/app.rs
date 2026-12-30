@@ -419,7 +419,7 @@ pub fn run() -> anyhow::Result<()> {
             });
             let cb_for_sub = sync_project.clone();
             entity_store.subscribe_type(entity::activity::ACTIVITY_STATUS_ENTITY_TYPE, move || {
-                cb_for_sub()
+                cb_for_sub();
             });
             gtk::glib::idle_add_local_once(move || sync_project());
         }
@@ -508,7 +508,7 @@ fn subscribe_projects(
     });
     let live = sync.clone();
     subscribe_live(store, PROJECT_CONFIG_ENTITY_TYPE, move |source| {
-        live(source, false)
+        live(source, false);
     });
     let source = Rc::downgrade(store);
     move || {
@@ -625,7 +625,7 @@ fn open_project(name: &str) {
             std::thread::spawn(move || match child.wait() {
                 Ok(status) if status.success() => log::info!("[launcher] project '{name}' opened"),
                 Ok(status) => {
-                    log::warn!("[launcher] opening project '{name}' exited with {status}")
+                    log::warn!("[launcher] opening project '{name}' exited with {status}");
                 }
                 Err(e) => log::warn!("[launcher] could not wait for project '{name}': {e}"),
             });

@@ -1,5 +1,5 @@
 //! Test-only NDJSON observations for the standalone Spock CLI.
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 use std::io::Write;
 use std::path::Path;
 
@@ -14,12 +14,13 @@ impl Trace {
 
     pub(super) fn record(&mut self, action: &str, args: Value, state: Value) {
         if let Some(file) = &mut self.0 {
-            let mut line = json!({"state":state});
+            let mut fields = Map::new();
+            fields.insert("state".into(), state);
             if action != "init" {
-                line["action"] = json!(action);
-                line["args"] = args;
+                fields.insert("action".into(), Value::from(action));
+                fields.insert("args".into(), args);
             }
-            writeln!(file, "{line}").expect("write observation");
+            writeln!(file, "{}", Value::Object(fields)).expect("write observation");
         }
     }
 }

@@ -31,7 +31,7 @@ async fn teardown(name: &str, inputs: &[(&str, usize)]) {
             match command {
                 PluginCommand::CanStop => probes += 1,
                 PluginCommand::SubscriberCountChanged { entity_type, count } => {
-                    assert_eq!(count, d.app_registry.subscriber_count(&entity_type))
+                    assert_eq!(count, d.app_registry.subscriber_count(&entity_type));
                 }
                 other => panic!("unexpected {other:?}"),
             }
@@ -279,7 +279,7 @@ async fn cleanup(name: &str, inputs: &[&str]) {
                 match receive(&mut client).await {
                     AppNotification::StatusComplete { .. } => break,
                     AppNotification::ActionError { action_id, .. } if action_id == id => {
-                        errors += 1
+                        errors += 1;
                     }
                     other => panic!("unexpected result {other:?}"),
                 }

@@ -1,7 +1,6 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
-#[path = "../../../../../spec/trace.rs"]
-mod trace;
 
 #[test]
 fn environment_edit_preserves_assignment_boundaries() {

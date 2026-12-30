@@ -74,7 +74,7 @@ impl PluginDiscoveryCache {
             binary_for_plugin: HashMap::from([(name.to_owned(), binary)]),
             exclusive_actions: HashMap::from([(
                 name.to_owned(),
-                exclusive.iter().map(|s| s.to_string()).collect(),
+                exclusive.iter().map(ToString::to_string).collect(),
             )]),
             descriptions: HashMap::new(),
         }

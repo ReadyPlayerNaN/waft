@@ -2,7 +2,7 @@ use super::*;
 use entity::activity::PROJECT_CONFIG_ENTITY_TYPE;
 use waft_protocol::AppNotification;
 
-fn push(store: &EntityStore, projects: serde_json::Value) {
+fn push(store: &EntityStore, projects: &serde_json::Value) {
     store.handle_notification(AppNotification::EntityUpdated {
         urn: Urn::new("activity", PROJECT_CONFIG_ENTITY_TYPE, "default"),
         entity_type: None,
@@ -24,19 +24,19 @@ fn project_flow(name: &str, cached: bool) {
     observe(&mut trace, "init", &index.borrow());
     let next = json!([{"name":"Beta"}]);
     if cached {
-        push(&store, next.clone());
+        push(&store, &next);
     }
     let target = index.clone();
     let initial = subscribe_projects(&store, move |names| {
-        target.borrow_mut().set_project_names(&names)
+        target.borrow_mut().set_project_names(&names);
     });
     initial();
     if !cached {
         assert_eq!(index.borrow().projects[0].name, "Alpha");
-        push(&store, next);
+        push(&store, &next);
     }
     observe(&mut trace, "apply", &index.borrow());
-    push(&store, json!([]));
+    push(&store, &json!([]));
     observe(&mut trace, "clear", &index.borrow());
 }
 #[test]

@@ -1,10 +1,8 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 #[test]
 fn gaps_edit_preserves_nested_options_and_file_access() {

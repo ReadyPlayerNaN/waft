@@ -1,9 +1,7 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
 use std::cell::Cell;
-
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 #[test]
 fn many_listeners_request_one_remote_subscription() {
@@ -116,7 +114,7 @@ fn replay(name: &str, listener: Listener) {
             if !registered.get() {
                 let hits = added.clone();
                 listener.register(&weak.upgrade().expect("live store"), move || {
-                    hits.set(hits.get() + 1)
+                    hits.set(hits.get() + 1);
                 });
                 registered.set(true);
             }
@@ -126,7 +124,7 @@ fn replay(name: &str, listener: Listener) {
     for version in 1..=2 {
         // Preserve the last observation on panic, then fail the test normally.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            listener.dispatch(&store, version)
+            listener.dispatch(&store, version);
         }));
         trace.record("dispatch", json!([]), snapshot());
         if let Err(payload) = result {

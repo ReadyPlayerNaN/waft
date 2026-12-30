@@ -1,8 +1,8 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
 use waft_protocol::{AppNotification, Urn};
-#[path = "../../../../../spec/trace.rs"]
-mod trace;
+
 #[test]
 fn cached_brightness_precedes_subscription() {
     let mut t = trace::Trace::new("monitor_rows_overview");
@@ -40,7 +40,7 @@ fn cached_brightness_precedes_subscription() {
         *target.borrow_mut() = rows
             .into_iter()
             .map(|(urn, d)| (urn, d.brightness))
-            .collect()
+            .collect();
     });
     initial();
     check("snapshot", true);

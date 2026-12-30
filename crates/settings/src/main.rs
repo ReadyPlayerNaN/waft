@@ -36,6 +36,10 @@ mod wifi;
 mod window;
 mod wired;
 
+#[cfg(test)]
+#[path = "../../../spec/trace.rs"]
+mod trace;
+
 use clap::Parser;
 use gtk::prelude::*;
 

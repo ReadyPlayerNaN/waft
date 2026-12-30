@@ -21,6 +21,10 @@ pub mod vpn;
 pub mod wifi;
 pub mod wifi_scan;
 
+#[cfg(test)]
+#[path = "../../../spec/trace.rs"]
+mod trace;
+
 /// Check if a network interface name is a virtual interface.
 pub fn is_virtual_interface(name: &str) -> bool {
     let virtual_prefixes = ["docker", "veth", "br-", "virbr", "vnet"];

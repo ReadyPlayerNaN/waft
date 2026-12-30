@@ -1,7 +1,6 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 #[test]
 fn lowercase_expansion_keeps_original_highlight_indices() {

@@ -1,7 +1,7 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
-#[path = "../../../../spec/trace.rs"]
-mod trace;
+
 #[test]
 fn hidden_dynamic_section_does_not_resurrect_stale_rows() {
     let mut trace = trace::Trace::new("view_rows_settings");

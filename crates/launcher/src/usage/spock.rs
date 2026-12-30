@@ -1,7 +1,6 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 #[test]
 fn saturated_launch_count_survives_reload_and_next_launch() {

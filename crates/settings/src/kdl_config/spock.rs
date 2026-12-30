@@ -1,9 +1,8 @@
 use super::*;
 use crate::startup::{StartupEntry, load_startup_entries, save_startup_entries};
+use crate::trace;
 use serde_json::json;
 use std::fs;
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 fn fixture() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("fixture");

@@ -14,6 +14,7 @@ use waft_ui_gtk::widgets::expandable_description::ExpandLabels;
 use waft_ui_gtk::widgets::notification_card::{NotificationCard, NotificationCardProps};
 
 use super::{ToastManager, reset_notification_session};
+use crate::trace;
 
 type Actions = Rc<RefCell<Vec<(Urn, String)>>>;
 
@@ -34,9 +35,6 @@ fn manager() -> (Rc<ToastManager>, gtk::Box, Actions) {
     ));
     (manager, container, actions)
 }
-
-#[path = "../../../../../spec/trace.rs"]
-mod trace;
 
 #[test]
 fn spock_toast_suppression_precedes_critical_dnd_exception() {

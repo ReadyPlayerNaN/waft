@@ -133,7 +133,7 @@ async fn delivery(name: &str, derived: bool, steps: &[&str]) {
                 match (&msg, index) {
                     (AppNotification::EntityUpdated { data, .. }, 0) => assert_eq!(data, &json!(1)),
                     (AppNotification::StatusComplete { entity_type }, 1) => {
-                        assert_eq!(entity_type, TYPE)
+                        assert_eq!(entity_type, TYPE);
                     }
                     (AppNotification::EntityUpdated { data, .. }, 2) => assert_eq!(data, &json!(2)),
                     _ => panic!("out of order: {msg:?}"),

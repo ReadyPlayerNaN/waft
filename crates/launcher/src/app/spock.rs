@@ -1,10 +1,8 @@
 use super::*;
 mod live;
+use crate::trace;
 use crate::usage::load_usage_from;
 use serde_json::json;
-
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 #[test]
 fn dropping_launcher_releases_subscribed_store() {
@@ -19,7 +17,7 @@ fn dropping_launcher_releases_subscribed_store() {
     let index = Rc::new(RefCell::new(SearchIndex::new()));
     let callback = index.clone();
     subscribe_live(&store, entity::app::ENTITY_TYPE, move |s| {
-        callback.borrow_mut().rebuild_apps(s)
+        callback.borrow_mut().rebuild_apps(s);
     });
     for i in 0..128 {
         store.handle_notification(waft_protocol::AppNotification::EntityUpdated{urn:Urn::new("fixture","app","one"),entity_type:None,data:json!({"name":format!("App {i}"),"icon":"fixture","keywords":[],"available":true})});

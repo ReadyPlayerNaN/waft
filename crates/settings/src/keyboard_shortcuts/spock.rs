@@ -1,9 +1,7 @@
 use super::*;
 use crate::startup::entry_dialog::{format_arguments, shell_words_split};
+use crate::trace;
 use serde_json::json;
-
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 fn edit_shortcut(name: &str, property: &str, value: &str) {
     let dir = tempfile::tempdir().expect("fixture");

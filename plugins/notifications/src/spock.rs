@@ -1,8 +1,7 @@
 use super::*;
 use serde_json::json;
 use waft_plugin::Plugin;
-#[path = "../../../spec/trace.rs"]
-mod trace;
+
 mod choices;
 mod profiles;
 

@@ -1,7 +1,6 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 #[test]
 fn default_marker_is_not_part_of_the_node_name() {

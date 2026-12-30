@@ -1,8 +1,7 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
 use zbus::zvariant::OwnedValue;
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 type Peer = HashMap<String, OwnedValue>;
 

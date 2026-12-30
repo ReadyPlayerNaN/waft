@@ -1,10 +1,9 @@
 use super::*;
 use crate::EntityStore;
+use crate::trace;
 use serde_json::json;
 use std::cell::Cell;
 use waft_protocol::AppNotification;
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 fn click(cb: &EntityActionCallback) -> Option<Uuid> {
     cb(

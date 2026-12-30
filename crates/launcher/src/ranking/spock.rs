@@ -1,9 +1,7 @@
 use super::*;
 use crate::fuzzy::fuzzy_score;
+use crate::trace;
 use serde_json::json;
-
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 mod catalog;
 

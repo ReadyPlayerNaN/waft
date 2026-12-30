@@ -1,11 +1,9 @@
 use super::*;
 use crate::plugin::wifi_adapter_to_entities;
 use crate::state::{AccessPointInfo, WiFiAdapterState};
+use crate::trace;
 use serde_json::json;
 use waft_plugin::entity::network::SecurityType;
-
-#[path = "../../../../spec/trace.rs"]
-mod trace;
 
 fn ap(ssid: &str) -> AccessPointInfo {
     AccessPointInfo {

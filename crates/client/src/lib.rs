@@ -9,6 +9,10 @@ mod connection;
 mod connection_task;
 mod entity_store;
 
+#[cfg(test)]
+#[path = "../../../spec/trace.rs"]
+mod trace;
+
 pub use action_gate::ActionGate;
 pub use connection::{WaftClient, WaftClientError};
 pub use connection_task::{ClientEvent, daemon_connection_task};

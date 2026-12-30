@@ -1,7 +1,7 @@
 use super::*;
+use crate::trace;
 use serde_json::json;
-#[path = "../../../../../spec/trace.rs"]
-mod trace;
+
 #[test]
 fn unsaved_connection_remains_visible_until_removal() {
     let mut trace = trace::Trace::new("view_rows_unsaved");

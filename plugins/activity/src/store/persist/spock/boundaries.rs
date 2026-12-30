@@ -1,6 +1,4 @@
 use super::*;
-#[path = "../../../../../../spec/trace.rs"]
-mod observations;
 #[path = "../../../../../../spec/zone.rs"]
 mod zone;
 
@@ -17,11 +15,12 @@ fn daily_totals_include_first_repeated_hour() {
 fn totals(zone: &str, name: &str, month: u32, day: u32) {
     zone::under(zone, || {
         let db = fixture(true);
-        let mut trace = observations::Trace::new(name);
+        let mut trace = trace::Trace::new(name);
         trace.record("init", json!([]), json!({"measured":false,"correct":true}));
         let boundary = chrono::Utc
             .with_ymd_and_hms(2024, month, day, 4, 0, 0)
-            .unwrap()
+            .single()
+            .expect("valid UTC boundary")
             .timestamp_millis();
         crate::process_at(&db.state, &db, focus(), boundary - 5000);
         let open = db.today_active_seconds(boundary + 7000);
@@ -55,23 +54,23 @@ fn focus() -> Event {
 }
 fn span(name: &str, event: Event, kind: &str, exit: Event, successor: Option<&str>) {
     let db = fixture(true);
-    let mut trace = observations::Trace::new(name);
+    let mut trace = trace::Trace::new(name);
     let mut observe = |step, args, open: Option<(&str, i64)>, closed: bool| {
         let conn = db.conn.lock_or_recover();
-        let c = conn.as_ref().unwrap();
+        let c = conn.as_ref().expect("open fixture database");
         let current: Option<(String, i64)> = c
             .query_row("SELECT kind,start_ms FROM current", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()
-            .unwrap();
+            .expect("read current interval");
         let history: Vec<(String, i64, i64)> = c
             .prepare("SELECT kind,start_ms,end_ms FROM intervals")
-            .unwrap()
+            .expect("prepare history query")
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
+            .expect("query history")
             .collect::<rusqlite::Result<_>>()
-            .unwrap();
+            .expect("decode history rows");
         let exact = current.as_ref().map(|(k, t)| (k.as_str(), *t)) == open
             && history
                 == if closed {
@@ -152,19 +151,19 @@ fn suspend_active() {
     span("phase_span_active", focus(), "active", Event::Sleep, None);
 }
 
-fn policy(name: &str) -> observations::Trace {
-    let mut trace = observations::Trace::new(name);
+fn policy(name: &str) -> trace::Trace {
+    let mut trace = trace::Trace::new(name);
     trace.record("init", json!([]), json!({"protected":true,"expired":false}));
     trace
 }
-fn check(trace: &mut observations::Trace, db: &Persist, query: &str) {
+fn check(trace: &mut trace::Trace, db: &Persist, query: &str) {
     let (protected, expired): (bool, bool) = db
         .conn
         .lock_or_recover()
         .as_ref()
-        .unwrap()
+        .expect("open fixture database")
         .query_row(query, [], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap();
+        .expect("read recording policy results");
     trace.record(
         "enforce",
         json!([]),
@@ -205,7 +204,14 @@ fn title_opt_out_preserves_archive() {
 fn retention_cutoff_and_crossing_interval() {
     let db = fixture(true);
     let mut trace = policy("record_policy_retention");
-    db.conn.lock_or_recover().as_ref().unwrap().execute_batch("INSERT INTO intervals(kind,start_ms,end_ms) VALUES ('idle',1,99),('locked',2,100),('active',3,101);").unwrap();
+    db.conn
+        .lock_or_recover()
+        .as_ref()
+        .expect("open fixture database")
+        .execute_batch(
+            "INSERT INTO intervals(kind,start_ms,end_ms) VALUES ('idle',1,99),('locked',2,100),('active',3,101);",
+        )
+        .expect("seed retention intervals");
     trace.record("age", json!([]), json!({"protected":true,"expired":true}));
     assert_eq!(db.prune(1, 86400100), 1);
     check(
