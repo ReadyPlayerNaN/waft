@@ -1,0 +1,49 @@
+// Selected interval may disappear before the viewer commits its edit.
+struct State {
+    present: Bool,
+    coherent: Bool,
+    accepted: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { present: true, coherent: true, accepted: false }
+    }
+
+    action remove(self) -> State {
+        State { present: false, coherent: true, accepted: false }
+    }
+
+    action edit(self) -> State {
+        State {
+            ..self,
+            accepted: self.present,
+        }
+    }
+
+    action rollback(self) -> State {
+        State {
+            ..self,
+            accepted: false,
+        }
+    }
+
+    action restore(self) -> State {
+        State { present: true, coherent: true, accepted: true }
+    }
+
+    action next(self) -> State {
+        any { self.remove(), self.edit(), self.rollback(), self.restore() }
+    }
+
+    fn intact(self) -> Bool {
+        self.coherent && (!self.accepted || self.present)
+    }
+}
+
+model viewer_edit {
+    init = State::init;
+    next = State::next;
+    invariants = [State::intact];
+    expect = ok;
+}

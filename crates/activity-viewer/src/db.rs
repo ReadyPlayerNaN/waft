@@ -387,9 +387,10 @@ pub fn delete_range_at(
     from: Option<NaiveDate>,
     to: Option<NaiveDate>,
 ) -> Result<usize, String> {
-    let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
     let (lower, upper) = range_bounds_ms(from, to);
-    let removed = conn
+    let removed = tx
         .execute(
             "DELETE FROM intervals \
              WHERE (?1 IS NULL OR start_ms >= ?1) \
@@ -399,12 +400,17 @@ pub fn delete_range_at(
         .map_err(|e| e.to_string())?;
     // The in-progress mirror is stale if the deleted range covers it; the
     // daemon rewrites it on the next flush.
-    let _ = conn.execute(
-        "DELETE FROM current \
-         WHERE (?1 IS NULL OR start_ms >= ?1) \
-           AND (?2 IS NULL OR start_ms < ?2)",
-        rusqlite::params![lower, upper],
-    );
+    if tx.table_exists(None, "current").map_err(|e| e.to_string())? {
+        tx.execute(
+            "DELETE FROM current \
+             WHERE (?1 IS NULL OR start_ms >= ?1) \
+               AND (?2 IS NULL OR start_ms < ?2)",
+            rusqlite::params![lower, upper],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    clean_tag_links(&tx)?;
+    tx.commit().map_err(|e| e.to_string())?;
     Ok(removed)
 }
 
@@ -413,11 +419,7 @@ pub fn delete_range_at(
 /// deletions (covered by tests).
 #[allow(dead_code)]
 pub fn delete_interval_at(path: &std::path::Path, id: i64) -> Result<bool, String> {
-    let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
-    let removed = conn
-        .execute("DELETE FROM intervals WHERE id = ?1", rusqlite::params![id])
-        .map_err(|e| e.to_string())?;
-    Ok(removed > 0)
+    delete_many_at(path, &[id]).map(|removed| removed > 0)
 }
 
 /// `delete_interval_at` on the default database.
@@ -480,11 +482,14 @@ fn ensure_text_column(
 pub fn set_note_at(path: &std::path::Path, id: i64, note: Option<&str>) -> Result<(), String> {
     let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
     ensure_text_column(&conn, "note", "TEXT")?;
-    conn.execute(
+    let updated = conn.execute(
         "UPDATE intervals SET note = ?2 WHERE id = ?1",
         rusqlite::params![id, note],
     )
     .map_err(|e| e.to_string())?;
+    if updated == 0 {
+        return Err(format!("interval {id} not found"));
+    }
     Ok(())
 }
 
@@ -494,11 +499,14 @@ pub fn set_note_at(path: &std::path::Path, id: i64, note: Option<&str>) -> Resul
 pub fn set_category_at(path: &std::path::Path, id: i64, category: &str) -> Result<(), String> {
     let conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
     ensure_text_column(&conn, "category", "TEXT NOT NULL DEFAULT 'other'")?;
-    conn.execute(
+    let updated = conn.execute(
         "UPDATE intervals SET category = ?2 WHERE id = ?1",
         rusqlite::params![id, category],
     )
     .map_err(|e| e.to_string())?;
+    if updated == 0 {
+        return Err(format!("interval {id} not found"));
+    }
     Ok(())
 }
 
@@ -519,8 +527,21 @@ pub fn delete_many_at(path: &std::path::Path, ids: &[i64]) -> Result<usize, Stri
             removed += stmt.execute(rusqlite::params![id]).map_err(|e| e.to_string())?;
         }
     }
+    clean_tag_links(&tx)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(removed)
+}
+
+/// Older databases have no tag tables. Keep reusable tag definitions.
+fn clean_tag_links(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+    if tx.table_exists(None, "interval_tags").map_err(|e| e.to_string())? {
+        tx.execute(
+            "DELETE FROM interval_tags WHERE interval_id NOT IN (SELECT id FROM intervals)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Attach or clear one note on several intervals in one transaction
@@ -742,13 +763,23 @@ pub fn set_tags_many_at(
         .filter(|name| !name.is_empty())
         .collect();
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    // Stale links first: deleted intervals leave orphans behind because
-    // the daemon prunes by date and never touches these tables.
-    tx.execute(
-        "DELETE FROM interval_tags WHERE interval_id NOT IN (SELECT id FROM intervals)",
-        [],
-    )
-    .map_err(|e| e.to_string())?;
+    // Older versions left stale links behind. Check the selection inside
+    // this same write transaction in case retention pruned it meanwhile.
+    clean_tag_links(&tx)?;
+    let mut live = std::collections::BTreeSet::new();
+    {
+        let mut exists = tx.prepare("SELECT 1 FROM intervals WHERE id = ?1")
+            .map_err(|e| e.to_string())?;
+        for id in ids {
+            if exists.exists([id]).map_err(|e| e.to_string())? {
+                live.insert(*id);
+            }
+        }
+    }
+    if live.is_empty() {
+        tx.commit().map_err(|e| e.to_string())?;
+        return Ok(0);
+    }
     // Resolve tag ids, creating the missing ones (INSERT OR IGNORE keeps
     // the UNIQUE name invariant).
     {
@@ -782,7 +813,7 @@ pub fn set_tags_many_at(
         let mut link = tx
             .prepare("INSERT OR IGNORE INTO interval_tags (interval_id, tag_id) VALUES (?1, ?2)")
             .map_err(|e| e.to_string())?;
-        for id in ids {
+        for id in live {
             clear.execute([id]).map_err(|e| e.to_string())?;
             for name in &names {
                 if let Some(tag_id) = tag_ids.get(name) {
@@ -854,7 +885,7 @@ pub fn delete_tag_at(path: &std::path::Path, name: &str) -> Result<(), String> {
 
 /// Split one interval at `at_ms` into two: the row keeps `[start, at)`
 /// and a new row carries `[at, end)` with the same kind, app, title,
-/// window, workspace and category (the note stays on the first half).
+/// window, workspace, project and category (the note stays on the first half).
 /// Both halves share the tag set. Returns the new row id.
 pub fn split_interval(id: i64, at_ms: i64) -> Result<i64, String> {
     with_db_path!(path => split_interval_at(&path, id, at_ms))
@@ -868,36 +899,16 @@ pub fn split_interval_at(
 ) -> Result<i64, String> {
     let mut conn = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    type SplitRow = (
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        Option<String>,
-        i64,
-        i64,
-    );
-    let row: SplitRow = tx
+    ensure_text_column(&tx, "project", "TEXT")?;
+    ensure_text_column(&tx, "category", "TEXT NOT NULL DEFAULT 'other'")?;
+    ensure_tag_tables(&tx)?;
+    let (start, end): (i64, i64) = tx
         .query_row(
-            "SELECT kind, app_id, title, window_id, workspace_id, category, start_ms, end_ms \
-             FROM intervals WHERE id = ?1",
+            "SELECT start_ms, end_ms FROM intervals WHERE id = ?1",
             [id],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                ))
-            },
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|e| e.to_string())?;
-    let (kind, app_id, title, window_id, workspace_id, category, start, end) = row;
     if at_ms <= start || at_ms >= end {
         return Err("split point must lie inside the interval".to_string());
     }
@@ -907,9 +918,10 @@ pub fn split_interval_at(
     )
     .map_err(|e| e.to_string())?;
     tx.execute(
-        "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        rusqlite::params![kind, app_id, title, window_id, workspace_id, at_ms, end, category],
+        "INSERT INTO intervals (kind, app_id, title, window_id, workspace_id, start_ms, end_ms, category, project) \
+         SELECT kind, app_id, title, window_id, workspace_id, ?2, ?3, category, project \
+         FROM intervals WHERE id = ?1",
+        rusqlite::params![id, at_ms, end],
     )
     .map_err(|e| e.to_string())?;
     let new_id = tx.last_insert_rowid();
@@ -1152,16 +1164,18 @@ pub fn group_intervals_at(path: &std::path::Path, ids: &[i64]) -> Result<i64, St
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     // Groups never overlap: every picked row must be ungrouped.
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let already: i64 = tx
+    let (found, already): (i64, i64) = tx
         .query_row(
             &format!(
-                "SELECT COUNT(*) FROM intervals \
-                 WHERE id IN ({placeholders}) AND group_id IS NOT NULL"
+                "SELECT COUNT(*), COUNT(group_id) FROM intervals WHERE id IN ({placeholders})"
             ),
             rusqlite::params_from_iter(ids.iter()),
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|e| e.to_string())?;
+    if found != ids.len() as i64 {
+        return Err("grouping needs distinct, existing intervals".to_string());
+    }
     if already > 0 {
         return Err("some intervals already belong to a group".to_string());
     }
@@ -1402,6 +1416,9 @@ pub fn export_json(intervals: &[IntervalRow]) -> String {
         intervals.iter().map(ExportedInterval::from_row).collect();
     serde_json::to_string_pretty(&exported).unwrap_or_else(|_| "[]".to_string())
 }
+
+#[cfg(test)]
+mod spock;
 
 #[cfg(test)]
 mod tests {

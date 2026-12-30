@@ -1,0 +1,180 @@
+use super::*;
+use rusqlite::Connection;
+use serde_json::json;
+#[path = "../../../../spec/trace.rs"]
+mod trace;
+
+struct Fixture {
+    path: PathBuf,
+    writer: Connection,
+    trace: trace::Trace,
+}
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("waft-{name}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("activity.db");
+        let writer = Connection::open(&path).unwrap();
+        writer.execute_batch("PRAGMA journal_mode=WAL;
+        CREATE TABLE intervals(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,app_id TEXT,title TEXT,window_id TEXT,workspace_id INTEGER,start_ms INTEGER,end_ms INTEGER,category TEXT DEFAULT 'other',project TEXT,note TEXT,group_id INTEGER);
+        CREATE TABLE current(id INTEGER PRIMARY KEY,start_ms INTEGER);
+        INSERT INTO current VALUES(1,13000);
+        INSERT INTO intervals(kind,app_id,start_ms,end_ms,project,note) VALUES('active','editor',1000,9000,'alpha','first'),('idle',NULL,9000,12000,NULL,NULL);").unwrap();
+        ensure_tag_tables(&writer).unwrap();
+        let mut f = Self {
+            path,
+            writer,
+            trace: trace::Trace::new(name),
+        };
+        f.observe("init", false, true);
+        f
+    }
+    fn observe(&mut self, step: &str, accepted: bool, coherent: bool) {
+        let present: bool = self
+            .writer
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM intervals WHERE id=1)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        self.trace.record(
+            step,
+            json!([]),
+            json!({"present":present,"accepted":accepted,"coherent":coherent}),
+        );
+        assert_eq!(
+            (present, accepted, coherent),
+            (
+                !matches!(step, "remove") && (step != "edit" || present),
+                matches!(step, "restore") || (step == "edit" && present),
+                true
+            )
+        );
+    }
+    fn prune(&mut self) {
+        assert_eq!(
+            self.writer
+                .execute("DELETE FROM intervals WHERE id=1", [])
+                .unwrap(),
+            1
+        );
+        self.observe("remove", false, true);
+    }
+    fn tag(&self) {
+        assert_eq!(
+            set_tags_many_at(&self.path, &[1], &["client".into()]).unwrap(),
+            1
+        );
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(self.path.parent().unwrap()).expect("remove isolated database");
+    }
+}
+#[test]
+fn writer_commit_becomes_visible_after_wal_snapshot() {
+    let mut f = Fixture::new("viewer_edit_wal");
+    f.writer.execute_batch("BEGIN IMMEDIATE; INSERT INTO intervals(kind,start_ms,end_ms) VALUES('active',13000,18000);").unwrap();
+    let load = || load_range_at(&f.path, None, None, &[], &ProjectFilter::Any);
+    let before = load();
+    f.writer.execute_batch("COMMIT").unwrap();
+    let after = load();
+    f.observe(
+        "edit",
+        after.interval_count() == 3,
+        before.interval_count() == 2
+            && before.active_other_ms == 8000
+            && after.active_other_ms == 13000,
+    );
+}
+#[test]
+fn stale_editor_cannot_report_success() {
+    let mut f = Fixture::new("viewer_edit_missing");
+    f.prune();
+    let note = set_note_at(&f.path, 1, Some("late"));
+    let category = set_category_at(&f.path, 1, "work");
+    f.observe("edit", note.is_ok() || category.is_ok(), true);
+}
+#[test]
+fn tagging_pruned_selection_counts_only_live_rows() {
+    let mut f = Fixture::new("viewer_edit_tags");
+    f.prune();
+    let count = set_tags_many_at(&f.path, &[1, 2], &["audit".into()]).unwrap();
+    f.observe(
+        "edit",
+        count > 1,
+        tags_for_interval_at(&f.path, 1).is_empty()
+            && count == 1
+            && tags_for_interval_at(&f.path, 2) == ["audit"],
+    );
+}
+#[test]
+fn grouping_stale_selection_never_creates_singleton() {
+    let mut f = Fixture::new("viewer_edit_group");
+    f.prune();
+    let result = group_intervals_at(&f.path, &[1, 2]);
+    f.observe(
+        "edit",
+        result.is_ok(),
+        fetch_full_at(&f.path, &[2])[0].group_id.is_none(),
+    );
+}
+#[test]
+fn failed_range_clear_rolls_back_history() {
+    let mut f = Fixture::new("viewer_edit_range");
+    f.writer.execute_batch("CREATE TRIGGER interrupted BEFORE DELETE ON current BEGIN SELECT RAISE(ABORT,'interrupted'); END;").unwrap();
+    let result = delete_range_at(&f.path, None, None);
+    f.observe(
+        "rollback",
+        result.is_ok(),
+        fetch_full_at(&f.path, &[1, 2]).len() == 2,
+    );
+}
+#[test]
+fn deletion_cleans_tag_links_and_preserves_dictionary() {
+    let mut f = Fixture::new("viewer_edit_delete");
+    f.tag();
+    assert_eq!(delete_many_at(&f.path, &[1]).unwrap(), 1);
+    let clean:bool=f.writer.query_row("SELECT NOT EXISTS(SELECT 1 FROM interval_tags) AND EXISTS(SELECT 1 FROM tags WHERE name='client')",[],|r|r.get(0)).unwrap();
+    f.observe("remove", false, clean);
+}
+#[test]
+fn split_preserves_project_time_and_tag_but_not_note() {
+    let mut f = Fixture::new("viewer_edit_split");
+    f.tag();
+    let second = split_interval_at(&f.path, 1, 3000).unwrap();
+    let rows = fetch_full_at(&f.path, &[1, second]);
+    let consistent = rows.len() == 2
+        && rows[0].end_ms == 3000
+        && rows[1].start_ms == 3000
+        && rows[1].end_ms == 9000
+        && rows[0].note.as_deref() == Some("first")
+        && rows[1].note.is_none()
+        && rows
+            .iter()
+            .all(|r| r.project.as_deref() == Some("alpha") && r.tags == ["client"]);
+    f.observe("edit", true, consistent);
+}
+#[test]
+fn undo_retains_intervening_recording() {
+    let mut f = Fixture::new("viewer_edit_undo");
+    f.tag();
+    let saved = fetch_full_at(&f.path, &[1]);
+    assert!(delete_interval_at(&f.path, 1).unwrap());
+    f.observe("remove", false, true);
+    f.writer
+        .execute_batch("INSERT INTO intervals(kind,start_ms,end_ms) VALUES('active',13000,15000);")
+        .unwrap();
+    let restored = restore_full_at(&f.path, &saved).unwrap();
+    let rows = fetch_full_at(&f.path, &[1, 2, 3]);
+    f.observe(
+        "restore",
+        restored == 1,
+        rows.len() == 3
+            && rows[0].tags == ["client"]
+            && rows[0].project.as_deref() == Some("alpha")
+            && rows[2].start_ms == 13000,
+    );
+}
